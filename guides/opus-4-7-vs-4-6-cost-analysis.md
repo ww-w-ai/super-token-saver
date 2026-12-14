@@ -26,7 +26,7 @@ This report explains why it happens and **what you can do about it**.
 
 ---
 
-¹ Measurement basis: super-token-saver + doooz JSONL data, simulated over 100 turns of English/code-heavy dialog. **Mixed Korean/English: ~26%; Korean-heavy: ~18%**. Varies by task type, language ratio, and session length. See §5 for full simulation conditions.
+¹ Measurement basis: super-token-saver + sample-project JSONL data, simulated over 100 turns of English/code-heavy dialog. **Mixed Korean/English: ~26%; Korean-heavy: ~18%**. Varies by task type, language ratio, and session length. See §5 for full simulation conditions.
 
 ### The three causes in detail
 
@@ -115,7 +115,7 @@ After switching to Opus 4.7, I noticed the **5-hour usage window draining faster
 
 Session JSONL files from two projects I actually worked on (since 2026-04-17, main + subagent):
 
-- **doooz** (personal project, design refactoring — [github.com/taekim34/doooz](https://github.com/taekim34/doooz)): 4.7 = 1,847 calls (main 728 / sub 1,119), 4.6 = 4,899 calls (main 1,749 / sub 3,150)
+- **sample-project** (personal project, design refactoring): 4.7 = 1,847 calls (main 728 / sub 1,119), 4.6 = 4,899 calls (main 1,749 / sub 3,150)
 - **super-token-saver** (analysis/debugging): 4.7 = 1,630 calls (main 1,589 / sub 41), 4.6 = 187 calls (main 169 / sub 18)
 - **Total**: 4.7 = 3,477 calls, 4.6 = 5,086 calls (8,563 total)
 
@@ -394,7 +394,7 @@ opus-4-6:   278 tok/call (think  2.85%, no-think 97.15%)
 
 === Per-project distribution ===
 super-token-saver: 4-7 main=1,589(28.7%) / sub=41     / 4-6 main=169(9.5%)  / sub=18
-doooz:          4-7 main=728(22.7%)   / sub=1,119  / 4-6 main=1,749(7.4%) / sub=3,150
+sample-project:          4-7 main=728(22.7%)   / sub=1,119  / 4-6 main=1,749(7.4%) / sub=3,150
 ```
 
 ---
@@ -418,7 +418,7 @@ HOME = Path.home()
 FILTER_SINCE = "2026-04-17T00:00:00Z"
 PROJECTS = {
     "super-token-saver": HOME / ".claude/projects/{super-token-saver-project-hash}",
-    "doooz":          HOME / ".claude/projects/{doooz-project-hash}",
+    "sample-project":          HOME / ".claude/projects/{sample-project-project-hash}",
 }
 # Regexes for effort signals captured in local-command-stdout messages.
 EFFORT_RE = re.compile(

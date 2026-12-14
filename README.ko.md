@@ -593,3 +593,9 @@ git-lite를 켰다면 플러그인이 세션당 ~1,920 토큰을 오히려 **아
 ## License
 
 Apache-2.0
+
+## Antigravity · 3.9.7
+
+공개 예시는 가상 데이터입니다. Claude Code와 Codex의 기록을 다루는 4개 스킬을 제공합니다. Antigravity 자체 전사나 자동 훅은 지원하지 않습니다.
+
+[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.9.7/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)

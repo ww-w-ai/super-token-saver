@@ -11,7 +11,7 @@ How Claude Code transcripts work — for any skill or tool that needs to analyze
 ```
 
 - `PROJECT_HASH`: working directory path with non-alphanumeric chars replaced by `-`
-  - e.g., `/Users/kim/Documents/DEV/my-project` → `-Users-kim-Documents-DEV-my-project`
+  - e.g., `/Users/example/Projects/demo` → `-Users-example-Projects-demo`
 - `SESSION_ID`: UUID v4 (e.g., `d33768ff-cddd-4cae-9545-86dc22c5381d`)
 - Each file is append-only JSONL (one JSON object per line)
 

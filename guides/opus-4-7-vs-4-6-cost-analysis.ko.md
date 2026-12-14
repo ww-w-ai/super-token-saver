@@ -26,7 +26,7 @@
 
 ---
 
-¹ 측정 기준: super-token-saver + doooz 두 프로젝트 JSONL 기반, 영어/코드 위주 100턴 시뮬레이션. **한/영 혼합 사용 시 약 26%, 한글 위주 시 약 18%**. 작업 유형·언어 비율·세션 길이에 따라 달라질 수 있습니다. 자세한 시뮬레이션 조건은 §5 참조.
+¹ 측정 기준: super-token-saver + sample-project 두 프로젝트 JSONL 기반, 영어/코드 위주 100턴 시뮬레이션. **한/영 혼합 사용 시 약 26%, 한글 위주 시 약 18%**. 작업 유형·언어 비율·세션 길이에 따라 달라질 수 있습니다. 자세한 시뮬레이션 조건은 §5 참조.
 
 ### 원인 상세: 세 가지 복합 효과
 
@@ -115,7 +115,7 @@ Opus 4.7로 Claude Code를 쓰면서 **5시간 윈도우가 평소보다 빨리 
 
 제가 실제로 작업한 두 프로젝트의 세션 JSONL 파일입니다 (2026-04-17 이후, main + subagent 포함):
 
-- **doooz** (개인 프로젝트, 디자인 리팩토링 — [github.com/taekim34/doooz](https://github.com/taekim34/doooz)): 4-7 calls 1,847개 (main 728 / sub 1,119), 4-6 calls 4,899개 (main 1,749 / sub 3,150)
+- **sample-project** (개인 프로젝트, 디자인 리팩토링): 4-7 calls 1,847개 (main 728 / sub 1,119), 4-6 calls 4,899개 (main 1,749 / sub 3,150)
 - **super-token-saver** (분석/디버깅): 4-7 calls 1,630개 (main 1,589 / sub 41), 4-6 calls 187개 (main 169 / sub 18)
 - **합계**: 4-7 3,477 calls, 4-6 5,086 calls (총 8,563 calls)
 
@@ -394,7 +394,7 @@ opus-4-6:   278 tok/call (think  2.85%, no-think 97.15%)
 
 === 프로젝트별 분포 ===
 super-token-saver: 4-7 main=1,589(28.7%) / sub=41     / 4-6 main=169(9.5%)  / sub=18
-doooz:          4-7 main=728(22.7%)   / sub=1,119  / 4-6 main=1,749(7.4%) / sub=3,150
+sample-project:          4-7 main=728(22.7%)   / sub=1,119  / 4-6 main=1,749(7.4%) / sub=3,150
 ```
 
 ---
@@ -418,7 +418,7 @@ HOME = Path.home()
 FILTER_SINCE = "2026-04-17T00:00:00Z"
 PROJECTS = {
     "super-token-saver": HOME / ".claude/projects/{super-token-saver-project-hash}",
-    "doooz":          HOME / ".claude/projects/{doooz-project-hash}",
+    "sample-project":          HOME / ".claude/projects/{sample-project-project-hash}",
 }
 # local-command-stdout에 담긴 effort 전환 신호 정규식
 EFFORT_RE = re.compile(

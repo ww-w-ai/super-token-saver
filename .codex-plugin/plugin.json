@@ -3,7 +3,7 @@
   "version": "3.9.5",
   "description": "Cut agent-session cost on Claude Code and Codex: cache-expiry prevention, zero-LLM context restore across both tools, cross-tool session handoff, and a real cost dashboard.",
   "author": {
-    "name": "taekim34"
+    "name": "ww-w-ai"
   },
   "repository": "https://github.com/ww-w-ai/super-token-saver",
   "license": "Apache-2.0",
@@ -20,7 +20,7 @@
     "displayName": "Token Saver",
     "shortDescription": "Restore context and cut session cost.",
     "longDescription": "Restore prior Claude Code or Codex sessions by reading their transcripts directly \u2014 no summarization call \u2014 write a cross-tool handoff before clearing, and see where the money actually went.",
-    "developerName": "taekim34",
+    "developerName": "ww-w-ai",
     "category": "Productivity",
     "capabilities": [
       "Interactive",

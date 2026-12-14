@@ -455,3 +455,11 @@ With git-lite enabled, the plugin actually **saves** ~1,920 tokens per session (
 ## License
 
 Apache-2.0
+
+## Antigravity · 3.9.7
+
+Replace session-derived examples with synthetic fixtures and portable paths. Preserve the single-process startup hook already shipped in the marketplace.
+
+Includes s-compact, s-continue, usage-view and report-limit for Claude Code and Codex data. No native Antigravity transcript parser, hooks or status-line installer.
+
+[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.9.7/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)
