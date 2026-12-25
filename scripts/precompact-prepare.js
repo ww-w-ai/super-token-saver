@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * precompact-prepare.js — started detached by precompact-watch.js when the context first reaches
- * 95% of the auto-compact threshold. Forks the session from its transcript on disk and asks the
+ * the arm point under the auto-compact threshold (armPoint in precompact-watch.js). Forks the session from its transcript on disk and asks the
  * fork for the continuation summary — Claude Code: `claude -p --resume <sid> --fork-session`, which
  * reuses the session's prompt cache; Codex: `codex exec … fork <sid>` — then rewrites the marker:
  *
@@ -20,6 +20,8 @@ const { spawnSync } = require("child_process");
 
 const FORK_TIMEOUT_MS = 10 * 60_000;
 const LAST_SEEN = "LAST SEEN:";
+/** The instruction asks for 80 characters; models overshoot. */
+const LAST_SEEN_MAX_CHARS = 400;
 
 /**
  * The summary instruction, shared with hooks/super-compact.ts, which sends the same text when no
@@ -42,12 +44,28 @@ function countLines(file) {
   return lines;
 }
 
-/** Splits the fork's reply into the summary and its LAST SEEN line; undefined when the line is missing. */
+/**
+ * Splits the fork's reply at its closing LAST SEEN line; undefined when it does not close with one. The
+ * line copies the first 80 characters of a message, line breaks included, so it may run over several
+ * lines: asking for a single line threw away 36 of 122 good summaries of one session, each a second
+ * request and another 100 s. A longer rest means the words stand inside the summary, which goes on.
+ */
 function splitReply(text) {
-  const lines = String(text ?? "").trimEnd().split("\n");
-  const last = lines.pop() ?? "";
-  if (!last.startsWith(LAST_SEEN)) return undefined;
-  return { summary: lines.join("\n").trim(), lastSeen: last.slice(LAST_SEEN.length).trim() };
+  const reply = String(text ?? "").trimEnd();
+  const at = reply.lastIndexOf(`\n${LAST_SEEN}`);
+  const lastSeen = reply.slice(at + 1 + LAST_SEEN.length).trim();
+  if (at < 0 || lastSeen.length > LAST_SEEN_MAX_CHARS) return undefined;
+  return { summary: reply.slice(0, at).trim(), lastSeen: lastSeen.replace(/\s+/g, " ") };
+}
+
+/**
+ * Writes the outcome, unless the marker was cleared or armed anew meanwhile: a compaction ran, and a
+ * summary of what stood before it must not pass for one of what came after.
+ */
+function finish(marker, body) {
+  let current;
+  try { current = JSON.parse(fs.readFileSync(marker, "utf8")); } catch { return; }
+  if (current.armedAt === body.armedAt && current.pid === body.pid) writeMarker(marker, body);
 }
 
 function writeMarker(marker, body) {
@@ -73,10 +91,10 @@ function main() {
   const reply = fork.text !== undefined ? splitReply(fork.text) : undefined;
   if (!reply) {
     const reason = fork.reason || (fork.text !== undefined ? `no ${LAST_SEEN} line in the reply` : "no reply");
-    writeMarker(marker, { ...base, status: "failed", reason: String(reason).slice(0, 500), ...(fork.retry === false && { retry: false }) });
+    finish(marker, { ...base, status: "failed", reason: String(reason).slice(0, 500), ...(fork.retry === false && { retry: false }) });
     return;
   }
-  writeMarker(marker, { ...base, status: "ready", summary: reply.summary, lastSeen: reply.lastSeen, ...fork.extra });
+  finish(marker, { ...base, status: "ready", summary: reply.summary, lastSeen: reply.lastSeen, ...fork.extra });
 }
 
 const spawnOptions = (cwd) => ({ cwd, env: process.env, encoding: "utf8", timeout: FORK_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });

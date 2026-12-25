@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * test-precompact-watch.js — gate for scripts/precompact-watch.js and scripts/precompact-prepare.js,
- * the hook that starts the super-compact summary at the first 95% crossing.
+ * the hook that starts the super-compact summary at the first crossing of the arm point.
  *
  * Pins: the threshold matches Claude Code's formula (window from env / settings / model, minus
  * min(max output, 20,000), minus 13,000, the pct override); the context size matches
@@ -118,54 +118,104 @@ const stopInput = { hook_event_name: "Stop", session_id: SID, transcript_path: T
 let launches = 0;
 const decide = (extra = {}, env = {}) => W.decide({ input: { ...stopInput, ...extra }, env, home: HOME, now: Date.now(), launch: () => launches++ });
 
-writeTranscript(Math.floor(0.95 * THRESHOLD) - 1);
-check("one token under 95% stays below", decide() === "below" && !fs.existsSync(marker) && launches === 0);
-writeTranscript(Math.ceil(0.95 * THRESHOLD));
-check("reaching 95% arms and launches once", decide() === "armed" && launches === 1 && JSON.parse(fs.readFileSync(marker, "utf8")).status === "running");
+for (const [P, start] of [[367000, 330300], [300000, 270000], [167000, 137000], [40000, 20000], [undefined, Infinity], [0, Infinity]]) {
+  check(`a threshold of ${P} starts the preparation at ${start}`, W.armPoint(P) === start, String(W.armPoint(P)));
+}
+writeTranscript(Math.floor(0.9 * THRESHOLD) - 1);
+check("one token under 90% stays below", decide() === "below" && !fs.existsSync(marker) && launches === 0);
+writeTranscript(Math.ceil(0.9 * THRESHOLD));
+check("reaching 90% arms and launches once", decide() === "armed" && launches === 1 && JSON.parse(fs.readFileSync(marker, "utf8")).status === "running");
 check("a later call is held", decide() === "held" && launches === 1);
 check("the fork never arms", decide({}, { SUPER_COMPACT_FORK: "1" }) === "skip:fork");
 check("a subagent hook never arms", decide({ agent_id: "a1" }) === "skip:subagent");
 
 fs.writeFileSync(marker, JSON.stringify({ status: "ready", attempts: 1, armedAt: Date.now() }));
 writeTranscript(Math.floor(0.7 * THRESHOLD));
-check("between half and 95% a ready marker is kept", decide() === "below" && fs.existsSync(marker));
+check("between half and 90% a ready marker is kept", decide() === "below" && fs.existsSync(marker));
 writeTranscript(Math.floor(0.3 * THRESHOLD));
-check("under half the threshold (compacted) the marker clears", decide() === "rearmed" && !fs.existsSync(marker));
+fs.appendFileSync(stopInput.transcript_path, JSON.stringify({ type: "system", subtype: "compact_boundary", timestamp: new Date().toISOString(), compactMetadata: { trigger: "manual" } }) + "\n");
+check("a compaction newer than the marker clears it", decide() === "rearmed" && !fs.existsSync(marker));
+fs.writeFileSync(marker, JSON.stringify({ status: "consumed" }));
+writeTranscript(Math.floor(0.7 * THRESHOLD));
+check("a marker a compaction used clears however much came back", decide() === "rearmed" && !fs.existsSync(marker));
 writeTranscript(Math.ceil(0.96 * THRESHOLD));
 check("the next crossing arms again", decide() === "armed" && launches === 2);
 
 fs.writeFileSync(marker, JSON.stringify({ status: "failed", attempts: 1, armedAt: Date.now() }));
 check("a failed preparation is retried", decide() === "retried" && launches === 3 && JSON.parse(fs.readFileSync(marker, "utf8")).attempts === 2);
+fs.writeFileSync(marker, JSON.stringify({ status: "failed", attempts: 2, armedAt: 5, durationMs: 7, reason: "second", failures: [{ reason: "first" }] }));
+decide();
+check("the reasons of the failed attempts are kept", JSON.stringify(JSON.parse(fs.readFileSync(marker, "utf8")).failures) === JSON.stringify([{ reason: "first" }, { reason: "second", armedAt: 5, durationMs: 7 }]));
+launches--;
 fs.writeFileSync(marker, JSON.stringify({ status: "failed", attempts: 3, armedAt: Date.now() }));
 check("no retry after 3 attempts", decide() === "held" && launches === 3);
 fs.writeFileSync(marker, JSON.stringify({ status: "failed", attempts: 1, armedAt: Date.now(), retry: false }));
 check("a failure marked retry:false is not retried", decide() === "held" && launches === 3);
 fs.writeFileSync(marker, JSON.stringify({ status: "running", attempts: 1, armedAt: Date.now() - 16 * 60_000 }));
 check("a running marker older than 15 minutes is retried", decide() === "retried" && launches === 4);
+fs.writeFileSync(marker, JSON.stringify({ status: "running", attempts: 1, armedAt: Date.now(), pid: Number(spawnSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8" }).stdout) }));
+check("a running marker whose process is gone is retried at once", decide() === "retried" && launches === 5);
+launches = 4;
+
+// ── the engine's own threshold, written by the module ──
+{
+  const sid = "77777777-2222-3333-4444-555555555555";
+  const file = path.join(ROOT, "engine.jsonl");
+  const run = (tokens, env = {}) => {
+    fs.writeFileSync(file, [user("go"), asst(`m-${tokens}`, [{ type: "text", text: "" }], usage(0, tokens, 0, 0))].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    fs.rmSync(W.markerPath(HOME, sid), { force: true });
+    return W.decide({ input: { ...stopInput, session_id: sid, transcript_path: file }, env, home: HOME, now: Date.now(), launch: () => {} });
+  };
+  check("without the engine's figure the settings decide", run(331000) === "below");
+  fs.writeFileSync(W.enginePath(HOME, sid), JSON.stringify({ threshold: 367000 }));
+  check("the engine's figure decides when the module wrote it", run(330000) === "below" && run(331000) === "armed" && JSON.parse(fs.readFileSync(W.markerPath(HOME, sid), "utf8")).thresholdSource === "engine");
+  check("a percent override under the engine's figure decides", run(200000, { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "40" }) === "armed");
+  const account = path.join(ROOT, "account");
+  fs.mkdirSync(account, { recursive: true });
+  fs.writeFileSync(path.join(account, "settings.json"), JSON.stringify({ autoCompactWindow: 300000 }));
+  fs.rmSync(W.enginePath(HOME, sid));
+  check("the settings are those of CLAUDE_CONFIG_DIR", run(241000, { CLAUDE_CONFIG_DIR: account }) === "armed" && run(241000) === "below");
+  fs.writeFileSync(path.join(account, ".claude.json"), JSON.stringify({ autoCompactEnabled: false }));
+  check("auto-compact switched off there is off", run(241000, { CLAUDE_CONFIG_DIR: account }) === "skip:auto-compact-off");
+  fs.writeFileSync(W.enginePath(HOME, sid), JSON.stringify({ threshold: 367000 }));
+  const big = (rows) => {
+    fs.writeFileSync(file, [user("go"), ...rows, asst("m-big", [{ type: "text", text: "" }], usage(0, 340000, 0, 0))].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    return W.decide({ input: { ...stopInput, session_id: sid, transcript_path: file }, env: {}, home: HOME, now: Date.now(), launch: () => {} });
+  };
+  fs.writeFileSync(W.markerPath(HOME, sid), JSON.stringify({ status: "consumed", consumedAt: Date.now() }));
+  check("a used marker never holds the next summary back, however full the context is", big([]) === "armed");
+  fs.writeFileSync(W.markerPath(HOME, sid), JSON.stringify({ status: "ready", armedAt: 5, transcript: file }));
+  check("a summary older than the last compaction is not kept", big([{ type: "system", subtype: "compact_boundary", timestamp: new Date().toISOString(), compactMetadata: {} }]) === "armed");
+  fs.writeFileSync(W.markerPath(HOME, sid), JSON.stringify({ status: "ready", armedAt: Date.now() + 9e5, transcript: "/elsewhere/projects/p/s.jsonl" }));
+  check("a summary made from another environment's transcript is not kept", big([]) === "armed");
+  check("the transcript the hook named is recorded for the line lookup", JSON.parse(fs.readFileSync(W.seenPath(HOME, sid), "utf8")).transcript === file);
+}
+
 fs.writeFileSync(marker, JSON.stringify({ status: "running", attempts: 1, armedAt: Date.now() }));
 writeTranscript(Math.floor(0.3 * THRESHOLD));
 check("a running marker is never cleared", decide() === "below" && fs.existsSync(marker));
 
 // ── observed thresholds: an auto-compaction under the computed threshold caps it per model ──
 {
+  let clock = Date.parse("2026-10-30T10:00:00.000Z");
   const sid = "99999999-2222-3333-4444-555555555555";
   const file = path.join(ROOT, "obs.jsonl");
   const obsMarker = W.markerPath(HOME, sid);
   const write = (tokens, boundary) => fs.writeFileSync(file, [
     user("go"),
-    ...(boundary ? [{ type: "system", subtype: "compact_boundary", compactMetadata: boundary }] : []),
+    ...(boundary ? [{ type: "system", subtype: "compact_boundary", timestamp: new Date(clock + 500).toISOString(), compactMetadata: boundary }] : []),
     asst("m-" + tokens, [{ type: "text", text: "" }], usage(0, tokens, 0, 0)),
   ].map((r) => JSON.stringify(r)).join("\n") + "\n");
-  const run = () => W.decide({ input: { ...stopInput, session_id: sid, transcript_path: file }, env: {}, home: HOME, now: Date.now(), launch: () => launches++ });
-  const observed = () => (JSON.parse(fs.readFileSync(W.observedPath(HOME), "utf8"))["claude-opus-5-5"] ?? {}).preTokens;
+  const run = () => W.decide({ input: { ...stopInput, session_id: sid, transcript_path: file }, env: {}, home: HOME, now: (clock += 1000), launch: () => launches++ });
+  const observed = () => (JSON.parse(fs.readFileSync(W.observedPath(HOME), "utf8"))["|claude-opus-5-5"] ?? {}).preTokens;
 
   write(242405);
   check("under the computed threshold nothing arms", run() === "below");
   write(65000, { trigger: "auto", preTokens: 242405 });
   run();
   check("an auto-compaction at 242,405 is recorded for the model", observed() === 242405, `got ${observed()}`);
-  write(Math.ceil(0.95 * 242405));
-  check("the next crossing arms at 95% of the observed point", run() === "armed" && JSON.parse(fs.readFileSync(obsMarker, "utf8")).threshold === 242405);
+  write(Math.ceil(0.9 * 242405));
+  check("the next crossing arms at 90% of the observed point", run() === "armed" && JSON.parse(fs.readFileSync(obsMarker, "utf8")).threshold === 242405);
 
   fs.rmSync(obsMarker, { force: true });
   write(230000);
@@ -224,6 +274,8 @@ async function concurrent() {
 // ── preparer ──
 function preparer() {
   check("reply split at LAST SEEN", JSON.stringify(P.splitReply("## A\nx\n## B\ny\nLAST SEEN: hello there")) === JSON.stringify({ summary: "## A\nx\n## B\ny", lastSeen: "hello there" }));
+  check("a LAST SEEN copied with its line breaks still closes the reply", JSON.stringify(P.splitReply("## A\nx\n## B\ny\nLAST SEEN: hello\n\n- there\n")) === JSON.stringify({ summary: "## A\nx\n## B\ny", lastSeen: "hello - there" }));
+  check("LAST SEEN inside a summary that goes on is no closing line", P.splitReply("## A\nLAST SEEN: x\n" + "y".repeat(500)) === undefined);
   check("reply without LAST SEEN is rejected", P.splitReply("## A\nx") === undefined);
 
   const argsLog = path.join(ROOT, "claude-args.json");
@@ -292,10 +344,10 @@ process.stdout.write(JSON.stringify(out));`);
   fs.rmSync(codexMarker, { force: true });
   const hosts = [];
   const run = () => W.decide({ input: { hook_event_name: "PostToolUse", session_id: sid, transcript_path: rollout, cwd: CWD }, env: { CODEX_HOME: CHOME }, home: HOME, now: Date.now(), launch: (a) => hosts.push(a.host) });
-  writeRollout(Math.floor(0.95 * 479600) - 600);
-  check("a Codex session under 95% stays below", run() === "below");
-  writeRollout(Math.ceil(0.95 * 479600));
-  check("a Codex session at 95% arms a codex preparation", run() === "armed" && hosts[0] === "codex", JSON.stringify(hosts));
+  writeRollout(Math.floor(0.9 * 479600) - 600);
+  check("a Codex session under 90% stays below", run() === "below");
+  writeRollout(Math.ceil(0.9 * 479600));
+  check("a Codex session at 90% arms a codex preparation", run() === "armed" && hosts[0] === "codex", JSON.stringify(hosts));
 
   const argsLog = path.join(ROOT, "codex-args.json");
   const fake = path.join(ROOT, "fake-codex.js");
@@ -335,6 +387,7 @@ process.stdout.write(JSON.stringify({ type: "turn.completed", usage: { input_tok
   fs.writeFileSync(waitMarker, JSON.stringify({ status: "running", pid: deadPid }));
   check("a running marker whose process is gone is dead", Wt.state(waitMarker) === "dead");
   const t0 = Date.now();
+  fs.writeFileSync(waitMarker, JSON.stringify({ status: "running", pid: deadPid }));
   const out = spawnSync(process.execPath, [WAIT, waitMarker], { encoding: "utf8" }).stdout.trim();
   check("the wait ends at once on a dead preparation", out === "dead" && Date.now() - t0 < 5_000, `${out} after ${Date.now() - t0} ms`);
   const now = 1_000_000_000;

@@ -13,22 +13,23 @@ import '../scripts/lib/visible-limits.js'
  * Super compaction in Claude Code's own message shape.
  *
  * The summary is prepared by a shell fork, not by this module. precompact-watch.js (a PostToolUse /
- * Stop hook) measures the context and, the first time it reaches 95% of the auto-compact threshold,
+ * Stop hook) measures the context and, the first time it comes near the auto-compact threshold (armPoint there),
  * starts precompact-prepare.js, which forks the session off its transcript on disk and writes
  *   <data>/.super-compact/<session id>.prepared.json  { status:"ready", summary, lastSeen, coveredLine }
  * coveredLine is the transcript's line count when the fork began: every JSONL line after it is newer
  * than the summary. This module only READS that file at compaction; it never forks (an older design
  * forked here too, which double-forked once the shell trigger landed). A compaction that arrives while
  * the preparation is still running waits for it (scripts/precompact-wait.js decides how long). With no ready summary (none
- * started, failed, still running, or a /compact before 95%) the module summarizes the conversation
+ * started, failed, still running, or a /compact before the preparation) the module summarizes the conversation
  * itself at that moment, all but its last IMMEDIATE_TAIL_FRACTION, with the same instruction
  * (PROMPT_FILE); a request refused as too long is split in two. When that fails too, core's
  * compaction stands untouched and no handled marker is written, so the shell restore runs.
  *
  * Idle compaction reaches this module too. In the terminal it arrives as `auto` and takes the path
- * above. In VS Code and the desktop app it arrives as `precompute`: the engine keeps the result for
- * the compaction it installs later, so the module hands up its own conversation the same way but
- * consumes nothing and writes no marker; with no summary it skips, so core never writes one.
+ * above. A `precompute`, by which the engine asks for a result to install later, is always declined
+ * (PRECOMPUTE_DECLINED): the engine installs a kept result without calling this module again, so no
+ * handled marker stood there and the after-compact hook put the whole dialogue back a second time.
+ * Declined, the compaction itself comes here and finds the summary the shell fork prepared.
  *
  * When compaction runs, the conversation becomes, oldest first:
  *   1. one user message in the shape core's own summary takes: everything before the last
@@ -149,7 +150,7 @@ export type TranscriptPointer = {
   queued?: readonly QueuedRow[]
 }
 
-let thresholdCache: number | undefined
+const PRECOMPUTE_DECLINED = 'super-compact prepares its own summary'
 
 // ───────────────────────────── text measures ─────────────────────────────
 
@@ -682,7 +683,7 @@ export function summaryRequest(msgs: readonly SessionMessage[], instruction: str
 }
 
 /** The summary without the instruction's closing LAST SEEN line, which only the prepared path reads. */
-const stripLastSeen = (text: string) => text.trimEnd().replace(/\n?LAST SEEN:[^\n]*$/, '').trim()
+const stripLastSeen = (text: string) => text.trimEnd().replace(/(^|\n)LAST SEEN:(?![\s\S]*\nLAST SEEN:)[\s\S]{0,400}$/, '').trim()
 
 /** Where a request is cut in two: the step boundary at or before the middle, never the first message. */
 function splitPoint(msgs: readonly SessionMessage[]): number {
@@ -743,11 +744,27 @@ async function summarizeNow($: EngineInterface, msgs: readonly SessionMessage[],
   }
 }
 
-async function readThreshold($: EngineInterface): Promise<number | undefined> {
-  if (thresholdCache !== undefined) return thresholdCache
-  const usage = await $.session.usage({ breakdown: 'summary' })
-  thresholdCache = usage.context.breakdown?.autoCompactThreshold
-  return thresholdCache
+/** The engine's own threshold, read each time: it follows the model. */
+async function readThreshold($: EngineInterface): Promise<number> {
+  const { context } = await $.session.usage({ breakdown: 'summary' })
+  return context.breakdown?.autoCompactThreshold ?? 0
+}
+
+/** The session and model whose threshold is on disk. */
+let publishedFor = ''
+
+/**
+ * Writes the engine's threshold where precompact-watch.js reads it, once per session and model. The
+ * watcher cannot work it out when the engine takes it from a server-side setting or another config dir.
+ */
+async function publishThreshold($: EngineInterface): Promise<void> {
+  const sid = await $.session.id()
+  const key = `${sid} ${await $.session.model()}`
+  if (key === publishedFor) return
+  const threshold = await readThreshold($)
+  const home = await $.env.get('HOME')
+  if (home && threshold > 0) await $.fs.write(`${home}/${PREPARED_DIR}/${sid}.engine.json`, JSON.stringify({ threshold }))
+  publishedFor = key
 }
 
 /** Runs scripts/transcript-lines.js and aligns its rows; a reason string when it cannot. */
@@ -822,7 +839,7 @@ async function clearPrepared($: EngineInterface): Promise<void> {
   try {
     await $.fs.write(path, JSON.stringify({ status: 'consumed', consumedAt: Date.now() }, null, 2))
   } catch {
-    /* the watcher re-arms by removing it once the context falls below half the threshold */
+    /* the watcher removes a marker older than the compaction boundary this leaves in the transcript */
   }
 }
 
@@ -859,12 +876,9 @@ async function writeReport($: EngineInterface, report: Report): Promise<string |
 }
 
 async function compact($: EngineInterface, e: SessionCompactInput, next: Next<'session.compact'>): Promise<SessionCompactResult> {
-  const threshold = (await readThreshold($)) ?? 0
+  const threshold = await readThreshold($)
   const report: Report = { trigger: e.trigger, threshold }
-  // `precompute` installs nothing: the engine keeps the result for a later compaction. A prepared
-  // summary is used when ready but neither waited for nor consumed, and no marker or file is written.
-  const installs = e.trigger !== 'precompute'
-  const prep = installs ? await awaitPrepared($, await readPrepared($), report) : await readPrepared($)
+  const prep = await awaitPrepared($, await readPrepared($), report)
   const transcript = await readTranscript($, e.messages)
   const pointer = typeof transcript === 'string' ? undefined : transcript
   const ready = prep?.status === 'ready' && !!prep.summary && typeof prep.coveredLine === 'number'
@@ -883,9 +897,6 @@ async function compact($: EngineInterface, e: SessionCompactInput, next: Next<'s
     // Core's compaction stands untouched and no handled marker is written, so the after-compact
     // shell hook runs its full restore: nothing is put back twice.
     if (!text) {
-      // A precompute is skipped rather than handed to core: nothing is kept, and the compaction
-      // that comes later runs through this module again.
-      if (!installs) return { skip: `super-compact: no summary (${report.immediateFailure ?? 'unknown'})` }
       await clearPrepared($)
       $.ui.log(`super-compact: no summary (${report.immediateFailure ?? 'unknown'}); core compaction stands`)
       return next(e)
@@ -896,7 +907,6 @@ async function compact($: EngineInterface, e: SessionCompactInput, next: Next<'s
   report.source = summary.source
   if (typeof transcript === 'string') report.linePointersUnavailable = transcript
   const messages = assemble(e.messages, summary, threshold, report, pointer)
-  if (!installs) return { messages, tokensBefore: sumTokens(e.messages) }
   await persistSummary($, e.messages, summary.text, pointer, report)
   await clearPrepared($)
   await writeReport($, report)
@@ -923,8 +933,18 @@ export const register: Register = on => {
     return next({ ...e, props: { ...e.props, message: null } })
   })
 
+  on('turn.start', async ($, e, next) => {
+    try {
+      if (e.agentId === undefined) await publishThreshold($)
+    } catch (err) {
+      $.ui.log(`super-compact: threshold not written, the watcher works it out itself: ${err}`)
+    }
+    return next(e)
+  })
+
   on('session.compact', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
+    if (e.trigger === 'precompute') return { skip: PRECOMPUTE_DECLINED }
     let coreRan = false
     const core: Next<'session.compact'> = Object.assign((x: SessionCompactInput) => {
       coreRan = true
@@ -933,7 +953,6 @@ export const register: Register = on => {
     try {
       return await compact($, e, core)
     } catch (err) {
-      if (e.trigger === 'precompute') return { skip: `super-compact failed: ${err}` }
       $.ui.log(`super-compact: fell back to core compaction: ${err}`)
       return coreRan ? { skip: `super-compact failed after core ran: ${err}` } : next(e)
     }

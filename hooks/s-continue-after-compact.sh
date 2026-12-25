@@ -2,7 +2,7 @@
 # SessionStart(source=compact) — put back what compaction dropped, without asking the model to.
 #
 # super-compact paths: ① (CC, mod on) the mod rebuilt the conversation and left a handled marker —
-# this hook consumes it and injects only a pointer to restore.md. ② (CC, mod off) the 95% fork left
+# this hook consumes it and injects only a pointer to restore.md. ② (CC, mod off) the preparation fork left
 # a ready prepared.json but nothing rebuilt the conversation — this hook passes --prepared-json so
 # restore-ledger.js leads the restore with that summary. ③ (Codex / prepare failed) no marker, no
 # prepared summary — restore-ledger.js reads the dropped turns from the transcript as-is.
@@ -78,7 +78,7 @@ transcript = payload.get("transcript_path") or ""
 HANDLED_MAX_AGE = 300
 _super_dir = os.path.join(os.path.expanduser("~"), ".claude", "super-token-saver-data", ".super-compact")
 handled_marker = os.path.join(_super_dir, f"{sid}.json") if sid else ""
-# Path 2 (CC, super-compact mod off): the 95% fork left a ready summary but no mod rebuilt the
+# Path 2 (CC, super-compact mod off): the preparation fork left a ready summary but no mod rebuilt the
 # conversation. This file has it; restore-ledger prepends it. In path 1 the mod overwrote it with
 # status "consumed" and wrote the handled marker, so this is only reached when no mod ran.
 prepared_marker = os.path.join(_super_dir, f"{sid}.prepared.json") if sid else ""

@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.10.1] - 2026-12-26
+
+### Fixed: a compaction no longer waits for a second summary
+
+- In a session that runs under its own `CLAUDE_CONFIG_DIR` (for example one config dir per account), the
+  summary prepared in the background was thrown away: the transcript was looked for under `~/.claude`
+  only. A second summary was then written while you waited. The transcript is now the one Claude Code
+  names to the plugin's hooks.
+- The compaction point is the one Claude Code itself reports. Without that report it is worked out from
+  the settings of the running environment (its config dir, the project, managed settings), not from
+  `~/.claude/settings.json` alone. A point learned from an earlier compaction counts only for the same
+  config dir and model.
+- After a compaction the next summary is always prepared again. It was held back when more than half of
+  the threshold was still filled.
+- A prepared summary is no longer refused when its closing line runs over several lines. In one long
+  session that was 36 of 122 summaries, each written a second time.
+- The conversation is no longer put back twice after a compaction that Claude Code had computed ahead.
+- Line numbers of restored messages no longer run ahead when a message holds a U+2028 line separator.
+
+### Changed
+
+- The summary is prepared when 10% of the compaction point is left, and at least 30,000 tokens (before:
+  5%). Replayed on the last 12 compactions of one long session, it is ready in time for 11 of them
+  (before: 6). When it is not ready yet, the compaction waits for it as before.
+- Finding the lines of a 338 MB transcript takes 0.7 seconds instead of 2.8.
+
 ## [3.10.0] - 2026-12-25
 
 ### Changed: what you and Claude said comes back whole after a compaction and with /s-continue

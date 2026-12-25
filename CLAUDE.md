@@ -104,10 +104,12 @@ once filled a restore with unrelated sessions. **Never anchor the hook's window 
 and a boundary-anchored window once handed back the segment before the one that had just been
 dropped. Gate: `node scripts/test-restore-ledger.js`.
 
-**super-compact prepares the summary at 95%, on both hosts.** The trigger is a shell hook, not the
+**super-compact prepares the summary before the threshold, on both hosts.** The trigger is a shell hook, not the
 mod: `scripts/precompact-watch.js` (PostToolUse + Stop, registered for both hosts) measures the
-context and, the first time it crosses 95% of the threshold, starts `scripts/precompact-prepare.js`
-exactly once (`O_EXCL` marker, up to 3 retries). Claude Code is measured the way the engine's
+context and, the first time it crosses the arm point, starts `scripts/precompact-prepare.js`
+exactly once (`O_EXCL` marker, up to 3 attempts; one whose process died is started again at once). The
+arm point (`armPoint`) leaves 10% of the threshold or 30,000 tokens, whichever is more, and never lies
+under half of the threshold: 330,300 for 367,000. Claude Code is measured the way the engine's
 auto-compact check does; Codex by its last `token_count` against `model_auto_compact_token_limit`.
 prepare forks the session (`claude -p --resume … --fork-session`; Codex `codex exec … fork <id>`,
 exec options BEFORE `fork` or they are refused) and writes
@@ -116,8 +118,20 @@ exec options BEFORE `fork` or they are refused) and writes
 the fork began — every later line is newer than the summary. **The summary instruction lives ONLY in
 `scripts/super-compact-prompt.txt`**, read by prepare and by the mod.
 
+- **The threshold comes from the engine.** The mod writes it to `.super-compact/<sid>.engine.json` at the
+  start of a turn. The settings files cannot give it for sure: the engine may take the window from a
+  server-side setting. The watcher's own calculation, from the settings of the running environment
+  (`scripts/lib/host-paths.js`: `CLAUDE_CONFIG_DIR`, project, managed), is for hosts without the mod.
+- **The transcript path comes from the hook, never from `~/.claude/projects`.** The watcher records the
+  path its hook was given in `<sid>.seen.json` and `scripts/transcript-lines.js` reads it, else every
+  root of `lib/transcript-roots.js`. Looking under `~/.claude` alone gave a session of another config dir
+  no line pointers, and without pointers the mod cannot place a prepared summary: one real session threw
+  every one of them away and wrote a second one while the person waited.
+- **A marker is cleared by a compaction, never by the size of the context.** A used marker, one older than
+  the newest boundary and one made from another transcript are removed. The old rule, "under half of the
+  threshold", kept a used marker when much of the conversation came back, and nothing was prepared.
 - **The engine can compact under the threshold it reports** (auto covers "prompt too long"). The
-  watcher records where such an auto-compaction ran, per model, in
+  watcher records where such an auto-compaction ran, per config folder and model, in
   `.super-compact/observed-thresholds.json` and caps the threshold with it (Claude Code only; a Codex
   `compacted` row carries no pre-compaction size).
 - **Idle compaction (Claude Code 2.1.299+) also arrives as `auto` and must not be learned.** A
@@ -126,10 +140,11 @@ the fork began — every later line is newer than the summary. **The summary ins
   compaction measured so far was this (242,405 and 434,694 against 517,000, both ~53 min after the last
   request), so the watcher skips a boundary that started 45+ minutes after the last user/assistant
   row. The mod handles it like any other compaction: in the terminal it is `auto` (immediate summary
-  when nothing is prepared); in VS Code and the desktop app it is `precompute`, which installs nothing,
-  so the mod hands up its own conversation without consuming the prepared file or writing a marker,
-  and skips rather than letting core summarize. No test can raise `precompute`; it is checked by type
-  and review only.
+  when nothing is prepared); in VS Code and the desktop app it is `precompute`, a result the engine keeps
+  and installs later.
+- **A `precompute` is always declined** (`PRECOMPUTE_DECLINED`). The engine installs a kept result without
+  calling the mod again, so no handled marker stood there and the after-compact hook restored the whole
+  dialogue a second time (seen in a real session). Declined, the compaction itself comes to the mod.
 - **Compaction waits for a running preparation.** `scripts/precompact-wait.js` owns when to give up:
   the marker stops running, its pid is gone, 5 minutes, or the fork's 10-minute timeout since arming.
   The mod runs it through `$.process.run` (a `$.clock` wait spends the hook's 10 s budget). Without
@@ -138,7 +153,7 @@ the fork began — every later line is newer than the summary. **The summary ins
 
 | | ① CC, mod on | ② CC before 2.1.287 / Codex |
 |---|---|---|
-| 95% prepare | fork → `prepared.json` | same |
+| prepare at the arm point | fork → `prepared.json` | same |
 | preparation still running | the mod waits | the `PreCompact` hook waits |
 | compaction | the mod: prepared summary; else summarizes then and there; else core untouched | engine default |
 | after-compact shell hook | handled marker → pointer to `restore.md` only; no marker → full ledger restore | ready prepared summary leads the restore (`restore-ledger.js --prepared-json`), then is marked consumed; else the ledger as-is |
@@ -206,7 +221,7 @@ The mod writes the handled marker `~/.claude/super-token-saver-data/.super-compa
 after-compact hook consumes it if under 300 s old → pointer only) and persists each compaction's
 summary to `<session cache>/super-compact/<n>.md`, which the next session's `/s-continue` loads
 (the latest one with text; section A carries the rest). Gates: `claude plugin test .` (module),
-`node scripts/test-precompact-watch.js` (watch, prepare, wait, Codex), and the handled-marker and
+`node scripts/test-precompact-watch.js` (watch, prepare, wait, Codex), `node scripts/test-host-paths.js` (isolated environments), and the handled-marker and
 path-② checks in `scripts/test-restore-ledger.js`.
 
 Codex agent dispatches and incoming agent envelopes use ledger-only normalized records. They do

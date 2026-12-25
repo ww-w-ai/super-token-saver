@@ -51,8 +51,8 @@ const rows = [
 ];
 fs.writeFileSync(path.join(projDir, `${SID}.jsonl`), rows.map((r) => JSON.stringify(r)).join("\n") + "\nnot json\n");
 
-function run(args) {
-  const r = spawnSync("node", [SCRIPT, ...args], { env: { ...process.env, HOME }, encoding: "utf8" });
+function run(args, env = {}) {
+  const r = spawnSync("node", [SCRIPT, ...args], { env: { ...process.env, CLAUDE_CONFIG_DIR: "", HOME, ...env }, encoding: "utf8" });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
 
@@ -68,6 +68,28 @@ check("messages the person queued come whole; notifications do not", JSON.string
 
 const elsewhere = run([SID, "/some/other/cwd"]);
 check("session under another project dir is found by id", elsewhere.code === 0 && JSON.parse(elsewhere.out).path === parsed.path, elsewhere.err);
+
+const SEPARATOR_SID = "cccccccc-bbbb-cccc-dddd-eeeeeeeeeeee";
+fs.writeFileSync(path.join(projDir, `${SEPARATOR_SID}.jsonl`), [{ type: "user", message: { role: "user", content: "a\u2028b\rc" } }, rows[3]].map((r) => JSON.stringify(r)).join("\n") + "\n");
+const separated = JSON.parse(run([SEPARATOR_SID, CWD]).out || "{}");
+check("a U+2028 inside a row does not count as a line", JSON.stringify((separated.rows || []).map((r) => r.line)) === "[1,2]", JSON.stringify(separated.rows));
+
+// A launcher with one config dir per account keeps the transcript outside ~/.claude.
+const OTHER = path.join(HOME, "account-1");
+const OTHER_SID = "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee";
+const otherFile = path.join(OTHER, "projects", "-Users-test-my-proj-v2", `${OTHER_SID}.jsonl`);
+fs.mkdirSync(path.dirname(otherFile), { recursive: true });
+fs.writeFileSync(otherFile, JSON.stringify(rows[3]) + "\n");
+const byEnv = run([OTHER_SID, CWD], { CLAUDE_CONFIG_DIR: OTHER });
+check("session under CLAUDE_CONFIG_DIR is found", byEnv.code === 0 && JSON.parse(byEnv.out).path === otherFile, byEnv.err);
+const superDir = path.join(HOME, ".claude", "super-token-saver-data", ".super-compact");
+fs.mkdirSync(superDir, { recursive: true });
+const seenFile = path.join(superDir, `${OTHER_SID}.seen.json`);
+fs.writeFileSync(seenFile, JSON.stringify({ tokens: 1, transcript: otherFile }));
+const bySeen = run([OTHER_SID, "/unrelated"]);
+check("the path the watcher's hook was given is used, without the variable", bySeen.code === 0 && JSON.parse(bySeen.out).path === otherFile, bySeen.err);
+fs.writeFileSync(seenFile, JSON.stringify({ tokens: 1, transcript: `${otherFile}.gone` }));
+check("a recorded path that is gone falls back to the roots", run([OTHER_SID, CWD], { CLAUDE_CONFIG_DIR: OTHER }).code === 0);
 
 const missing = run(["ffffffff-0000-0000-0000-000000000000", CWD]);
 check("missing transcript exits 1 with a message", missing.code === 1 && missing.err.includes("not found"), missing.err);

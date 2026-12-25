@@ -2,7 +2,7 @@
 /**
  * restore-ledger.js — what the after-compact hook puts back, and the ledger it keeps.
  *
- * This is PATH ③ of super-compact (Codex, or Claude Code when the 95% prepare failed): the engine
+ * This is PATH ③ of super-compact (Codex, or Claude Code when the preparation failed): the engine
  * did its own compaction and this reads the dropped turns back from the transcript, verbatim. It
  * also serves PATH ② (Claude Code with the super-compact mod off) when the hook passes
  * `--prepared-json <file>`: the ready summary that fork prepared leads the restore. PATH ① (mod on)
@@ -742,8 +742,8 @@ function hookContext(p, rendered, { handled = false } = {}) {
 
 const VALUED = new Set(["--budget", "--out", "--prepared-json"]);
 
-/** Title of the section a path-2 run prepends: the summary the 95% fork prepared before compaction. */
-const PREPARED_SECTION_TITLE = "## Prepared summary (written at 95%, before this compaction)";
+/** Title of the section a path-2 run prepends: the summary the preparation fork wrote before compaction. */
+const PREPARED_SECTION_TITLE = "## Prepared summary (written shortly before this compaction)";
 
 /**
  * The ready summary inside a prepared.json, for path 2 (CC, super-compact mod off): the shell fork
@@ -793,7 +793,7 @@ function main() {
   }
   const p = opts.append ? appendSegment(abs).paths : ledgerPaths(abs);
   let sections = collectSections(p, opts.budget);
-  // Path 2 (mod off): the 95% fork prepared a summary but nothing rebuilt the conversation, so the
+  // Path 2 (mod off): the preparation fork wrote a summary but nothing rebuilt the conversation, so the
   // prepared summary leads the restore. Path 3 passes no --prepared-json and this is a no-op.
   const prepared = preparedSummary(opts.preparedJson);
   if (prepared) sections = [{ title: PREPARED_SECTION_TITLE, blocks: [prepared] }, ...sections];

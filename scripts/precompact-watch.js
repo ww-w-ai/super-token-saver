@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * precompact-watch.js — PostToolUse / Stop hook. Measures the context the way Claude Code's
- * auto-compact check does and, the first time it reaches ARM_FRACTION of the auto-compact
- * threshold, starts precompact-prepare.js in the background exactly once.
+ * auto-compact check does and, the first time it reaches the arm point (armPoint) under the
+ * auto-compact threshold, starts precompact-prepare.js in the background exactly once.
  *
  * Runs after every tool call, so it reads only the transcript's tail: the window doubles until it
  * holds a whole line carrying `message.usage` (one transcript line can exceed any fixed window).
@@ -12,7 +12,10 @@
  *   first record split from that response (same message.id), plus a chars/4 estimate of every
  *   message after the anchor (services/tokenEstimation.ts rules). At PostToolUse the tool result is
  *   not in the transcript yet, so its tool_response is estimated and added.
- * Threshold = the engine's autoCompactThreshold (2.1.310 Tb/B7/MQ):
+ * Threshold = the one the engine reports, which hooks/super-compact.ts writes to <sid>.engine.json at
+ *   the start of a turn. The engine may take it from a server-side setting no file here holds. Without
+ *   the module, or when CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is set, which that report leaves out, the
+ *   engine's autoCompactThreshold (2.1.310 Tb/B7/MQ) is worked out here:
  *   window = CLAUDE_CODE_AUTO_COMPACT_WINDOW, else settings autoCompactWindow, else the model window,
  *   capped by the model window; minus min(max output, 20,000); minus 13,000
  *   (CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: min(floor(effective * pct / 100), effective - 13,000)).
@@ -21,20 +24,29 @@
  *
  * Exactly once per compaction: the marker <data>/.super-compact/<sid>.prepared.json is created with
  * O_EXCL, so of several hooks firing at once (parallel tool calls) one wins. A failed preparation is
- * retried up to MAX_ATTEMPTS, the takeover claimed by an atomic rename. The marker is cleared when
- * the context falls under REARM_FRACTION (a compaction happened), which re-arms the next crossing.
+ * retried up to MAX_ATTEMPTS, the takeover claimed by an atomic rename. The marker is cleared when a
+ * compaction used it or when the transcript holds a compaction boundary newer than it, never by the size
+ * of the context: a rebuilt conversation can stand at 40 to 70% of the threshold.
  *
  * Skips: subagent hooks (agent_id), the preparation fork itself (SUPER_COMPACT_FORK), and sessions
  * where auto-compact is off. Prints nothing; never fails the tool call (always exits 0).
  */
 
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
 const { spawn } = require("child_process");
+const hostPaths = require("./lib/host-paths.js");
 
-const ARM_FRACTION = 0.95;
-const REARM_FRACTION = 0.5;
+/**
+ * The summary is prepared when the tokens left to the threshold fall to 10% of it or to 30,000, whichever
+ * is more (the owner's rule), but never under half of the threshold, so that a very small window does not
+ * start right after a compaction.
+ */
+const ARM_LEAD_FRACTION = 0.1;
+const ARM_LEAD_MIN_TOKENS = 30_000;
+const ARM_FLOOR_FRACTION = 0.5;
+/** An auto-compaction under this share of the computed threshold ran at a lower limit than computed. */
+const OBSERVED_FRACTION = 0.95;
 const MAX_ATTEMPTS = 3;
 const RUNNING_STALE_MS = 15 * 60_000;
 const TAIL_START_BYTES = 64 * 1024;
@@ -53,10 +65,12 @@ const BOUNDARY_MAX_BYTES = 64 * 1024 * 1024;
  */
 const IDLE_QUIET_MS = 45 * 60_000;
 
-const dataDir = (home) => path.join(home, ".claude", "super-token-saver-data", ".super-compact");
+const dataDir = (home) => path.join(hostPaths.dataBase(home), ".super-compact");
 const markerPath = (home, sid) => path.join(dataDir(home), `${sid}.prepared.json`);
-/** This session's last measurement; a later one under half of it means a compaction ran between. */
+/** This session's last measurement and its transcript; a later one under half of it means a compaction ran between. */
 const seenPath = (home, sid) => path.join(dataDir(home), `${sid}.seen.json`);
+/** The threshold the engine itself reported for this session, written by the hooks module. */
+const enginePath = (home, sid) => path.join(dataDir(home), `${sid}.engine.json`);
 /** Per model, the context size an auto-compaction actually ran at when that was under the threshold. */
 const observedPath = (home) => path.join(dataDir(home), "observed-thresholds.json");
 
@@ -201,7 +215,7 @@ function codexContextTokens(rows, complete) {
 
 /** Codex's auto-compact limit: the top-level config.toml key, else a share of the model's window. */
 function codexThreshold(env, home, window) {
-  const config = path.join(env.CODEX_HOME || path.join(home, ".codex"), "config.toml");
+  const config = path.join(hostPaths.codexHome(env, home), "config.toml");
   let text = "";
   try { text = fs.readFileSync(config, "utf8"); } catch { /* no config */ }
   const topLevel = text.split(/^\s*\[/m)[0];
@@ -244,12 +258,9 @@ function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return undefined; }
 }
 
-/** Merged settings, lowest precedence first: user, project, project local. */
-function loadSettings(home, cwd) {
-  const files = [path.join(home, ".claude", "settings.json")];
-  if (cwd) files.push(path.join(cwd, ".claude", "settings.json"), path.join(cwd, ".claude", "settings.local.json"));
-  return files.reduce((acc, f) => ({ ...acc, ...(readJson(f) ?? {}) }), {});
-}
+/** The settings Claude Code merges, as far as files hold them. */
+const loadSettings = (env, home, cwd) =>
+  hostPaths.settingsFiles(env, home, cwd).reduce((acc, f) => ({ ...acc, ...(readJson(f) ?? {}) }), {});
 
 const positiveInt = (v) => {
   const n = typeof v === "number" ? v : parseInt(v, 10);
@@ -311,20 +322,22 @@ function quietBefore(rows, i) {
   return undefined;
 }
 
-/** The newest compact_boundary row's compactMetadata and quiet time, read from the transcript's end. */
-function lastBoundary(transcript) {
+/** A compaction in the transcript: Claude Code's boundary row, Codex's `compacted` row. */
+const isCompaction = (row) => (row.type === "system" && row.subtype === "compact_boundary") || row.type === "compacted";
+
+/**
+ * The newest compaction among the bytes written since `from`, with its time and quiet time; undefined
+ * when there is none. A stretch before `from` is read along, for the quiet time.
+ */
+function compactionSince(transcript, from) {
   const fd = fs.openSync(transcript, "r");
   try {
     const size = fs.fstatSync(fd).size;
-    for (let bytes = BOUNDARY_START_BYTES; ; bytes *= 2) {
-      const { rows, complete } = tailRows(fd, size, Math.min(bytes, BOUNDARY_MAX_BYTES));
-      for (let i = rows.length - 1; i >= 0; i--) {
-        if (rows[i].type === "system" && rows[i].subtype === "compact_boundary") {
-          return { meta: rows[i].compactMetadata ?? {}, quietMs: quietBefore(rows, i) };
-        }
-      }
-      if (complete || bytes >= BOUNDARY_MAX_BYTES) return undefined;
+    const { rows } = tailRows(fd, size, Math.min(size - Math.min(from, size) + BOUNDARY_START_BYTES, BOUNDARY_MAX_BYTES));
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (isCompaction(rows[i])) return { at: Date.parse(rows[i].timestamp ?? ""), meta: rows[i].compactMetadata ?? {}, quietMs: quietBefore(rows, i) };
     }
+    return undefined;
   } finally {
     fs.closeSync(fd);
   }
@@ -337,37 +350,62 @@ function writeJson(file, value) {
   fs.renameSync(tmp, file);
 }
 
+/** Records this measurement and the transcript the hook named. */
+function recordSeen({ home, sid, transcript, tokens, model, now, prev }) {
+  writeJson(seenPath(home, sid), { tokens, model: model ?? prev?.model ?? null, at: now, transcript, scanned: fs.statSync(transcript).size });
+}
+
+/** A learned value belongs to its environment and model: accounts can have different windows. */
+const observedKey = (transcript, model) => `${hostPaths.configDirOf(transcript) ?? ""}|${model}`;
+
 /**
- * Records this measurement and, when it fell under half the previous one, reads the compaction
- * that ran between. An auto-compaction under ARM_FRACTION of the computed threshold sets the model's
- * observed threshold; one at or past it removes the entry, so a model whose limit grew stops arming
- * early. Manual compactions say nothing about the limit and are ignored.
+ * Learns from a compaction that ran since the last measurement. One under OBSERVED_FRACTION of the
+ * computed threshold ran at a lower limit, and one far over a guessed threshold (source "default") shows
+ * the guess was too low: either sets the observed threshold, the lowest one seen. Any other removes it.
+ * Manual and idle compactions say nothing about the limit.
  */
-function learnFromCompaction({ home, sid, transcript, tokens, model, computed, now }) {
-  const prev = readJson(seenPath(home, sid));
-  writeJson(seenPath(home, sid), { tokens, model: model ?? prev?.model ?? null, at: now });
-  if (!prev || !(tokens < REARM_FRACTION * prev.tokens)) return;
-  const boundary = lastBoundary(transcript);
-  const meta = boundary?.meta;
-  const key = prev.model ?? model;
-  if (!meta || meta.trigger !== "auto" || !positiveInt(meta.preTokens) || !key) return;
-  if (boundary.quietMs >= IDLE_QUIET_MS) return;
+function learnFromCompaction({ home, sid, transcript, model, computed, compaction, now }) {
+  if (compaction.meta.trigger !== "auto" || !positiveInt(compaction.meta.preTokens) || !model) return;
+  if (compaction.quietMs >= IDLE_QUIET_MS) return;
+  const { preTokens } = compaction.meta;
+  const key = observedKey(transcript, model);
   const observed = readJson(observedPath(home)) ?? {};
-  if (meta.preTokens < ARM_FRACTION * computed) observed[key] = { preTokens: meta.preTokens, at: now, sessionId: sid };
-  else delete observed[key];
+  if (preTokens < OBSERVED_FRACTION * computed.threshold || computed.source === "default") {
+    observed[key] = { preTokens: Math.min(preTokens, observed[key]?.preTokens ?? preTokens), at: now, sessionId: sid };
+  } else delete observed[key];
   writeJson(observedPath(home), observed);
 }
 
-/** The computed threshold, capped by the model's observed one when that is lower. */
-function withObserved(computed, home, model) {
-  const seen = model ? readJson(observedPath(home))?.[model]?.preTokens : undefined;
-  return positiveInt(seen) && seen < computed.threshold ? { ...computed, threshold: seen, source: "observed" } : computed;
+/** The engine's own figure when the module wrote one; with a percent override the lower of the two. */
+function withEngine(computed, home, sid, env) {
+  const threshold = positiveInt(readJson(enginePath(home, sid))?.threshold);
+  if (!threshold || (parseFloat(env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE) > 0 && computed.threshold < threshold)) return computed;
+  return { ...computed, threshold, source: "engine" };
 }
 
-const autoCompactOff = (env, home) =>
-  !!(env.DISABLE_AUTO_COMPACT || env.DISABLE_COMPACT) || readJson(path.join(home, ".claude.json"))?.autoCompactEnabled === false;
+/**
+ * The computed threshold, or the observed one when that is lower or the computed one is only a guess. A
+ * conversation already past a guessed threshold shows a larger window: then that of a 1M model stands.
+ */
+function withObserved(computed, home, transcript, model, tokens) {
+  const seen = positiveInt(model && readJson(observedPath(home))?.[observedKey(transcript, model)]?.preTokens);
+  if (seen && (seen < computed.threshold || computed.source === "default")) return { ...computed, threshold: seen, source: "observed" };
+  if (computed.source !== "default" || tokens <= computed.threshold) return computed;
+  return { ...computed, threshold: ONE_M_WINDOW - MAX_OUTPUT_CAP - AUTOCOMPACT_BUFFER, window: ONE_M_WINDOW, source: "default" };
+}
+
+const autoCompactOff = (env, home, cwd) =>
+  !!(env.DISABLE_AUTO_COMPACT || env.DISABLE_COMPACT) ||
+  readJson(hostPaths.claudeStateFile(env, home))?.autoCompactEnabled === false ||
+  loadSettings(env, home, cwd).autoCompactEnabled === false;
 
 // ───────────────────────────── arming ─────────────────────────────
+
+/** The context size at which the preparation starts; never reached while the threshold is unknown. */
+function armPoint(threshold) {
+  if (!positiveInt(threshold)) return Infinity;
+  return Math.max(ARM_FLOOR_FRACTION * threshold, threshold - Math.max(ARM_LEAD_FRACTION * threshold, ARM_LEAD_MIN_TOKENS));
+}
 
 /** Creates the marker only if absent; true when this process won. */
 function createMarker(file, body) {
@@ -375,10 +413,13 @@ function createMarker(file, body) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify(body, null, 2), { flag: "wx" });
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    if (err.code === "EEXIST") return false;
+    throw err;
   }
 }
+
+const failureOf = (m) => ({ reason: m.reason ?? (isDead(m) ? "its process was gone" : "ran too long"), armedAt: m.armedAt, durationMs: m.durationMs });
 
 /** Claims a failed or stale marker for a retry; the atomic rename lets one contender through. */
 function claimRetry(file) {
@@ -389,23 +430,36 @@ function claimRetry(file) {
   return previous;
 }
 
+/** True while the process exists; EPERM means it exists under another user. */
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+
+/** A preparation that says "running" but whose process is gone will never finish. */
+const isDead = (m) => m.status === "running" && Number.isInteger(m.pid) && !alive(m.pid);
+
 const isRetryable = (m, now) =>
-  m && (m.status === "failed" || (m.status === "running" && now - (m.armedAt ?? 0) > RUNNING_STALE_MS)) &&
+  !!m && (m.status === "failed" || isDead(m) || (m.status === "running" && now - (m.armedAt ?? 0) > RUNNING_STALE_MS)) &&
   m.retry !== false && (m.attempts ?? 1) < MAX_ATTEMPTS;
 
 /** Claude Code: tokenCountWithEstimation against the engine threshold, capped by the observed one. */
-function measureClaude({ input, transcript, env, home, sid, now }) {
+function measureClaude({ input, transcript, env, home, sid, now, compaction }) {
   const measured = measureTranscript(transcript);
   const tokens = measured.tokens + pendingToolTokens(input, measured.rows);
-  const computed = autoCompactThreshold({ env, settings: loadSettings(home, input.cwd), model: measured.model });
-  learnFromCompaction({ home, sid, transcript, tokens, model: measured.model, computed: computed.threshold, now });
-  return { tokens, ...withObserved(computed, home, measured.model) };
+  const computed = withEngine(autoCompactThreshold({ env, settings: loadSettings(env, home, input.cwd), model: measured.model }), home, sid, env);
+  if (compaction) learnFromCompaction({ home, sid, transcript, model: measured.model, computed, compaction, now });
+  return { tokens, model: measured.model, ...withObserved(computed, home, transcript, measured.model, tokens) };
 }
 
 /** Codex: the last token_count against its auto-compact limit. */
 function measureCodex({ transcript, env, home }) {
   const measured = measureTranscript(transcript, codexContextTokens);
-  return { tokens: measured.tokens, ...codexThreshold(env, home, measured.window) };
+  return { tokens: measured.tokens, model: measured.model, ...codexThreshold(env, home, measured.window) };
 }
 
 /**
@@ -419,23 +473,23 @@ function decide({ input, env, home, now, launch }) {
   const transcript = input.transcript_path;
   if (!sid || !transcript || !fs.existsSync(transcript)) return "skip:no-transcript";
   const host = isCodexRollout(transcript) ? "codex" : "claude";
-  if (host === "claude" && autoCompactOff(env, home)) return "skip:auto-compact-off";
+  if (host === "claude" && autoCompactOff(env, home, input.cwd)) return "skip:auto-compact-off";
 
-  const { tokens, threshold, source } = host === "codex"
+  const prev = readJson(seenPath(home, sid));
+  const newest = compactionSince(transcript, prev?.transcript === transcript ? prev.scanned ?? Infinity : Infinity);
+  const compaction = newest && prev && newest.at > prev.at ? newest : undefined;
+  const { tokens, model, threshold, source } = host === "codex"
     ? measureCodex({ transcript, env, home })
-    : measureClaude({ input, transcript, env, home, sid, now });
+    : measureClaude({ input, transcript, env, home, sid, now, compaction });
+  recordSeen({ home, sid, transcript, tokens, model, now, prev });
+
   const file = markerPath(home, sid);
+  const isCleared = clearUsed(file, transcript, newest);
+  if (tokens < armPoint(threshold)) return isCleared ? "rearmed" : "below";
 
-  if (tokens < ARM_FRACTION * threshold) {
-    const m = fs.existsSync(file) ? readJson(file) : undefined;
-    if (m && m.status !== "running" && tokens < REARM_FRACTION * threshold) {
-      fs.rmSync(file, { force: true });
-      return "rearmed";
-    }
-    return "below";
-  }
-
-  const body = (attempts) => ({ status: "running", attempts, armedAt: now, tokens, threshold, thresholdSource: source, event: input.hook_event_name });
+  // `failures` keeps why each earlier attempt failed: the marker is rewritten, and a reason written only
+  // there was gone when somebody asked why a summary came late.
+  const body = (attempts, failures = []) => ({ status: "running", attempts, failures, armedAt: now, transcript, tokens, threshold, thresholdSource: source, event: input.hook_event_name });
   if (createMarker(file, body(1))) {
     launch({ sid, transcript, cwd: input.cwd, marker: file, host });
     return "armed";
@@ -443,9 +497,23 @@ function decide({ input, env, home, now, launch }) {
   const current = readJson(file);
   if (!isRetryable(current, now)) return "held";
   const previous = claimRetry(file);
-  if (!isRetryable(previous, now) || !createMarker(file, body((previous.attempts ?? 1) + 1))) return "held";
+  if (!isRetryable(previous, now) || !createMarker(file, body((previous.attempts ?? 1) + 1, [...(previous.failures ?? []), failureOf(previous)]))) return "held";
   launch({ sid, transcript, cwd: input.cwd, marker: file, host });
   return "retried";
+}
+
+/**
+ * Removes a marker that no longer stands for the next compaction: a used one, one older than the newest
+ * compaction, and one made from another transcript (the session was resumed in another environment, and
+ * its coveredLine counts the lines of a file this session does not write). True when one was removed.
+ */
+function clearUsed(file, transcript, newest) {
+  const m = readJson(file);
+  if (!m) return false;
+  const isOld = newest !== undefined && newest.at >= (m.armedAt ?? 0);
+  if (m.status !== "consumed" && !isOld && (m.transcript ?? transcript) === transcript) return false;
+  fs.rmSync(file, { force: true });
+  return true;
 }
 
 /** Starts the preparation detached; SUPER_COMPACT_FORK keeps the fork's own hooks from arming again. */
@@ -466,11 +534,13 @@ function main() {
   let input;
   try { input = JSON.parse(raw); } catch { return; }
   try {
-    const result = decide({ input, env: process.env, home: os.homedir(), now: Date.now(), launch: launchPreparer });
+    const result = decide({ input, env: process.env, home: hostPaths.homeDir(), now: Date.now(), launch: launchPreparer });
     if (process.env.SUPER_COMPACT_WATCH_DEBUG) process.stderr.write(`${result}\n`);
-  } catch { /* never fail the tool call */ }
+  } catch {
+    /* never fail the tool call */
+  }
 }
 
 if (require.main === module) main();
 
-module.exports = { contextTokens, codexContextTokens, codexThreshold, isCodexRollout, measureTranscript, pendingToolTokens, autoCompactThreshold, decide, markerPath, observedPath, ARM_FRACTION, REARM_FRACTION, MAX_ATTEMPTS };
+module.exports = { contextTokens, codexContextTokens, codexThreshold, isCodexRollout, measureTranscript, pendingToolTokens, autoCompactThreshold, decide, isDead, isRetryable, markerPath, seenPath, enginePath, observedPath, armPoint, MAX_ATTEMPTS };

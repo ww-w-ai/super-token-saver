@@ -6,9 +6,12 @@
  *
  * Usage: node transcript-lines.js <sessionId> <cwd>
  *
- * Resolves ~/.claude/projects/<cwd with every non-alphanumeric char replaced by '-'>/<sessionId>.jsonl.
- * When that file is missing (a long cwd Claude Code shortened, or a session started elsewhere), the
- * first ~/.claude/projects/<any>/<sessionId>.jsonl is used instead.
+ * The transcript is the one precompact-watch.js was handed by its hook (<sid>.seen.json). Before the
+ * first hook call it is looked up in every projects/ root (lib/transcript-roots.js: ~/.claude,
+ * $CLAUDE_CONFIG_DIR and the launchers' account dirs): <cwd with every non-alphanumeric char replaced
+ * by '-'>/<sessionId>.jsonl, else <any>/<sessionId>.jsonl (a long cwd Claude Code shortened, or a
+ * session started elsewhere). With ~/.claude alone, a session under another config dir had no
+ * pointers, so every compaction threw its prepared summary away and wrote a second one.
  *
  * Prints one JSON object: { path, rows: [{ line, role, head, tool?, meta? }], queued: [{ line, text }] }
  *   line  1-based line of the row in the JSONL
@@ -29,12 +32,16 @@
  */
 
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
-const readline = require("readline");
+const { forEachLine } = require("./lib/codex-transcript.js");
+const { homeDir } = require("./lib/host-paths.js");
+const { claudeProjectRoots } = require("./lib/transcript-roots.js");
 const { isBoundary, queuedText, textBlocks } = require("./lib/visible-text.js");
+const { seenPath } = require("./precompact-watch.js");
 
 const HEAD_CHARS = 120;
+/** Every row isBoundary() accepts carries this text. */
+const BOUNDARY_MARK = "compact_boundary";
 
 const collapse = (text) => text.replace(/\s+/g, " ").trim();
 
@@ -58,52 +65,63 @@ function rowOf(obj, line) {
   return tool ? { line, role: obj.type, head, tool } : null;
 }
 
-function transcriptPath(sessionId, cwd) {
-  const projects = path.join(os.homedir(), ".claude", "projects");
-  const direct = path.join(projects, cwd.replace(/[^A-Za-z0-9]/g, "-"), `${sessionId}.jsonl`);
-  if (fs.existsSync(direct)) return direct;
-  let dirs = [];
+/** The transcript path Claude Code gave this session's hooks, when one ran and the file is there. */
+function recordedPath(sessionId) {
   try {
-    dirs = fs.readdirSync(projects);
+    const { transcript } = JSON.parse(fs.readFileSync(seenPath(homeDir(), sessionId), "utf8"));
+    return typeof transcript === "string" && fs.existsSync(transcript) ? transcript : null;
   } catch {
     return null;
   }
-  for (const d of dirs) {
-    const candidate = path.join(projects, d, `${sessionId}.jsonl`);
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  return null;
 }
 
-async function readRows(file) {
-  let rows = [];
-  let queued = [];
-  const lines = readline.createInterface({ input: fs.createReadStream(file, "utf8"), crlfDelay: Infinity });
+function transcriptPath(sessionId, cwd) {
+  const recorded = recordedPath(sessionId);
+  if (recorded) return recorded;
+  const roots = claudeProjectRoots();
+  const file = `${sessionId}.jsonl`;
+  const direct = roots.map((root) => path.join(root, cwd.replace(/[^A-Za-z0-9]/g, "-"), file));
+  const anywhere = () => roots.flatMap((root) => fs.readdirSync(root).map((d) => path.join(root, d, file)));
+  return direct.find((f) => fs.existsSync(f)) ?? anywhere().find((f) => fs.existsSync(f)) ?? null;
+}
+
+/** The row a JSONL line holds; undefined for a line that is not JSON or belongs to a subagent. */
+function parseRow(json) {
+  try {
+    const obj = JSON.parse(json);
+    return obj && !obj.isSidechain ? obj : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The rows behind the last compaction boundary. Only those are parsed: parsing every row of a 338 MB
+ * transcript took 2.8 s of a swap. Lines are split on the newline byte alone, as coveredLine is counted
+ * (precompact-prepare.js) and as sed and an editor count; readline also splits on U+2028, which JSON
+ * leaves unescaped, and its numbers ran 16 lines ahead in one real transcript.
+ */
+function readRows(file) {
+  let live = [];
   let n = 0;
-  for await (const json of lines) {
+  forEachLine(file, (json) => {
     n++;
-    if (!json) continue;
-    let obj;
-    try {
-      obj = JSON.parse(json);
-    } catch {
-      continue;
-    }
-    if (obj.isSidechain) continue;
-    if (isBoundary(obj)) {
-      rows = [];
-      queued = [];
-      continue;
-    }
-    const row = rowOf(obj, n);
+    if (json.includes(BOUNDARY_MARK) && isBoundary(parseRow(json))) live = [];
+    else live.push({ line: n, json });
+  });
+  const rows = [];
+  const queued = [];
+  for (const { line, json } of live) {
+    const obj = parseRow(json);
+    const row = rowOf(obj, line);
     if (row) rows.push(row);
-    const text = queuedText(obj);
-    if (text) queued.push({ line: n, text });
+    const text = obj && queuedText(obj);
+    if (text) queued.push({ line, text });
   }
   return { rows, queued };
 }
 
-async function main() {
+function main() {
   const [sessionId, cwd] = process.argv.slice(2);
   if (!sessionId || !cwd) {
     process.stderr.write("usage: transcript-lines.js <sessionId> <cwd>\n");
@@ -114,10 +132,12 @@ async function main() {
     process.stderr.write(`transcript not found for session ${sessionId}\n`);
     process.exit(1);
   }
-  process.stdout.write(JSON.stringify({ path: file, ...(await readRows(file)) }));
+  process.stdout.write(JSON.stringify({ path: file, ...readRows(file) }));
 }
 
-main().catch((err) => {
+try {
+  main();
+} catch (err) {
   process.stderr.write(`transcript-lines: ${err && err.message ? err.message : err}\n`);
   process.exit(1);
-});
+}
