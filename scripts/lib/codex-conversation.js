@@ -79,7 +79,9 @@ const RESPONSE_END = { role: "user", text: "", toolUses: [] };
 
 /**
  * The rollout around its newest compaction:
- *   span       the response_item rows of the stretch it ended, as { line, json }
+ *   span       the response_item rows of the stretch it ended, as { line, json }; a compaction with no work
+ *              since the one before it (/compact twice) ends the same stretch: what a restore put back in
+ *              between, if one ran, went with it
  *   compacted  its `compacted` row, undefined when the rollout does not hold it yet
  *   talk       what was said in the whole rollout up to it, with { lines, typed }; tool calls without their input
  *   number     how many compactions the session has had, this one included
@@ -98,7 +100,7 @@ function readRollout(file) {
     if (isResponseEnd(kind, item)) say(RESPONSE_END, line, false);
     if (kind === "compacted") {
       number++;
-      before = { span, compacted: json, talked: talk.messages.length };
+      before = { span: hasWork ? span : [...before.span, ...span], compacted: json, talked: talk.messages.length };
       span = [];
       hasWork = false;
     }
@@ -132,7 +134,9 @@ function keptTexts(compacted) {
 const TITLE = "# Put back after the compaction by super-token-saver";
 const CODEX_KEPT =
   "Codex's own summary of the conversation stands above, with the user's newest messages whole. One of those that " +
-  'comes up below is given by its start and marked "(whole above)".';
+  'comes up below is given by its start and marked "(whole above)". This text was written right after the ' +
+  "compaction, before Codex added anything new: a user message that stands after it is newer than everything in it " +
+  "and is the request to work on now.";
 const NO_SUMMARY =
   "No summary of super-token-saver was ready, so Codex's own is the summary meant here. The last part of the " +
   'conversation follows once more, because a summary loses figures: read "the point the summary reaches" as the ' +
@@ -149,13 +153,13 @@ function withoutKept(m, kept) {
 /**
  * What the after-compact hook of Codex injects: `guide` (where the originals are), the summary, and behind it
  * what compact-rules.js puts there. `prepared` is the ready marker of precompact-prepare.js, if there is one.
- * Returns { text, report, number }, the text "" when the span holds nothing.
+ * Returns { text, report, number }, the text "" when there is neither a summary nor anything in the span.
  */
 function restoreText({ rollout, prepared, guide }) {
   const { span, compacted, talk, number } = readRollout(rollout);
   const rows = span.map(({ line, json }) => ({ line, ...messageOf(payloadOf(json)) })).filter((r) => r.message);
   const report = {};
-  if (!rows.length) return { text: "", report, number };
+  if (!rows.length && !prepared) return { text: "", report, number };
   const messages = rows.map((r) => r.message);
   const lines = rows.map((r) => r.line);
   const transcript = { path: rollout, lines, typed: rows.map((r) => r.isTyped), queued: [], exchanges: rules.exchangesOf(talk.messages, talk) };

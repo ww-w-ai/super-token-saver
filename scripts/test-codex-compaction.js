@@ -4,8 +4,8 @@
  * that needs no hooks module.
  *
  * Pins: the point is the one Codex compacts at (configured limit capped by 90% of the full window, the
- * window the rollout reports being 95% of it; profile, project, command line, scope, turn end, what an
- * earlier compaction of the session showed); the size of the context counts tool results the last request
+ * window the rollout reports being 95% of it; profile, project and its trust, command line without the
+ * prompt, scope, turn end, what an earlier compaction of the session showed); the size of the context counts tool results the last request
  * did not hold; the preparation starts by the same rule as on Claude Code; behind a compaction stand the
  * prepared summary, the last five exchanges only when the person typed nothing after it, and everything
  * after it with tool results; a message Codex itself kept comes back by its start only; a compaction of a
@@ -73,7 +73,45 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   check("a project not trusted does not count", point().threshold === 479600);
   config(`model_auto_compact_token_limit = 479600\n[projects."${path.join(ROOT, "proj")}"]\ntrust_level = "trusted"\n`);
   check("a trusted project's own limit does", point().threshold === 200000, point());
+  const projects = (levels) => config(`model_auto_compact_token_limit = 479600\n${Object.entries(levels).map(([dir, level]) => `[projects."${dir}"]\ntrust_level = "${level}"\n`).join("")}`);
+  const folder = (dir, limit) => {
+    fs.mkdirSync(path.join(dir, ".codex"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".codex", "config.toml"), `model_auto_compact_token_limit = ${limit}\n`);
+  };
   fs.rmSync(path.join(ROOT, "proj", ".codex"), { recursive: true });
+  folder(CWD, 210000);
+  projects({ [path.join(ROOT, "proj")]: "trusted", [CWD]: "untrusted" });
+  check("a folder marked untrusted in a trusted repository does not count", point().threshold === 479600, point());
+  projects({ [path.join(ROOT, "proj")]: "untrusted", [CWD]: "trusted" });
+  check("a trusted folder in a repository marked untrusted does", point().threshold === 210000, point());
+  fs.rmSync(path.join(CWD, ".codex"), { recursive: true });
+
+  const main = path.join(ROOT, "main");
+  const linked = path.join(ROOT, "linked");
+  const gitDir = path.join(main, ".git", "worktrees", "linked");
+  fs.mkdirSync(gitDir, { recursive: true });
+  fs.writeFileSync(path.join(gitDir, "gitdir"), `${path.join(linked, ".git")}\n`);
+  folder(linked, 220000);
+  fs.writeFileSync(path.join(linked, ".git"), `gitdir: ${gitDir}\n`);
+  projects({ [main]: "trusted" });
+  check("a linked worktree is trusted through its main checkout", point({ cwd: linked }).threshold === 220000, point({ cwd: linked }));
+  projects({ [main]: "trusted", [linked]: "untrusted" });
+  check("its own decision comes first", point({ cwd: linked }).threshold === 479600, point({ cwd: linked }));
+  projects({ [main]: "trusted" });
+  fs.writeFileSync(path.join(gitDir, "gitdir"), `${path.join(ROOT, "other", ".git")}\n`);
+  check("a .git file that names a worktree which is not this one trusts nothing", point({ cwd: linked }).threshold === 479600, point({ cwd: linked }));
+
+  const user = path.join(ROOT, "user");
+  const inHome = path.join(user, ".codex", "sessions", "2026", "12", "26", "rollout-x.jsonl");
+  folder(user, 479600);
+  fs.appendFileSync(path.join(user, ".codex", "config.toml"), `[projects."${user}"]\ntrust_level = "trusted"\n`);
+  fs.writeFileSync(path.join(user, ".codex", "deep.config.toml"), "model_auto_compact_token_limit = 300000\n");
+  check("a session in the home directory: its .codex is no project's, so the profile wins", point({ cwd: user, transcript: inHome, launch: { profile: "deep" } }).threshold === 300000, point({ cwd: user, transcript: inHome, launch: { profile: "deep" } }));
+
+  config('notify = [\n  ["a"],\n  "b"\n] # don\'t\ndeveloper_instructions = """\n[rules]\nmodel_auto_compact_token_limit = 1000\n"""\n"model_auto_compact_token_limit" = 250_000\n[tui]\nx = 1\n');
+  check("text in a multi-line string is neither a table nor a key, and a quoted key is one", point().threshold === 250000, point());
+  config("developer_instructions = '''\nmodel_auto_compact_token_limit = 1000\n'''\n");
+  check("a key that stands only in such a string does not count", point().threshold === 784800, point());
   config("");
   fs.writeFileSync(path.join(CHOME, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6-astra", effective_context_window_percent: 90, auto_compact_token_limit: 111000 }, { slug: "gpt-6-sol", effective_context_window_percent: 92 }] }));
   check("the model's own limit", point().threshold === 111000, point());
@@ -88,6 +126,15 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   check("no window known: no point, and nothing is started for a guess", point({ window: undefined }).threshold === undefined && W.armPoint(undefined) === Infinity);
 
   check("the command line of the running Codex", JSON.stringify(launchOptions("/opt/bin/codex -p deep -c model_auto_compact_token_limit=250_000 -c model=\"x\"")) === JSON.stringify({ profile: "deep", overrides: { model_auto_compact_token_limit: "250_000" } }), launchOptions("/opt/bin/codex -p deep -c model_auto_compact_token_limit=250_000 -c model=\"x\""));
+  const started = (line) => JSON.stringify(launchOptions(line));
+  const nothing = JSON.stringify({ overrides: {} });
+  const L = "model_auto_compact_token_limit";
+  check("what the prompt says of options is none", [`codex exec explain the option -c ${L}=1000 to me`, "codex exec what does -p other do", "codex exec --json explain -p other", "codex exec -- fix --profile deep handling", "codex exec - -p other"].every((line) => started(line) === nothing));
+  check("an option before the prompt counts, one named in the prompt does not", started("codex -p deep exec what does -p other do") === JSON.stringify({ profile: "deep", overrides: {} }), started("codex -p deep exec what does -p other do"));
+  check("options behind a subcommand, a session id, a switch, pictures and a value with blanks",
+    started(`codex -c notify=["a b", "c"] --search exec --json -i a.png b.png resume 01a188af-0000-7000-8000-000000000001 --profile=deep -c ${L} = 5 go on`) === JSON.stringify({ profile: "deep", overrides: { [L]: "5" } }),
+    started(`codex -c notify=["a b", "c"] --search exec --json -i a.png b.png resume 01a188af-0000-7000-8000-000000000001 --profile=deep -c ${L} = 5 go on`));
+  check("the last of two holds, and a short option may touch its value", started(`codex -pdeep -c ${L}=1 -c ${L}=2`) === JSON.stringify({ profile: "deep", overrides: { [L]: "2" } }), started(`codex -pdeep -c ${L}=1 -c ${L}=2`));
   check("another program's command line says nothing", launchOptions("/bin/sh -c node x.js") === undefined);
 }
 
@@ -157,6 +204,14 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   config('model_auto_compact_token_limit = 200000\nmodel_auto_compact_token_limit_scope = "body_after_prefix"\n');
   const scoped = (tokens) => [...first, compacted([], "c"), says("x"), usage(60000), count(60000), says("y"), usage(tokens), count(tokens)];
   check("a limit without its prefix, off the rollout: the first request behind the compaction counts", hook(scoped(229000)) === "below" && hook(scoped(230500)) === "armed");
+  // The first span opened at 20,000 and ran to its point of 220,000; the next one opens at 60,000, its point is 260,000.
+  const small = [meta(), turn(), usage(20000), count(20000), says("w"), usage(219000), count(219000)];
+  const next = (tokens) => [...small, usage(221000, 4000, "c"), compacted([], "c"), says("x"), usage(60000), count(60000), says("y"), usage(tokens), count(tokens)];
+  reset();
+  hook(small);
+  hook(next(61000));
+  check("a larger prefix behind a compaction does not teach a lower point", !fs.existsSync(W.observedPath(HOME)) || !Object.keys(JSON.parse(fs.readFileSync(W.observedPath(HOME), "utf8"))).length, fs.existsSync(W.observedPath(HOME)) && fs.readFileSync(W.observedPath(HOME), "utf8"));
+  check("and the next preparation starts by the prefix of its own span", hook(next(229000)) === "below" && hook(next(230500)) === "armed");
   config("model_auto_compact_token_limit = 479600\n");
   reset();
 }
@@ -228,6 +283,11 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   check("the second compaction: only its own span, the exchanges from before the first", !twoOut.includes("FIRST_SPAN") && twoOut.includes("STEP_AFTER") && twoOut.includes("ANSWER_6"));
   const late = [...two, user("typed after the compaction")];
   check("a message that already stands behind the compaction is not put back", !restore(late, { covered: lineOf(two, covered[2]) }).includes("typed after the compaction"));
+  const again = restore([...two, compacted(asked)], { covered: lineOf(two, covered[2]) });
+  check("a second compaction with no work since the first: the summary and what came after it stand there all the same", times(again, "OUR_SUMMARY") === 1 && again.includes("STEP_AFTER") && !again.includes("FIRST_SPAN") && !again.includes("Read this file in full"), again.slice(0, 400));
+  const bare = [meta(), turn(), compacted([])];
+  check("a summary is shown even when nothing stands beside it", restore(bare, { covered: 2 }).includes("OUR_SUMMARY"));
+  check("the text says that a message behind it is newer", out.includes("a user message that stands after it is newer than everything in it"));
   const unwritten = [...two.slice(0, -1)];
   check("a rollout that does not hold this compaction yet gives the same span", restore(unwritten, { covered: lineOf(two, covered[2]) }).includes("STEP_AFTER"));
 

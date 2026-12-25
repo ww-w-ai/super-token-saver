@@ -169,18 +169,20 @@ the fork began — every later line is newer than the summary. **The summary ins
 alone: the boundary, the last exchanges, the order, the notes to the reader. `hooks/super-compact.ts` hands it
 Claude Code's messages and returns the new conversation; `scripts/lib/codex-conversation.js` hands it a rollout's
 rows and writes text for the hook. Never write a rule into an adapter. Gate for Codex:
-`node scripts/test-codex-compaction.js`.
+`node scripts/test-codex-compaction.js`, `node scripts/test-codex-image-size.js`.
 
 **super-compact on Codex.** The owner's rule (2026-12-26): the same as on Claude Code in everything that needs no
 module. Read from Codex 0.177.1 and local rollouts:
 - **The point** (`scripts/lib/codex-limit.js`) is min(`model_auto_compact_token_limit`, 90% of the full
   window). A rollout reports the usable window, 95% of the full one, so 90% of the reported number is 5% too
   low. The setting comes from Codex's own layers: system, the home the rollout lies in, the profile's
-  `<name>.config.toml`, trusted projects, `-c` on the command line of the running Codex, managed. Claude Code's
+  `<name>.config.toml`, trusted projects, `-c` on the command line of the running Codex, managed. `ps` drops the
+  quotes of that command line, so only what stands before the prompt's first word is read. Claude Code's
   33,000 is no part of it. No window reported means no point, and nothing starts.
 - **The size** counts from the `token_usage_record` of the last response. `token_count` is written only after
   the results of that response's calls and does not hold them (median error 1,175 tokens, now 74, over 898
-  requests).
+  requests). The rows behind it count by their JSON, but a picture by `IMAGE_TOKENS`, as on Claude Code: its
+  base64 counted as up to 925,000 tokens and started the summary far too early.
 - **What cannot be the same without a module:** Codex's own summary stays beside ours and cannot be read; our
   parts are one developer message of text, not messages; with no summary ready none is written, Codex's stands
   and the last 5% comes back.

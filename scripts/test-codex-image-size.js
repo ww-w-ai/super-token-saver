@@ -35,15 +35,16 @@ const usage = (input) => row("token_usage_record", { response_id: "r", usage: { 
 const count = (input) => row("event_msg", { type: "token_count", info: { last_token_usage: { input_tokens: input, output_tokens: 100, total_tokens: input + 100 }, model_context_window: 828400 } });
 const picture = (id) => item({ type: "function_call_output", call_id: id, output: [{ type: "input_image", image_url: `data:image/png;base64,${"A".repeat(3_700_000)}` }] });
 
-/** What the watcher does at the end of tool `b`, whose own result is not written yet. */
-function atToolEnd(rows) {
+/** What the watcher does at the end of tool `b`, whose own result `response` is not written yet. */
+function atToolEnd(rows, response = "ok") {
   fs.rmSync(path.join(ROOT, ".claude"), { recursive: true, force: true });
   fs.writeFileSync(ROLLOUT, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
   const result = W.decide({
-    input: { hook_event_name: "PostToolUse", session_id: "s", transcript_path: ROLLOUT, cwd: ROOT, turn_id: "t", tool_use_id: "b", tool_response: "ok" },
+    input: { hook_event_name: "PostToolUse", session_id: "s", transcript_path: ROLLOUT, cwd: ROOT, turn_id: "t", tool_use_id: "b", tool_response: response },
     env: { SUPER_TOKEN_SAVER_CODEX_SYSTEM: path.join(ROOT, "etc") }, home: ROOT, now: (clock += 1000), launch: () => {},
   });
-  return { result, tokens: W.measureTranscript(ROLLOUT, W.codexContextTokens).tokens };
+  const { tokens: withResponse } = JSON.parse(fs.readFileSync(W.seenPath(ROOT, "s"), "utf8"));
+  return { result, tokens: W.measureTranscript(ROLLOUT, W.codexContextTokens).tokens, withResponse };
 }
 const isRight = ({ result, tokens }) => result === "below" && tokens < 60000;
 
@@ -55,6 +56,19 @@ check("the next response's tool ends before its usage record is written", isRigh
 
 const older = atToolEnd([...open(), call("a", "view_image"), picture("a"), count(30000), call("b", "exec")]);
 check("a Codex without usage records: the step behind every picture", isRight(older), older);
+
+const base64 = "A".repeat(3_700_000);
+const sent = atToolEnd([...open(), usage(30000), count(30000), item({ type: "message", role: "user", content: [{ type: "input_text", text: "look" }, { type: "input_image", image_url: `data:image/png;base64,${base64}` }] })]);
+check("a picture the person sends", isRight(sent) && sent.tokens > 31000, sent);
+
+const drawn = atToolEnd([...open(), usage(30000), count(30000), item({ type: "image_generation_call", id: "g", status: "completed", result: base64 }), call("b", "exec")]);
+check("a picture Codex draws in the response still running", isRight(drawn) && drawn.tokens > 31000, drawn);
+
+const own = atToolEnd([...open(), call("b", "view_image"), usage(30000)], { content: [{ type: "image", data: base64, mimeType: "image/png" }] });
+check("a picture in the result the hook is given", own.result === "below" && own.withResponse > 31000 && own.withResponse < 33000, own);
+
+const text = atToolEnd([...open(), call("a", "exec"), usage(30000), item({ type: "function_call_output", call_id: "a", output: [{ type: "input_text", text: "x".repeat(40000) }, { type: "input_image", image_url: `data:image/png;base64,${base64}` }] })]);
+check("the text beside a picture counts by its length, the picture by its flat price", text.tokens > 42000 && text.tokens < 43000, text);
 
 fs.rmSync(ROOT, { recursive: true, force: true });
 console.log(failures ? `\n${failures} FAILED` : "\nall passed");

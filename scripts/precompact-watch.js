@@ -82,12 +82,31 @@ const observedPath = (home) => path.join(dataDir(home), "observed-thresholds.jso
 
 const rough = (text) => Math.round(String(text ?? "").length / 4);
 
+/**
+ * What holds a picture or a file as base64: Claude Code's blocks and those of tool results over MCP, then
+ * Codex's. Its length says nothing of what the model pays, so each counts as IMAGE_TOKENS; Codex's own
+ * estimate of a picture is 1,843 (RESIZED_IMAGE_BYTES_ESTIMATE, 7,373 bytes at 4 a token).
+ */
+const PICTURE_TYPES = new Set(["image", "document", "input_image", "image_generation_call"]);
+const isPicture = (value) => PICTURE_TYPES.has(value?.type);
+
+/** A value by the length of its JSON, the pictures anywhere in it by IMAGE_TOKENS each. */
+function jsonTokens(value) {
+  let pictures = 0;
+  const json = JSON.stringify(value, (_, v) => {
+    if (!isPicture(v)) return v;
+    pictures++;
+    return undefined;
+  });
+  return rough(json) + pictures * IMAGE_TOKENS;
+}
+
 function blockTokens(block) {
   if (typeof block === "string") return rough(block);
   if (!block || typeof block !== "object") return 0;
+  if (isPicture(block)) return IMAGE_TOKENS;
   switch (block.type) {
     case "text": return rough(block.text);
-    case "image": case "document": return IMAGE_TOKENS;
     case "tool_result": return contentTokens(block.content);
     case "tool_use": return rough((block.name ?? "") + JSON.stringify(block.input ?? {}));
     case "thinking": return rough(block.thinking);
@@ -202,7 +221,7 @@ function isCodexRollout(transcript) {
   }
 }
 
-const codexRowTokens = (row) => (row.type === "response_item" ? rough(JSON.stringify(row.payload ?? {})) : 0);
+const codexRowTokens = (row) => (row.type === "response_item" ? jsonTokens(row.payload ?? {}) : 0);
 const codexCount = (row) => (row.type === "event_msg" && row.payload?.type === "token_count" ? row.payload.info : undefined);
 
 /** Whether a row is part of what the model wrote in a response. */
@@ -244,15 +263,19 @@ function codexContextTokens(rows, complete) {
   return complete ? measured(0, rows.length) : undefined;
 }
 
-/** The size of the first request since the last compaction; read once per span, since it takes the whole file. */
-function codexPrefix(transcript) {
-  let prefix;
+/**
+ * The size of the first request since the last compaction, and of the first one of the span that compaction
+ * ended; read once per span, since it takes the whole file.
+ */
+function codexPrefixes(transcript) {
+  let current;
+  let ended;
   forEachLine(transcript, (line) => {
     const head = line.slice(0, 200);
-    if (/"type":"compacted"/.test(head)) prefix = undefined;
-    else if (prefix === undefined && /"type":"token_count"/.test(head)) prefix = JSON.parse(line).payload.info?.last_token_usage?.input_tokens || undefined;
+    if (/"type":"compacted"/.test(head)) [ended, current] = [current, undefined];
+    else if (current === undefined && /"type":"token_count"/.test(head)) current = JSON.parse(line).payload.info?.last_token_usage?.input_tokens || undefined;
   });
-  return prefix;
+  return { current, ended };
 }
 
 /**
@@ -289,8 +312,8 @@ function measureTranscript(transcript, measure = contextTokens) {
   }
 }
 
-/** The PostToolUse result is not in the transcript yet; estimate it unless a row already carries it. */
-function pendingToolTokens(input, rowsAfterAnchor) {
+/** The PostToolUse result is not in the transcript yet; `sizeOf` estimates it unless a row already carries it. */
+function pendingToolTokens(input, rowsAfterAnchor, sizeOf = (value) => rough(JSON.stringify(value))) {
   if (input.hook_event_name !== "PostToolUse" || input.tool_response === undefined) return 0;
   const id = input.tool_use_id;
   const written = id && rowsAfterAnchor.some((r) =>
@@ -298,7 +321,7 @@ function pendingToolTokens(input, rowsAfterAnchor) {
     (r.payload?.call_id === id && /_output$/.test(r.payload.type ?? "")));
   if (written) return 0;
   const resp = input.tool_response;
-  return typeof resp === "string" ? rough(resp) : rough(JSON.stringify(resp));
+  return typeof resp === "string" ? rough(resp) : sizeOf(resp);
 }
 
 // ───────────────────────────── threshold ─────────────────────────────
@@ -523,12 +546,14 @@ function measureClaude({ input, transcript, env, home, sid, now, compaction }) {
 function measureCodex({ input, transcript, env, home, sid, now, compaction, prev }) {
   const measured = measureTranscript(transcript, codexContextTokens);
   const model = input.model ?? measured.model ?? prev?.model ?? undefined;
-  const tokens = measured.tokens + Math.min(CODEX_RESULT_TOKENS, pendingToolTokens(input, measured.rows));
+  const tokens = measured.tokens + Math.min(CODEX_RESULT_TOKENS, pendingToolTokens(input, measured.rows, jsonTokens));
   const kept = prev?.codex;
   const launch = kept?.launch && input.turn_id && kept.turn === input.turn_id ? kept.launch : runningLaunch();
   let prefix = compaction ? undefined : kept?.prefix;
-  const computed = codexPoint({ env, home, cwd: input.cwd, transcript, model, window: measured.window, launch, prefix: () => (prefix ??= codexPrefix(transcript)) });
-  if (compaction && computed.threshold) learnFromCompaction({ home, sid, transcript, model, computed, compaction, now });
+  const point = (prefixOf) => codexPoint({ env, home, cwd: input.cwd, transcript, model, window: measured.window, launch, prefix: prefixOf });
+  const computed = point(() => (prefix ??= codexPrefixes(transcript).current));
+  // The compaction ran at the point of its own span, whose first request can have been of another size.
+  if (compaction && computed.threshold) learnFromCompaction({ home, sid, transcript, model, computed: point(() => codexPrefixes(transcript).ended), compaction, now });
   return { tokens, model, codex: { turn: input.turn_id, launch, prefix }, ...withObserved(computed, home, transcript, model, tokens) };
 }
 

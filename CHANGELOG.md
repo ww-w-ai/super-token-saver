@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   running session (its home, profile, trusted project, command line), the model's own limit, and 90% of the
   whole window. Without a limit that point was taken 5% too low.
 - The size of the conversation includes the results of the last tool calls. Over 898 requests of real sessions
-  the median error fell from 1,175 tokens to 74.
+  the median error fell from 1,175 tokens to 74. A picture counts as 2,000 tokens, as in Claude Code.
 - A compaction of a subagent no longer uses the summary prepared for its parent.
 - Codex still writes its own summary, which stands beside this one: a plugin cannot replace it there.
 
