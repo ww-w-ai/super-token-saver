@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Transcript preprocessor — v6 compact format.
+ * Transcript preprocessor — v8 compact format.
  * Reads a CC JSONL transcript and emits a compact text transcript used by the
  * /continue skill for cheap session-restore (no LLM summarization).
  *
@@ -24,8 +24,14 @@
  * ──────────────────────────────────────────────────────────────────────
  *   [Session:{sid8} {ISO UTC} L{lineNum}]{markers?} User: "{content}"
  *   -> {N} AI response(s) at line{s} {range}:
- *      1. "{preview}" [+{n} code, {m} table, {k} list]?
- *      2. "{preview}" [...]?
+ *   1. [L{lineNum}] "{reply}"
+ *   + [L{lineNum}] User, while the assistant worked: "{content}"
+ *   2. [L{lineNum}] "{reply}"
+ *
+ * What the person saw stands there whole, line breaks, code, tables and lists included; only tool
+ * calls and their results are left out. The one cut is the guard of lib/visible-limits.js against a
+ * message that is far too long. Every line of a message after its first is indented by two spaces, so
+ * no text can be taken for a header, a reply number, a "->" line or the footer.
  *
  * Slash commands and system events also appear as visible turns (v6+):
  *   [Session:... L3] User: "/clear"
@@ -92,6 +98,10 @@
  *       path alongside marker fast-path (dual-encoding, unchanged marker semantics)
  *   v7: skip "[Request interrupted by user...]" ESC markers (not typed turns) so
  *       they no longer leak into the compact transcript or "Last N messages"
+ *   v8: messages stand whole with their line breaks (v5-v7 cut a user message over 500 and a reply over
+ *       200 characters, and put [Code], [Table], [List] in place of the person's own); replies carry
+ *       their line; messages sent while the assistant worked are there; the copies a compaction
+ *       writes behind its boundary are not
  */
 
 const fs = require("fs");
@@ -99,27 +109,14 @@ const path = require("path");
 const readline = require("readline");
 const os = require("os");
 
-const COMPACT_FORMAT_VERSION = 7;
+const { SUMMARY_HEAD, copyFilter, guard, indent, queuedText, startOf } = require("./lib/visible-text.js");
 
-// Truncation constants
-const USER_MAX = 500;
-const USER_HEAD = 300;
-const USER_TAIL = 200;
-const AI_MAX = 200;
-const AI_HEAD = 100;
-const AI_TAIL = 100;
+const COMPACT_FORMAT_VERSION = 8;
+
 const MAX_IMAGES_PER_MSG = 3; // cap images per user message
-const WORD_SNAP_WINDOW = 5;
 
-// Boilerplate stripping (kept from v3, includes insight blocks per v1.4.1 feedback)
-const STRIP_PATTERNS = [
-  // bkit feature usage blocks
-  /─{3,}[\s\S]*?bkit Feature Usage[\s\S]*?─{3,}/g,
-  /✅ Used:.*$/gm,
-  /⏭️? Not Used:.*$/gm,
-  /💡 Recommended:.*$/gm,
-  // insight blocks (★ Insight ─────…───────)
-  /★\s*Insight\s*─+[\s\S]*?─{3,}/g,
+// Blocks Claude Code puts into user records. The person never typed them.
+const MACHINE_BLOCKS = [
   // local-command-caveat blocks
   /<local-command-caveat>[\s\S]*?<\/local-command-caveat>/g,
   // command-name/message/args/stdout tags
@@ -142,18 +139,14 @@ const SKIP_USER_PATTERNS = [
   // ESC-interrupt markers CC injects as user messages (not typed by the user).
   // Skipping keeps them out of the compact transcript and the "Last N messages".
   /^\[Request interrupted by user/,
-  // Idle/waiting notifications CC injects while agents run: not dialogue, dropped
-  // entirely (super-compact keeps teammate/subagent results in the summary layer, not these).
-  /idle_notification/,
+  // Idle/waiting notifications CC injects while agents run: a JSON record, not dialogue. A message
+  // of the person that only mentions the word stays.
+  /^\{[^\n]*"type"\s*:\s*"idle_notification"/,
 ];
 
-function cleanText(text) {
-  let cleaned = text || "";
-  for (const pat of STRIP_PATTERNS) {
-    cleaned = cleaned.replace(pat, "");
-  }
-  cleaned = cleaned.replace(/\n{3,}/g, "\n\n");
-  return cleaned.trim();
+/** A user record's text without the blocks Claude Code added to it. */
+function withoutMachineBlocks(text) {
+  return MACHINE_BLOCKS.reduce((t, pat) => t.replace(pat, ""), text || "").trim();
 }
 
 function shouldSkipUser(text) {
@@ -197,122 +190,6 @@ function extractUserTextWithImages(content) {
   if (prefix && body) return prefix + " " + body;
   if (prefix) return prefix;
   return body;
-}
-
-// Word-boundary snap: given a cut index in `s`, find a space within ±WINDOW.
-function snapToWordBoundary(s, idx, direction) {
-  if (idx <= 0 || idx >= s.length) return idx;
-  const lo = Math.max(0, idx - WORD_SNAP_WINDOW);
-  const hi = Math.min(s.length, idx + WORD_SNAP_WINDOW);
-  if (direction === "end") {
-    // Prefer space at or before idx, within window
-    for (let i = idx; i >= lo; i--) {
-      if (/\s/.test(s[i])) return i;
-    }
-    for (let i = idx + 1; i <= hi; i++) {
-      if (/\s/.test(s[i])) return i;
-    }
-  } else {
-    // Prefer space at or after idx, within window
-    for (let i = idx; i <= hi; i++) {
-      if (/\s/.test(s[i])) return i;
-    }
-    for (let i = idx - 1; i >= lo; i--) {
-      if (/\s/.test(s[i])) return i;
-    }
-  }
-  return idx;
-}
-
-// Abstract bulk structural content in user messages into placeholders.
-// This preserves user intent (prose) while collapsing tables/lists/code.
-// Image blocks are handled separately in extractUserTextWithImages.
-function abstractUserContent(text) {
-  let result = text;
-
-  // 1. Fenced code blocks → [Code] (must be first — may contain table/list-like lines)
-  result = result.replace(/```[\s\S]*?```/g, "[Code]");
-
-  // 2. Markdown tables → [Table]
-  // Detect: header row `|...|` + separator `|---|---|` + optional data rows
-  result = result.replace(
-    /(?:^\|[^\n]+\|\n\|\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|\n(?:\|[^\n]+\|\n?)*)/gm,
-    "[Table]"
-  );
-
-  // 3. Bullet/numbered lists (3+ consecutive items) → [List]
-  result = result.replace(
-    /(?:^[\s]{0,4}(?:[-*+]|\d+[.)])\s+[^\n]{1,500}(?:\n|$)){3,}/gm,
-    "[List]"
-  );
-
-  return result;
-}
-
-// Truncate user message per v5 rules
-function truncateUser(text) {
-  const flat = text.replace(/\s+/g, " ").trim();
-  if (flat.length <= USER_MAX) return flat;
-  const originalLineCount = text.split("\n").length;
-  const headEnd = snapToWordBoundary(flat, USER_HEAD, "end");
-  const tailStart = snapToWordBoundary(flat, flat.length - USER_TAIL, "start");
-  const head = flat.slice(0, headEnd).trim();
-  const tail = flat.slice(tailStart).trim();
-  // Approximate omitted line count
-  const omittedLines = Math.max(1, originalLineCount - 2);
-  return head + ` ..[${omittedLines}lines omitted].. ` + tail;
-}
-
-// Truncate assistant preview per v5 rules (simple HEAD + TAIL)
-function truncateAssistant(text) {
-  const oneLine = text.replace(/\s+/g, " ").trim();
-  if (oneLine.length <= AI_MAX) return oneLine;
-
-  const headEnd = snapToWordBoundary(oneLine, AI_HEAD, "end");
-  const tailStart = snapToWordBoundary(oneLine, oneLine.length - AI_TAIL, "start");
-  const head = oneLine.slice(0, headEnd).trim();
-  const tail = oneLine.slice(tailStart).trim();
-
-  return head + " [...truncated...] " + tail;
-}
-
-// Count structural elements in original assistant text
-function countStructural(text) {
-  // Fenced code blocks: count pairs of ```
-  const fenceMatches = text.match(/```/g);
-  const codeCount = fenceMatches ? Math.floor(fenceMatches.length / 2) : 0;
-
-  // Markdown tables: count separator lines like |---|---|
-  const tableMatches = text.match(/^\s*\|?[\s:-]*\|[\s:|-]*\|?\s*$/gm) || [];
-  // Must contain at least one `---`
-  const tableCount = tableMatches.filter((l) => /---/.test(l)).length;
-
-  // Consecutive list blocks (3+ lines): count blocks
-  const listLineRe = /^\s*(?:[-*+]|\d+\.)\s+/;
-  const linesArr = text.split("\n");
-  let listBlocks = 0;
-  let run = 0;
-  for (const ln of linesArr) {
-    if (listLineRe.test(ln)) {
-      run++;
-    } else {
-      if (run >= 3) listBlocks++;
-      run = 0;
-    }
-  }
-  if (run >= 3) listBlocks++;
-
-  return { code: codeCount, table: tableCount, list: listBlocks };
-}
-
-function formatStructural(counts) {
-  const parts = [];
-  if (counts.code > 0) parts.push(`+${counts.code} code`);
-  if (counts.table > 0) parts.push(`${counts.table} table`);
-  if (counts.list > 0) parts.push(`${counts.list} list`);
-  if (parts.length === 0) return "";
-  // First part already has `+` prefix, others don't
-  return " [" + parts.join(", ") + "]";
 }
 
 function toISOUtc(ts) {
@@ -458,6 +335,8 @@ async function main() {
     }
   }
 
+  const isCopy = copyFilter();
+
   function flushContinueMarker() {
     if (inContinueSkill) {
       // ^ for single session restore, ^^ for multi-session
@@ -479,6 +358,8 @@ async function main() {
     } catch {
       continue;
     }
+
+    if (isCopy(obj)) continue;
 
     const type = obj.type;
     const content = obj.message?.content ?? obj.content;
@@ -513,6 +394,12 @@ async function main() {
         ts,
         markers: "",
       });
+      continue;
+    }
+
+    const queued = queuedText(obj);
+    if (queued) {
+      messages.push({ kind: "queued", raw: queued, lineNum, ts });
       continue;
     }
 
@@ -577,9 +464,10 @@ async function main() {
       }
 
       const rawText = extractUserTextWithImages(content);
-      const cleaned = cleanText(rawText);
-      const text = abstractUserContent(cleaned);
-      if (!text || shouldSkipUser(text)) continue;
+      const own = withoutMachineBlocks(rawText);
+      if (!own || shouldSkipUser(own)) continue;
+      // A compaction's summary is no message of the person: its start is enough to know it by.
+      const text = own.startsWith(SUMMARY_HEAD) ? startOf(own, lineNum) : own;
 
       // First real user message gets @ startup marker (only if no other marker)
       let markers = pendingMarker;
@@ -607,28 +495,29 @@ async function main() {
           }
         }
       }
-      const rawText = extractAssistantText(content);
-      const cleaned = cleanText(rawText);
-      if (!cleaned) continue;
+      const text = extractAssistantText(content).trim();
+      if (!text) continue;
       messages.push({
         kind: "asst",
-        raw: cleaned,
+        raw: text,
         lineNum,
         ts,
       });
     }
   }
 
-  // Group into turns: each user/system msg + following assistant msgs until next boundary
+  // Group into turns: each user/system msg + what follows until the next one. A message sent while the
+  // assistant worked opens no turn: it stands among the replies, where it was sent.
   const turns = [];
   let current = null;
   for (const m of messages) {
     if (m.kind === "user" || m.kind === "system") {
       if (current) turns.push(current);
-      current = { user: m, assts: [] };
-    } else if (m.kind === "asst") {
-      if (current) current.assts.push(m);
-      // Orphan assistant (before any user) — skip
+      current = { user: m, entries: [] };
+    } else {
+      // Work that no message of the person opened (a scheduled prompt, a hook) has a turn of its own.
+      if (!current) current = { user: { kind: "system", raw: "[no message of the user]", lineNum: m.lineNum, ts: m.ts, markers: "" }, entries: [] };
+      current.entries.push(m);
     }
   }
   if (current) turns.push(current);
@@ -643,31 +532,18 @@ async function main() {
     const iso = toISOUtc(u.ts);
     const header = `[Session:${sid8} ${iso} L${u.lineNum}]${u.markers}`;
     const roleLabel = u.kind === "system" ? "System" : "User";
-    const userPreview = truncateUser(u.raw).replace(/\n/g, " ");
-    out.push(`${header} ${roleLabel}: "${userPreview}"`);
+    out.push(`${header} ${roleLabel}: "${indent(guard(u.raw, u.lineNum))}"`);
 
-    const assts = turn.assts;
-    if (assts.length === 0) {
-      out.push(`-> 0 AI responses`);
-      out.push("");
-      continue;
+    const lineNums = turn.entries.filter((m) => m.kind === "asst").map((m) => m.lineNum);
+    if (lineNums.length === 0) out.push(`-> 0 AI responses`);
+    else if (lineNums.length === 1) out.push(`-> 1 AI response at line ${lineNums[0]}:`);
+    else out.push(`-> ${lineNums.length} AI responses at lines ${lineNums[0]}-${lineNums[lineNums.length - 1]}:`);
+
+    let reply = 0;
+    for (const m of turn.entries) {
+      const label = m.kind === "asst" ? `${++reply}. [L${m.lineNum}]` : `+ [L${m.lineNum}] User, while the assistant worked:`;
+      out.push(`${label} "${indent(guard(m.raw, m.lineNum))}"`);
     }
-
-    const lineNums = assts.map((a) => a.lineNum);
-    const minL = Math.min(...lineNums);
-    const maxL = Math.max(...lineNums);
-    const refLabel =
-      assts.length === 1
-        ? `-> 1 AI response at line ${minL}:`
-        : `-> ${assts.length} AI responses at lines ${minL}-${maxL}:`;
-    out.push(refLabel);
-
-    assts.forEach((a, i) => {
-      const preview = truncateAssistant(a.raw).replace(/\n/g, " ");
-      const counts = countStructural(a.raw);
-      const suffix = formatStructural(counts);
-      out.push(`${i + 1}. "${preview}"${suffix}`);
-    });
     out.push("");
   }
 

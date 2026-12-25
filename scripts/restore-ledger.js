@@ -8,16 +8,14 @@
  * `--prepared-json <file>`: the ready summary that fork prepared leads the restore. PATH ① (mod on)
  * never reaches the ledger — the mod rebuilt the conversation and the hook injects only a pointer.
  *
- * The user-invoked path (/s-continue) renders compact.txt through restore.js and is unchanged.
- * This file is the OTHER path: unattended, after auto-compact, during an autonomous run. The two
- * differ in what they optimise for. /s-continue is asked for and is allowed to be cheap; the
- * after-compact restore is not asked for and must not lose the thread. So it spends tokens.
+ * The user-invoked path (/s-continue) renders compact.txt through restore.js. This file is the OTHER
+ * path: unattended, after auto-compact, during an autonomous run. Both keep what the person saw whole
+ * (lib/visible-text.js); this one also keeps what the agents reported, or the run loses its thread.
  *
  * What an autonomous stretch actually consists of, measured on one 9-hour compaction segment:
  * 7 human turns (14 KB), 58 assistant replies (16 KB), 20 teammate messages (54 KB), 7 subagent
  * completion notices (3 KB), and 244 tool calls with their results. compact.txt drops the
- * teammate messages and notices as machine noise and cuts every reply to 200 characters — three
- * quarters of the context that held the run's state. This path keeps all of it verbatim and
+ * teammate messages and notices as machine noise. This path keeps all of it verbatim and
  * drops only the tool traffic, which is what compaction exists to shed.
  *
  * Why no compaction boundary is required: the boundary record is written by Claude Code AFTER the
@@ -31,14 +29,15 @@
  *   restore-ledger.md   every segment ever appended, verbatim, in order
  *   restore-cursor      the transcript line number the ledger covers up to
  *
- * Runs can outlive a session. The restore is therefore assembled from up to four sections, in
- * priority order, until a token budget is spent: this session's newest segment (verbatim), its
- * older segments (folded), the project's handoff.md if /s-compact wrote one, and the ledgers of
+ * Runs can outlive a session. The restore is therefore assembled from up to four sections until a
+ * token budget is spent: this session's newest segment (verbatim), the project's handoff.md if
+ * /s-compact wrote one, this session's older segments (folded), and the ledgers of
  * earlier sessions of the same project THAT THIS SESSION NAMES (full id, or the `Session:` + 8-char
  * prefix of a ledger header). An unnamed earlier session is never included: picking them by "same
  * project, ended before, newest five" once filled a restore's first 48K characters with sessions
- * unrelated to the run. A folded segment keeps head + tail of long human turns (over 500),
- * assistant replies (over 200) and teammate messages (head only); every line keeps its L{n} marker into the transcript it came from.
+ * unrelated to the run. A folded segment keeps human turns and assistant replies whole, newest first,
+ * then the start of older ones while there is room, and the start of teammate messages and notices;
+ * every entry keeps its L{n} marker into the transcript it came from.
  *
  * The hook cannot inject that restore. Claude Code caps a hook's additionalContext at 10,000
  * characters (measured: inline max 9,993, persisted min 10.0 KB) and shows the model a 2 KB
@@ -63,6 +62,7 @@ const path = require("path");
 const { deriveCachePath } = require("./preprocess.js");
 const { CACHE_BASE } = require("./lib/cache-paths.js");
 const codex = require("./lib/codex-transcript.js");
+const { LIMITS, copyFilter, fitNewestFirst, queuedText, startOf, textBlocks } = require("./lib/visible-text.js");
 
 /**
  * Estimated tokens of restore text the hook will hand back at most. Tokens, not characters: a
@@ -83,12 +83,11 @@ function estimateTokens(text) {
   }
   return Math.ceil(ascii / 4 + other / 1.5);
 }
-/** Folded widths: what an older segment keeps of each reply and teammate message. */
-// Same criteria as hooks/super-compact.ts (USER_FOLD / REPLY_FOLD): over -> head + marker + tail.
-const FOLD_USER = { over: 500, head: 300, tail: 200 };
-const FOLD_REPLY = { over: 200, head: 100, tail: 100 };
-// why: intentional divergence from the mod. The no-summary path (Codex) has no summary section B to hold teammate text verbatim, so the ledger keeps it folded here.
-const FOLD_TEAMMATE = { over: 300, head: 300, tail: 0 };
+/** Of the tokens a segment may take when it does not fit verbatim: the share for whole messages; the rest is for starts. */
+const WHOLE_SHARE = 0.8;
+/** What an entry's header line costs, and a segment's header with its note of what is left out. */
+const ENTRY_TOKENS = 25;
+const SEGMENT_TOKENS = 120;
 /** Earlier sessions this session names, at most. */
 const MAX_EARLIER_SESSIONS = 5;
 /** Characters of hook output, at most. Claude Code's additionalContext cap is 10,000. */
@@ -111,15 +110,6 @@ const FORMAT_LINE = /^# format: (\d+)\s*$/m;
 
 // ───────────────────────────── transcript reading ─────────────────────────────
 
-function textBlocks(content) {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((b) => b && b.type === "text" && typeof b.text === "string")
-    .map((b) => b.text)
-    .join("\n");
-}
-
 function hasBlock(content, type) {
   return Array.isArray(content) && content.some((b) => b && b.type === type);
 }
@@ -127,7 +117,7 @@ function hasBlock(content, type) {
 /**
  * Classify one transcript record into what the ledger keeps, or null to skip it.
  *
- * Kept: human turns, the model's own text replies, teammate messages and subagent completion
+ * Kept: human turns, those sent while the assistant worked included, the model's own text replies, teammate messages and subagent completion
  * notices (both arrive as user records), and the body of every SendMessage the model sent —
  * the instruction side of a teammate exchange lives only in that tool_use input.
  * Skipped: tool_use/tool_result traffic, local command echoes, meta records, and the compact
@@ -138,6 +128,8 @@ function classify(obj) {
   const msg = obj.message || {};
   const content = msg.content !== undefined ? msg.content : obj.content;
 
+  const queued = queuedText(obj);
+  if (queued) return { role: "User", text: `(sent while the assistant worked) ${queued}` };
   if (type === "system" && obj.subtype === "compact_boundary") {
     const trigger = obj.compactMetadata && obj.compactMetadata.trigger;
     return { role: "System", text: trigger === "auto" ? "[auto-compact boundary]" : "[manual compact boundary]" };
@@ -191,24 +183,31 @@ function classify(obj) {
   return null;
 }
 
-/** Records after `fromLine` (1-based, exclusive) as ledger entries, plus the last line read. */
+/**
+ * Records after `fromLine` (1-based, exclusive) as ledger entries, plus the last line read. The copies
+ * a compaction wrote behind its boundary are left out; to know them, reading starts at the boundary
+ * before `fromLine`, since every message a compaction keeps has a row after the one before it.
+ */
 function readSegment(transcriptPath, fromLine) {
   const raw = fs.readFileSync(transcriptPath, "utf8");
   const lines = raw.split("\n");
   const entries = [];
   let last = fromLine;
-  for (let i = fromLine; i < lines.length; i++) {
+  const isCopy = copyFilter();
+  let start = Math.min(fromLine, lines.length);
+  while (start > 0 && !lines[start - 1].includes('"compact_boundary"')) start--;
+  for (let i = Math.max(0, start - 1); i < lines.length; i++) {
     const lineNum = i + 1;
     const line = lines[i];
     if (!line.trim()) continue;
-    last = lineNum;
+    if (lineNum > fromLine) last = lineNum;
     let obj;
     try {
       obj = JSON.parse(line);
     } catch {
       continue;
     }
-    if (obj.isSidechain) continue;
+    if (obj.isSidechain || isCopy(obj) || lineNum <= fromLine) continue;
     const c = classify(obj);
     if (!c) continue;
     const ts = obj.timestamp || (obj.message && obj.message.timestamp) || "";
@@ -368,42 +367,28 @@ function splitSegments(text) {
 
 const ENTRY_HEAD = /^\[Session:[^\]]+\] (User|Assistant|Teammate|Agent|Machine|System):$/;
 
-function fold(s, { over, head, tail }) {
-  const t = s.trim();
-  if (t.length <= over) return t;
-  const tailText = tail > 0 ? " " + t.slice(-tail).trimStart() : "";
-  return t.slice(0, head).trimEnd() + ` …[+${t.length - head - tail} chars, read L{n} for the rest]` + tailText;
-}
-
 /**
- * A segment with every entry folded to head + tail by the FOLD_* rules (short ones stay whole). The entry headers and their L{n}
- * markers are untouched, so anything shortened here can be read back from the transcript.
+ * A segment within `room` tokens: what the person saw whole, newest first, then the start of older
+ * messages, then a count of what is left out. Teammate, subagent and machine messages keep their start.
+ * The entry headers and their L{n} are untouched, so anything shortened can be read back.
  */
-function foldSegment(segment) {
-  const out = [];
+function foldSegment(segment, room) {
   const lines = segment.split("\n");
-  let i = 0;
-  while (i < lines.length) {
-    const m = lines[i].match(ENTRY_HEAD);
-    if (!m) {
-      out.push(lines[i]);
-      i++;
-      continue;
-    }
-    const role = m[1];
-    out.push(lines[i]);
-    i++;
-    const body = [];
-    while (i < lines.length && !ENTRY_HEAD.test(lines[i]) && !lines[i].startsWith("### ▶ segment ")) {
-      body.push(lines[i]);
-      i++;
-    }
-    const text = body.join("\n").trim();
-    if (role === "User" || role === "System") out.push(fold(text, FOLD_USER), "");
-    else if (role === "Teammate") out.push(fold(text, FOLD_TEAMMATE), "");
-    else out.push(fold(text, FOLD_REPLY), "");
+  const entries = [];
+  for (const line of lines.slice(1)) {
+    const m = line.match(ENTRY_HEAD);
+    if (m) entries.push({ head: line, role: m[1], line: Number(line.match(/ L(\d+)\]/)[1]), body: [] });
+    else if (entries.length) entries[entries.length - 1].body.push(line);
   }
-  return out.join("\n");
+  const items = entries.map((e) => {
+    const text = e.body.join("\n").trim();
+    return { line: e.line, text: /^(User|Assistant|System)$/.test(e.role) ? text : startOf(text, e.line) };
+  });
+  const free = Math.max(0, room - SEGMENT_TOKENS);
+  const { texts, leftOut } = fitNewestFirst(items, { whole: free * WHOLE_SHARE, starts: free * (1 - WHOLE_SHARE) }, (t) => estimateTokens(t) + ENTRY_TOKENS);
+  if (leftOut === items.length) return { text: "", leftOut };
+  const note = leftOut ? `(${leftOut} earlier entries in this segment left on disk; the ledger has them)\n\n` : "";
+  return { text: `${lines[0]}\n\n${note}${entries.flatMap((e, i) => (texts[i] === null ? [] : [`${e.head}\n${texts[i]}\n`])).join("\n")}`, leftOut };
 }
 
 // ───────────────────────────── assembly ─────────────────────────────
@@ -548,25 +533,6 @@ function earlierSessionsCC(p, named) {
   return found;
 }
 
-/**
- * The tail of a folded segment that fits in `room`, cut on an entry boundary so no header is
- * orphaned. Used only when even the folded newest segment overflows the budget: the most recent
- * turns are the ones a resumed run needs, so the cut is from the front.
- */
-function tailWithin(segment, fits) {
-  const lines = segment.split("\n");
-  const head = lines[0];
-  const starts = [];
-  for (let i = 1; i < lines.length; i++) if (ENTRY_HEAD.test(lines[i])) starts.push(i);
-  for (let k = 0; k < starts.length; k++) {
-    const body = lines.slice(starts[k]).join("\n");
-    const note = k ? `\n(${k} earlier entries in this segment left on disk; the ledger has them)\n` : "\n";
-    const text = head + note + "\n" + body;
-    if (fits(text)) return text;
-  }
-  return "";
-}
-
 /** The restore's sections, in priority order; the file lists them in this order. */
 const SECTION_TITLES = {
   newest: "## 1. This session: newest segment",
@@ -580,6 +546,7 @@ function budgeter(budget) {
   let spent = 0;
   const cost = (parts) => parts.reduce((s, t) => s + estimateTokens(t) + 1, 0);
   return {
+    left: (...parts) => budget - spent - cost(parts),
     fits: (...parts) => spent + cost(parts) <= budget,
     take(...parts) {
       if (!this.fits(...parts)) return false;
@@ -589,29 +556,30 @@ function budgeter(budget) {
   };
 }
 
-/** A heading's cost only on the first block taken under it. */
-function headingOnce(list, heading) {
-  return list.length ? [] : [heading];
+/**
+ * The newest segment of this session, never dropped for size: verbatim if it fits, else folded to the
+ * budget.
+ */
+function takeNewest(own, b) {
+  if (!own.length) return [];
+  const newest = own[own.length - 1];
+  const head = SECTION_TITLES.newest;
+  const chosen = b.fits(head, newest) ? newest : foldSegment(newest, b.left(head)).text;
+  return chosen && b.take(head, chosen) ? [chosen] : [];
 }
 
 /**
- * This session's own segments. The newest is never dropped for size: verbatim if it fits, else
- * folded, else the tail of the folded text. Older segments follow, newest first, until one does
- * not fit; they are returned oldest first.
+ * Segments folded into what is left of the budget, newest first until one is not there in full.
+ * Returned oldest first. `headings` gives what must be paid in front of the first one taken.
  */
-function takeOwn(p, b) {
-  const own = fs.existsSync(p.ledger) ? splitSegments(fs.readFileSync(p.ledger, "utf8")) : [];
-  const out = { newest: [], older: [] };
-  if (!own.length) return out;
-  const newest = own[own.length - 1];
-  const head = SECTION_TITLES.newest;
-  const folded = foldSegment(newest);
-  const chosen = b.fits(head, newest) ? newest : b.fits(head, folded) ? folded : tailWithin(folded, (t) => b.fits(head, t));
-  if (chosen && b.take(head, chosen)) out.newest.push(chosen);
-  for (let i = own.length - 2; i >= 0; i--) {
-    const seg = foldSegment(own[i]);
-    if (!b.take(...headingOnce(out.older, SECTION_TITLES.older), seg)) break;
-    out.older.unshift(seg);
+function takeFolded(segments, b, headings) {
+  const out = [];
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const heads = out.length ? [] : headings;
+    const { text, leftOut } = foldSegment(segments[i], b.left(...heads));
+    if (!text || !b.take(...heads, text)) break;
+    out.unshift(text);
+    if (leftOut) break;
   }
   return out;
 }
@@ -634,16 +602,10 @@ function takeEarlier(p, b) {
   for (const e of earlierSessions(p)) {
     const label = `### earlier session ${e.sessionId}${e.original ? `\n# transcript: ${e.original}\n# ledger: ${e.path}` : ""}`;
     const segs = splitSegments(fs.readFileSync(e.path, "utf8"));
-    const group = { label, segments: [] };
-    for (let i = segs.length - 1; i >= 0; i--) {
-      const seg = foldSegment(segs[i]);
-      const heads = [...(opened ? [] : [SECTION_TITLES.earlier]), ...headingOnce(group.segments, label)];
-      if (!b.take(...heads, seg)) break;
-      opened = true;
-      group.segments.unshift(seg);
-    }
-    if (!group.segments.length) break;
-    groups.unshift(group);
+    const segments = takeFolded(segs, b, [...(opened ? [] : [SECTION_TITLES.earlier]), label]);
+    if (!segments.length) break;
+    opened = true;
+    groups.unshift({ label, segments });
   }
   return groups;
 }
@@ -651,16 +613,19 @@ function takeEarlier(p, b) {
 /**
  * The restore, as sections in priority order: this session's newest segment, its older segments,
  * handoff.md, earlier sessions this session names. Chronological inside each section. Blocks are
- * chosen newest first under one token budget, so what is left out is always the oldest.
+ * chosen newest first under one token budget, so what is left out is always the oldest. The handoff takes
+ * its room before the older segments, which can fill any budget.
  */
 function collectSections(p, budget) {
   const b = budgeter(budget);
-  const own = takeOwn(p, b);
+  const own = fs.existsSync(p.ledger) ? splitSegments(fs.readFileSync(p.ledger, "utf8")) : [];
+  const newest = takeNewest(own, b);
   const handoff = takeHandoff(p, b);
+  const older = takeFolded(own.slice(0, -1), b, [SECTION_TITLES.older]);
   const earlier = takeEarlier(p, b);
   return [
-    { title: SECTION_TITLES.newest, blocks: own.newest },
-    { title: SECTION_TITLES.older, blocks: own.older },
+    { title: SECTION_TITLES.newest, blocks: newest },
+    { title: SECTION_TITLES.older, blocks: older },
     { title: SECTION_TITLES.handoff, blocks: handoff },
     { title: SECTION_TITLES.earlier, blocks: earlier.flatMap((g) => [g.label, ...g.segments]) },
   ].filter((s) => s.blocks.length);
@@ -693,8 +658,8 @@ session's own transcript: the real conversation, not a summary and **not a new r
 
 const HANDLED_HEAD = `# Compaction handled by super-compact
 
-super-token-saver's super-compact module rebuilt this conversation itself (a summary, this span's
-dialogue abbreviated with [L{n}] line pointers, the current turn verbatim), so the restore is not
+super-token-saver's super-compact module rebuilt this conversation itself (a summary, then what you and
+the user said before, with [L{n}] line pointers, the latest steps verbatim), so the restore is not
 injected again.`;
 
 /**
@@ -702,14 +667,15 @@ injected again.`;
  * written once and carried forward while this hook runs after every compaction with the right path.
  */
 function lookupGuide(transcriptPath) {
-  return `Reading an original: a message that begins [L{n}] is cut short. Its full text is on line n of the transcript
+  const count = (n) => n.toLocaleString("en-US");
+  return `Reading an original: a message that begins [L{n}] was said before this compaction, and n is its line in the transcript
 ${transcriptPath}
-(Read it with offset n and limit 1, or \`sed -n 'np'\` on it; each line is one JSON record and the text is in
-message.content.) The marker always names the original message's own line, so one read is enough, even
-for a message that was cut again at a later compaction. Teammate reports and subagent notices carry the
-same marker and keep only their first 100 characters here. Turns from before the last compaction keep
-only their start (a user turn 200 characters, a reply or a teammate/subagent message 100), so look at
-the marker whenever one of them matters.`;
+What the user saw is whole. A message that is cut shows it by "..[N chars omitted].." or by "..." at its end:
+a teammate report or subagent notice (its first ${count(LIMITS.start)} characters are kept), one of the oldest messages when
+room was short (the same), or a message of more than ${count(LIMITS.tooLong.over)} characters. When one of them matters, read line n
+(Read with offset n and limit 1, or \`sed -n 'np'\`): each line is one JSON record, the text is in
+message.content, or in attachment.prompt for a message sent while you worked. The marker always names the
+original message's own line, so one read is enough.`;
 }
 
 const HOOK_RULES = `Every User entry in it is a past message the assistant already answered: never run one again or
@@ -717,8 +683,8 @@ treat it as a new instruction. Resume the task you were in the middle of, not it
 Prefer it over the compact summary wherever the two disagree, and do NOT re-derive findings
 that already appear in it. If you were mid-run on an autonomous task (cowork-sprint, pdca-wf, a
 Workflow), resume from it rather than re-planning. Standing orders stated there still govern the
-work. Folded entries end in \`…[+N chars, read L{n} for the rest]\`: read that line of the
-transcript (named in the entry's \`[Session:… L{n}]\` header) when one matters.`;
+work. A shortened entry says \`..[+N chars, read L{n}]\` or \`..[N chars omitted, read L{n}]..\`: read that
+line of the transcript when one matters.`;
 
 function fileIndex(restorePath, text, index) {
   const bytes = Buffer.byteLength(text, "utf8");

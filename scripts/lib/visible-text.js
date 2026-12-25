@@ -1,0 +1,161 @@
+/**
+ * What the person saw in a transcript, and how a restore fits it into its room. Shared by
+ * preprocess.js, restore.js, restore-ledger.js and transcript-lines.js; the limits themselves are in
+ * visible-limits.js. The super-compact module applies the same rule to the engine's own messages.
+ */
+
+const LIMITS = require("./visible-limits.js");
+
+/** What the marks and the line around a message cost. */
+const PIECE_TOKENS = 12;
+
+/** The text blocks of a message content, joined. */
+function textBlocks(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((b) => b && b.type === "text" && typeof b.text === "string")
+    .map((b) => b.text)
+    .join("\n");
+}
+
+/**
+ * The message a transcript record holds when the person sent it while the assistant worked, or null.
+ * Claude Code stores it as a `queued_command` attachment, not as a user record. Notifications and
+ * messages of other agents come the same way; they carry another mode, `isMeta` or another origin.
+ */
+function queuedText(obj) {
+  const a = obj && obj.type === "attachment" ? obj.attachment : undefined;
+  if (!a || a.type !== "queued_command" || a.commandMode !== "prompt" || a.isMeta) return null;
+  if (a.origin && a.origin.kind !== "human") return null;
+  return textBlocks(a.prompt).trim() || null;
+}
+
+/** How a compaction's summary message opens, core's and the super-compact module's alike. */
+const SUMMARY_HEAD = "This session is being continued from a previous conversation that ran out of context.";
+/** How a message the super-compact module built opens. */
+const BUILT_HEAD =
+  /^(?:\[L\d+\] )*\((?:already handled|sent while you worked|compaction note, not a message of the user)\) |^\(your replies before the steps below, abbreviated\)|^…\[\d+ tool steps? omitted/;
+
+const isBoundary = (obj) =>
+  Boolean(obj) && obj.type === "system" && obj.subtype === "compact_boundary" && !obj.isSidechain;
+
+/**
+ * A filter for the copies a compaction leaves in the transcript. With the super-compact module a
+ * compaction writes the conversation it hands up again behind its boundary, each row with the time of
+ * its original, so one message stands there once per compaction. Call it on every record in order; it
+ * answers true for a copy.
+ *
+ * A row is a copy when it is older than the boundary in front of it AND it is a message the module
+ * built (by its opening, or `<synthetic>` for a reply) or its text or attachment stood there before.
+ * Anything else stays: a row that only looks old is never dropped.
+ */
+function copyFilter() {
+  const seen = new Set();
+  let boundaryTs = "";
+  return (obj) => {
+    if (isBoundary(obj)) {
+      boundaryTs = obj.timestamp || "";
+      return false;
+    }
+    const message = obj && obj.message;
+    const queued = queuedText(obj);
+    const text = queued || (message ? textBlocks(message.content).trim() : "");
+    if (!text) return false;
+    const key = `${queued ? "queued" : obj.type}\u0000${text}`;
+    const known = seen.has(key);
+    seen.add(key);
+    if (!boundaryTs || !obj.timestamp || obj.timestamp >= boundaryTs) return false;
+    return known || BUILT_HEAD.test(text) || (obj.type === "assistant" && message.model === "<synthetic>");
+  };
+}
+
+/** `at`, or one less where cutting there would leave half of a surrogate pair. */
+function safeCut(text, at) {
+  const code = text.charCodeAt(at - 1);
+  return code >= 0xd800 && code <= 0xdbff ? at - 1 : at;
+}
+
+/** `text` whole, unless it is far too long: then a long start and end, and what to read for the rest. */
+function guard(text, line) {
+  const t = text.trim();
+  const { over, head, tail } = LIMITS.tooLong;
+  if (t.length <= over) return t;
+  const from = safeCut(t, head);
+  const to = safeCut(t, t.length - tail);
+  return `${t.slice(0, from)}..[${to - from} chars omitted, read L${line}]..${t.slice(to)}`;
+}
+
+/** The start of `text`, with what to read when it goes on. */
+function startOf(text, line) {
+  const t = text.trim();
+  if (t.length <= LIMITS.start) return t;
+  const cut = safeCut(t, LIMITS.start);
+  return `${t.slice(0, cut)}..[+${t.length - cut} chars, read L${line}]`;
+}
+
+/** A message with every line after its first indented, so that none reads as a line of the format around it. */
+const indent = (text) => text.replace(/\n(?=[^\n])/g, "\n  ");
+const dedent = (text) => text.replace(/\n {2}/g, "\n");
+
+/** Measured with count_tokens: ~2.1 ASCII characters per token, ~1.35 tokens per other character. */
+function estimateTokens(text) {
+  let ascii = 0;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) < 128) ascii++;
+  return Math.ceil(ascii / 2.1 + (text.length - ascii) * 1.35);
+}
+
+/**
+ * Fits messages, given oldest first, into `room` ({ whole, starts } in the unit of `estimate`): the
+ * newest whole, older ones by their start, the oldest left out. A message with `first` takes its room
+ * before all others.
+ *
+ * Returns `texts`, one entry per item (null when left out), with the counts `cut` and `leftOut`.
+ */
+function fitNewestFirst(items, room, estimate = estimateTokens) {
+  const texts = items.map(() => null);
+  const spent = { whole: 0, starts: 0 };
+  let stage = "whole";
+  let cut = 0;
+  let leftOut = 0;
+  const take = (i) => {
+    const whole = guard(items[i].text, items[i].line);
+    if (stage === "whole") {
+      const cost = estimate(whole) + PIECE_TOKENS;
+      if (spent.whole + cost <= room.whole) {
+        spent.whole += cost;
+        texts[i] = whole;
+        return;
+      }
+      stage = "starts";
+    }
+    const start = startOf(items[i].text, items[i].line);
+    const cost = estimate(start) + PIECE_TOKENS;
+    if (stage === "starts" && spent.starts + cost > room.starts) stage = "none";
+    if (stage === "none") {
+      leftOut++;
+      return;
+    }
+    spent.starts += cost;
+    if (start !== whole) cut++;
+    texts[i] = start;
+  };
+  for (let i = items.length - 1; i >= 0; i--) if (items[i].first) take(i);
+  for (let i = items.length - 1; i >= 0; i--) if (!items[i].first) take(i);
+  return { texts, cut, leftOut };
+}
+
+module.exports = {
+  LIMITS,
+  SUMMARY_HEAD,
+  copyFilter,
+  dedent,
+  estimateTokens,
+  fitNewestFirst,
+  guard,
+  indent,
+  isBoundary,
+  queuedText,
+  startOf,
+  textBlocks,
+};

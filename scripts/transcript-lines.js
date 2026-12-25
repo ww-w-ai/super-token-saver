@@ -32,19 +32,11 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const readline = require("readline");
+const { isBoundary, queuedText, textBlocks } = require("./lib/visible-text.js");
 
 const HEAD_CHARS = 120;
 
 const collapse = (text) => text.replace(/\s+/g, " ").trim();
-
-function textBlocks(content) {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((b) => b && b.type === "text" && typeof b.text === "string")
-    .map((b) => b.text)
-    .join("\n");
-}
 
 const onlyToolResults = (content) =>
   Array.isArray(content) && content.length > 0 && content.every((b) => b && b.type === "tool_result");
@@ -65,16 +57,6 @@ function rowOf(obj, line) {
   const tool = toolId(content);
   return tool ? { line, role: obj.type, head, tool } : null;
 }
-
-/** The message a queued_command attachment holds when a person typed it, or null. */
-function queuedOf(obj, line) {
-  const a = obj && obj.type === "attachment" ? obj.attachment : undefined;
-  if (!a || a.type !== "queued_command" || a.commandMode !== "prompt") return null;
-  const text = textBlocks(a.prompt).trim();
-  return text ? { line, text } : null;
-}
-
-const isBoundary = (obj) => obj && obj.type === "system" && obj.subtype === "compact_boundary" && !obj.isSidechain;
 
 function transcriptPath(sessionId, cwd) {
   const projects = path.join(os.homedir(), ".claude", "projects");
@@ -98,12 +80,12 @@ async function readRows(file) {
   let queued = [];
   const lines = readline.createInterface({ input: fs.createReadStream(file, "utf8"), crlfDelay: Infinity });
   let n = 0;
-  for await (const text of lines) {
+  for await (const json of lines) {
     n++;
-    if (!text) continue;
+    if (!json) continue;
     let obj;
     try {
-      obj = JSON.parse(text);
+      obj = JSON.parse(json);
     } catch {
       continue;
     }
@@ -114,8 +96,8 @@ async function readRows(file) {
     }
     const row = rowOf(obj, n);
     if (row) rows.push(row);
-    const sent = queuedOf(obj, n);
-    if (sent) queued.push(sent);
+    const text = queuedText(obj);
+    if (text) queued.push({ line: n, text });
   }
   return { rows, queued };
 }

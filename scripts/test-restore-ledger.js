@@ -100,14 +100,11 @@ check("second append exits 0", r.code === 0, r.err);
 check("compact summary dropped (record-level flag)", !r.out.includes("COMPACT_SUMMARY_BODY"));
 check("boundary rendered as a marker", r.out.includes("[auto-compact boundary]"));
 check("newest segment (2) verbatim", r.out.includes("reply two, short") && /^### ▶ segment 2 — /m.test(r.out));
-check("older segment (1) present and folded", /^### ▶ segment 1 — /m.test(r.out) && r.out.includes("read L{n} for the rest"));
+check("older segment (1) present and folded: its teammate message keeps 600 characters", /^### ▶ segment 1 — /m.test(r.out) && /\.\.\[\+\d+ chars, read L\d+\]/.test(r.out));
 check("folded segment keeps the human turn whole", r.out.includes("keep going until morning"));
-check("folded reply no longer carries its full 600 chars", !r.out.includes("x".repeat(600)));
-// reply fold = over 200 -> head 100 + marker + tail 100 (610 chars: "reply one " + 600 x => head keeps 90 x, tail keeps 100 x, 410 omitted)
-check("folded reply is head 100 + marker + tail 100", r.out.includes("reply one " + "x".repeat(90) + " …[+410 chars, read L{n} for the rest] " + "x".repeat(100) + "\n"));
-// user fold = over 500 -> head 300 + marker + tail 200
+check("a reply of an older segment is whole", r.out.includes("reply one " + "x".repeat(600) + "\n"));
 const longHuman = "LONGHUMAN_HEAD " + "h".repeat(300) + " " + "m".repeat(600) + " " + "t".repeat(190) + " LONGHUMAN_TAIL";
-check("long human turn folded: head 300 + marker + tail 200", r.out.includes(longHuman.slice(0, 300) + ` …[+${longHuman.length - 500} chars, read L{n} for the rest] ` + longHuman.slice(-200)) && !r.out.includes("m".repeat(600)));
+check("a long human turn of an older segment is whole", r.out.includes(longHuman + "\n"));
 check("sections newest first: segment 2 under section 1, segment 1 under section 2",
   r.out.indexOf("## 1. This session: newest segment") < r.out.indexOf("### ▶ segment 2") &&
   r.out.indexOf("### ▶ segment 2") < r.out.indexOf("## 2. This session: earlier segments") &&
@@ -160,7 +157,7 @@ const named = [user(`continue the work of session ${SID2} and ${SID4}`), assista
 write([...seg1, boundary(), summary, ...seg2, boundary(), ...big, boundary(), ...named]);
 r = run(["--append"]);
 check("named earlier session (full id) included", r.out.includes("EARLIER_SESSION_HUMAN_TURN") && r.out.includes("earlier session " + SID2));
-check("named earlier session folded", !r.out.includes("w".repeat(500)));
+check("named earlier session: its reply is whole", r.out.includes("w".repeat(500) + "\n"));
 check("named sibling (8-char prefix) appended lazily and included", r.out.includes("NEVER_COMPACTED_SIBLING_TURN") && fs.existsSync(path.join(HOME, ".claude", "super-token-saver-data", PROJECT, SID3, "restore-ledger.md")));
 check("named session still being written after this one began is left out", !r.out.includes("PARALLEL_SESSION_TURN"));
 check("earlier sessions rendered oldest first", r.out.indexOf("NEVER_COMPACTED_SIBLING_TURN") < r.out.indexOf("EARLIER_SESSION_HUMAN_TURN"));
@@ -218,7 +215,7 @@ fs.mkdirSync(markerDir, { recursive: true });
 fs.writeFileSync(marker, "{}");
 hk = runHook(SID, transcript);
 check("handled marker: pointer only, no turns re-injected", hk.ctx.startsWith("# Compaction handled by super-compact") && hk.ctx.includes(restoreFile) && !hk.ctx.includes("picked up [Session:33333333"));
-check("handled marker: names the transcript and how to read an [L{n}] original", hk.ctx.includes(transcript) && hk.ctx.includes("[L{n}]") && hk.ctx.includes("message.content") && hk.ctx.includes("first 100 characters"));
+check("handled marker: names the transcript and how to read an [L{n}] original", hk.ctx.includes(transcript) && hk.ctx.includes("[L{n}]") && hk.ctx.includes("message.content") && hk.ctx.includes("first 600 characters") && hk.ctx.includes("What the user saw is whole"));
 check("handled marker consumed", !fs.existsSync(marker));
 fs.writeFileSync(marker, "{}");
 const stale = Date.now() / 1000 - 3600;

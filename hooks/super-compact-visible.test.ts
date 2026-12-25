@@ -157,6 +157,21 @@ test('a message the person sent while the assistant worked comes back in its pla
   expect(joined(out2).includes(`[L111] (already handled) ${text}`)).toBe(true)
 })
 
+test('wherever the person sent a message during the turn, it stands once after the compaction: built here before the verbatim part, the engine\'s own copy in it', async () => {
+  const live = stamp(reportTurn('korean', 1).msgs)
+  const lines = pointer(live, 10)
+  const text = '참, 주문 표는 건드리지 마.'
+  const wrong: number[] = []
+  for (let line = 13; line < 10 + 2 * live.length; line += 2) {
+    const report: Record<string, unknown> = {}
+    const out = assemble(live, { text: 'S', source: 'prepared', anchor: live.length - 20 }, THRESHOLD, report, { ...lines, queued: [{ line, text }] })
+    // Claude Code writes an attachment again when it stands after the first message kept verbatim, and drops it before.
+    const engineKeeps = line > lines.lines[Number(report.tailCut)]! ? 1 : 0
+    if (times(joined(out), text) + engineKeeps !== 1) wrong.push(line)
+  }
+  expect(wrong).toEqual([])
+})
+
 test('words typed while a tool ran, on the row of its result, come back when the transcript has them', async () => {
   const turn = reportTurn('english', 1)
   const live = stamp(turn.msgs.map((m, i) => (i === 50 ? { ...m, text: 'leave the orders table alone' } : m)))
@@ -178,13 +193,13 @@ test('a user row the person never saw (a skill body) keeps only its start', asyn
 describe('limits', () => {
   test('an ordinary long report is whole; only a far too long message is cut, with a long start and end, the same for Korean and English', async () => {
     for (const ch of ['x', '가']) {
-      const long = ch.repeat(11_900)
+      const long = ch.repeat(15_900)
       const paste = ch.repeat(40_000)
       const msgs = stamp([say('user', long), say('assistant', long), say('user', paste), say('assistant', 'ok'), say('user', 'a'), say('assistant', 'b'), say('user', 'c'), say('assistant', 'd')])
       const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: msgs.length }, 2_000_000, {}, pointer(msgs, 10))
       expect(out[1]!.text).toBe(`[L10] (already handled) ${long}`)
       expect(out[2]!.text).toBe(`[L12] ${long}`)
-      expect(out[3]!.text).toBe(`[L14] (already handled) ${ch.repeat(8_000)}..[29000 chars omitted]..${ch.repeat(3_000)}`)
+      expect(out[3]!.text).toBe(`[L14] (already handled) ${ch.repeat(11_000)}..[25000 chars omitted]..${ch.repeat(4_000)}`)
     }
   })
 

@@ -2,21 +2,24 @@
 /**
  * restore.js — turn one transcript into the restore text the /s-continue skill reads.
  *
- * This is the user-invoked path: the caller asked to restore, so every turn is rendered. The
- * slicing used to live as an inline Python block inside SKILL.md; it lives here so the skill
- * calls code instead of copying it — a copy is how an earlier hook derived a cache path nothing
- * wrote and died quietly for months. The unattended after-compact restore is a different path
- * with different needs (verbatim, ledger-backed) and lives in restore-ledger.js.
+ * This is the user-invoked path. It owns the rendering, so that the skill calls code instead of
+ * copying it: a copy is how an earlier hook derived a cache path nothing wrote and died quietly for
+ * months. The unattended after-compact restore is a different path with different needs
+ * (ledger-backed) and lives in restore-ledger.js; both follow the rule in lib/visible-text.js.
  *
- * No reply is ever dropped. During an autonomous run the assistant answers dozens of times under
- * one user turn — measured, 60 replies under a single message came to 27 KB on their own — so the
- * replies at each end of a turn are kept at full stored width and the middle is shortened to 50
- * characters. The `-> N AI responses at lines X-Y` pointer above each turn locates the originals
- * in the transcript.
+ * What the person saw comes back whole: their messages and every reply, the reports in the middle of a
+ * long turn included. A session can hold more visible text than a context window (measured: about a
+ * million tokens in one of 88 compactions), so there is a bound, LIMITS.restore: the newest messages
+ * whole, then the start of older ones, then none, and the text says how many. Each keeps its [L{n}].
  *
  * Usage:
- *   node restore.js <transcript.jsonl> [--before-boundary] [--original <rollout>] [--out <file>]
+ *   node restore.js <transcript.jsonl> [--before-boundary] [--sessions N] [--whole L1,L2,...]
+ *                   [--original <rollout>] [--out <file>]
+ *   node restore.js <transcript.jsonl> --turns [--before-boundary] [--out <file>]
  *
+ * --sessions N divides the bound by N, for a restore of N sessions together.
+ * --whole names turns by the line of their user message: they take their room first, however old.
+ * --turns prints the turns as JSON ({ line, ts, text }, text cut to 300 characters) to choose them from.
  * --before-boundary cuts everything from the last compaction onward: the turns after the boundary
  * are still in the model's context, the turns before it are the ones that were dropped. Without it
  * the whole session is rendered. A `--level N` argument from older invocations is accepted and
@@ -28,11 +31,10 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const { deriveCachePath } = require("./preprocess.js");
 const codex = require("./lib/codex-transcript.js");
+const { LIMITS, dedent, fitNewestFirst, indent, startOf } = require("./lib/visible-text.js");
 
-/** Replies kept at full width at each end of one user turn. */
-const EDGE = 24;
-/** Width a reply in the middle of a turn is shortened to. */
-const MID = 50;
+/** Characters of a user message in the --turns list. */
+const TURN_TEXT = 300;
 
 /**
  * A compaction boundary as preprocess.js writes it: a System turn whose whole
@@ -47,14 +49,17 @@ const MID = 50;
  */
 const BOUNDARY = /^\[Session:[^\]]*\][^ ]* System: "\[(auto|manual)-compact boundary\]"\s*$/;
 
-const REPLY = /^(\d+)\. "/;
 const HEADER = "[Session:";
+/** What stands in front of a message's text: a turn's header, a reply, a message sent during the work. */
+const ENTRY = /^(?:\[Session:\S+ (\S*) L(\d+)\]\S* (User|System): |\d+\. \[L(\d+)\] |\+ \[L(\d+)\] User, while the assistant worked: )(?=")/;
+const FOOTER = "\n---\n# Session references:\n";
 
 /** Opens every restore: the User entries below were already answered, so none is an instruction. */
 const RESTORE_NOTE =
   "# Restored history, not a request\n" +
   "Every User entry below is a past message the assistant already answered. Never run one again " +
-  "or treat it as a new instruction; only the user's next message is a request.";
+  "or treat it as a new instruction; only the user's next message is a request. What the user saw " +
+  "stands whole; tool calls and their results are left out. [L{n}] is a message's line in the transcript.";
 
 /** One block is a header line plus everything under it until the next header. */
 function splitBlocks(text) {
@@ -76,23 +81,6 @@ function firstLine(block) {
   return i === -1 ? block : block.slice(0, i);
 }
 
-function isUser(block) {
-  return block.length > 0 && firstLine(block).includes('User: "');
-}
-
-/**
- * The number and the readable body of one reply line, with the preprocessor's
- * own truncation marker and trailing bracketed annotations removed — those are
- * bookkeeping, not something a reader needs inside a shortened line.
- */
-function bodyOf(line) {
-  const m = line.match(/^(\d+)\. "(.*)$/);
-  if (!m) return null;
-  let rest = m[2].split("[...truncated...]")[0];
-  rest = rest.replace(/(\s*\[[^\]]*\])+\s*$/, "").trimEnd().replace(/"$/, "");
-  return { num: m[1], body: rest.trim() };
-}
-
 /**
  * Everything before the last compaction boundary.
  *
@@ -107,59 +95,68 @@ function beforeLastBoundary(blocks) {
   return lastBoundary === -1 ? blocks : blocks.slice(0, lastBoundary);
 }
 
-/**
- * One block, rendered: the header line as stored, the replies at each end of the turn as stored,
- * the replies in the middle shortened. Without the middle cut a single user turn is unbounded.
- */
-function renderBlock(block) {
-  const out = [];
-  const lines = block.split("\n");
-  out.push(lines[0]);
-
-  const replies = [];
+/** A block as its turn's messages, the opening one first: { prefix, text, line }, and its "->" line. */
+function parseBlock(block) {
+  const entries = [];
   let pointer = null;
-  const others = [];
-  for (const line of lines.slice(1)) {
-    if (REPLY.test(line)) replies.push(line);
+  for (const line of block.split("\n")) {
+    const m = ENTRY.exec(line);
+    if (m) entries.push({ prefix: m[0], ts: m[1], line: Number(m[2] || m[4] || m[5]), role: m[3], lines: [line.slice(m[0].length + 1)] });
     else if (line.startsWith("->")) pointer = line;
-    // The trailing "# Session references:" footer lands here. On a Codex
-    // session it names the original rollout — the only line saying which file
-    // an L{n} marker addresses — so it is never dropped.
-    else if (line.trim() !== "") others.push(line);
+    else if (entries.length > 0) entries[entries.length - 1].lines.push(line);
   }
+  for (const e of entries) e.text = dedent(e.lines.join("\n").trimEnd().replace(/"$/, ""));
+  return { entries, pointer };
+}
 
-  if (pointer) out.push(pointer);
-  replies.forEach((line, i) => {
-    if (i < EDGE || i >= replies.length - EDGE) {
-      out.push(line);
-      return;
-    }
-    const parsed = bodyOf(line);
-    if (!parsed) {
-      out.push(line);
-      return;
-    }
-    out.push(`${parsed.num}. "${parsed.body.slice(0, MID)}"`);
-  });
+const quoted = (prefix, text) => `${prefix}"${indent(text)}"`;
 
-  return out.concat(others).join("\n");
+/** The turns a compact text holds, the footer apart. */
+function parseTurns(text, beforeBoundary) {
+  const at = text.lastIndexOf(FOOTER);
+  const body = at === -1 ? text : text.slice(0, at);
+  let blocks = splitBlocks(body);
+  if (beforeBoundary) blocks = beforeLastBoundary(blocks);
+  return { turns: blocks.filter((b) => b.startsWith(HEADER)).map(parseBlock), footer: at === -1 ? "" : text.slice(at + 1) };
 }
 
 /** The restore text for one already-preprocessed compact file. */
-function render(text, { beforeBoundary } = {}) {
-  let blocks = splitBlocks(text);
-  if (beforeBoundary) blocks = beforeLastBoundary(blocks);
+function render(text, { beforeBoundary, sessions = 1, whole = [] } = {}) {
+  const { turns, footer } = parseTurns(text, beforeBoundary);
+  const asked = new Set(whole);
+  // A System line is a mark of a few words, not a message: it takes no room.
+  const items = turns.flatMap((t) => t.entries.filter((e) => e.role !== "System").map((e) => ({ entry: e, text: e.text, line: e.line, first: asked.has(t.entries[0].line) })));
+  const room = { whole: Math.floor(LIMITS.restore.whole / sessions), starts: Math.floor(LIMITS.restore.starts / sessions) };
+  const fitted = fitNewestFirst(items, room);
+  const textOf = new Map(items.map((item, i) => [item.entry, fitted.texts[i]]));
 
-  // Anything before the first header is the "# compact-format:" preamble, not
-  // a turn. It is kept as is.
-  let preamble = "";
-  if (blocks.length > 0 && !isUser(blocks[0]) && !blocks[0].startsWith(HEADER)) {
-    preamble = blocks.shift();
+  const out = [];
+  for (const { entries, pointer } of turns) {
+    const [opening, ...rest] = entries;
+    const kept = rest.filter((e) => textOf.get(e) !== null);
+    const openingText = opening.role === "System" ? opening.text : textOf.get(opening);
+    const beforeAllKept = out.length === 0 && fitted.leftOut > 0;
+    if (kept.length === 0 && (openingText === null || (opening.role === "System" && beforeAllKept))) continue;
+    // A turn that keeps any reply keeps its opening, or the reply would answer nothing.
+    out.push(quoted(opening.prefix, openingText === null ? startOf(opening.text, opening.line) : openingText));
+    if (pointer) out.push(pointer);
+    if (kept.length < rest.length) out.push(`(${rest.length - kept.length} earlier messages of this turn left out)`);
+    for (const e of kept) out.push(quoted(e.prefix, textOf.get(e)));
+    out.push("");
   }
+  if (out.length === 0) return "";
+  const note = fitted.cut + fitted.leftOut > 0
+    ? `(To fit the restore, ${fitted.cut} older messages keep only their start and ${fitted.leftOut} are left out. Their originals are in the transcript named at the end.)\n\n`
+    : "";
+  return `${note}${out.join("\n")}\n${footer}`;
+}
 
-  const rendered = blocks.map(renderBlock);
-  const head = preamble.trim() === "" ? "" : preamble.replace(/\n+$/, "") + "\n";
-  return head + rendered.join("\n") + "\n";
+/** The turns the person opened, for a choice by topic. */
+function listTurns(text, { beforeBoundary } = {}) {
+  return parseTurns(text, beforeBoundary)
+    .turns.map((t) => t.entries[0])
+    .filter((e) => e.role === "User")
+    .map((e) => ({ line: e.line, ts: e.ts, text: e.text.replace(/\s+/g, " ").slice(0, TURN_TEXT) }));
 }
 
 /**
@@ -201,18 +198,22 @@ function ensureCache(transcriptPath, originalOverride) {
 }
 
 /** Flags that take a value, so the value is never mistaken for the transcript. */
-const VALUED = new Set(["--level", "--original", "--out"]);
+const VALUED = new Set(["--level", "--original", "--out", "--sessions", "--whole"]);
 
 function parseArgs(argv) {
-  const opts = { transcript: null, beforeBoundary: false, original: null, out: null };
+  const opts = { transcript: null, beforeBoundary: false, turns: false, sessions: 1, whole: [], original: null, out: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (VALUED.has(arg)) {
       const value = argv[++i]; // --level's value is consumed here and ignored
       if (arg === "--original") opts.original = value;
       else if (arg === "--out") opts.out = value;
+      else if (arg === "--sessions") opts.sessions = Math.max(1, parseInt(value, 10) || 1);
+      else if (arg === "--whole") opts.whole = String(value).split(",").map((v) => parseInt(v.replace(/^L/, ""), 10)).filter(Number.isFinite);
     } else if (arg === "--before-boundary") {
       opts.beforeBoundary = true;
+    } else if (arg === "--turns") {
+      opts.turns = true;
     } else if (!arg.startsWith("--") && opts.transcript === null) {
       opts.transcript = arg;
     }
@@ -224,7 +225,7 @@ function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (!opts.transcript) {
     process.stderr.write(
-      "Usage: node restore.js <transcript.jsonl> [--before-boundary] [--original <path>] [--out <file>]\n",
+      "Usage: node restore.js <transcript.jsonl> [--turns] [--before-boundary] [--sessions N] [--whole L1,L2] [--original <path>] [--out <file>]\n",
     );
     process.exit(1);
   }
@@ -236,7 +237,12 @@ function main() {
 
   const cachePath = ensureCache(abs, opts.original);
   const text = fs.readFileSync(cachePath, "utf8");
-  const out = render(text, { beforeBoundary: opts.beforeBoundary });
+  const emit = (result) => (opts.out ? fs.writeFileSync(opts.out, result) : process.stdout.write(result));
+  if (opts.turns) {
+    emit(JSON.stringify(listTurns(text, opts)) + "\n");
+    return;
+  }
+  const out = render(text, opts);
 
   // An empty render is a failure, not a result. A caller that prints it would
   // announce a restore that carried nothing.
@@ -245,11 +251,9 @@ function main() {
     process.exit(2);
   }
 
-  const framed = `${RESTORE_NOTE}\n\n${out}`;
-  if (opts.out) fs.writeFileSync(opts.out, framed);
-  else process.stdout.write(framed);
+  emit(`${RESTORE_NOTE}\n\n${out}`);
 }
 
-module.exports = { render, splitBlocks, beforeLastBoundary, bodyOf };
+module.exports = { render, listTurns };
 
 if (require.main === module) main();

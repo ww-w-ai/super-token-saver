@@ -76,7 +76,7 @@ try {
   fs.appendFileSync(file, JSON.stringify(message('assistant', 'SECOND_COMPACTION_' + 'y'.repeat(900))) + '\n');
   r = restore(file);
   check('second Codex compaction keeps newest text verbatim', r.stdout.includes('y'.repeat(900)));
-  check('second Codex compaction folds older reply', !r.stdout.includes('x'.repeat(900)));
+  check('second Codex compaction keeps the older reply whole', r.stdout.includes('x'.repeat(900)));
   check('second Codex compaction keeps older human instruction', r.stdout.includes('CURRENT_HUMAN'));
 
   // An old cursor has already stepped over agent messages; regeneration must recover them.

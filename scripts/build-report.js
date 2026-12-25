@@ -721,7 +721,7 @@ for (const [, rows] of allTimelines) {
 //   ! (model-change)        ^ / ^^ (/continue skill)
 // Cost * / **, ctx # / ##, heuristic ?, rate-limit % are in timeline.csv's
 // `markers` column and joined here by buildAlertsFromUserTurns.
-// v6 compact format: [Session:{sid8} {ISO} L{lineNum}]{markers} User: "{text}"
+// Compact format: [Session:{sid8} {ISO} L{lineNum}]{markers} User: "{text}", the message's further lines indented
 // Groups: 1=ISO timestamp, 2=lineNum, 3=markers, 4=text (may contain inner quotes)
 const ALERT_LINE_RE = /^\[Session:\w+ (\S+) L(\d+)\]([^\s]*)\s+User:\s*"(.*)/;
 
@@ -778,8 +778,8 @@ function readCompactAlerts(sessionId) {
   // ones) so that buildAlertsFromUserTurns can attach aggregated cost data from
   // timeline.csv. Unmarked user turns with no interesting cost aggregation are
   // filtered out inside buildAlertsFromUserTurns (it returns a pruned list).
-  for (const line of lines) {
-    const m = ALERT_LINE_RE.exec(line);
+  for (let i = 0; i < lines.length; i++) {
+    const m = ALERT_LINE_RE.exec(lines[i]);
     if (!m) continue;
     // v6 groups: 1=ISO timestamp, 2=lineNum, 3=markers, 4=text (trailing quote stripped)
     const markers = m[3] || '';
@@ -788,7 +788,10 @@ function readCompactAlerts(sessionId) {
     const reloadMark = markers.includes('~') ? '~' : '';
     const modelMark = markers.includes('!') ? '!' : '';
     const contMark = (markers.match(/\^{1,2}/) || [''])[0];
-    const text = (m[4] || '').replace(/"$/, '');
+    let text = m[4] || '';
+    // The lines of a message after its first are indented, or empty between two of them.
+    for (let j = i + 1; j < lines.length && text.length < 300 && (lines[j] === '' || lines[j].startsWith('  ')); j++) text += ' ' + lines[j].trim();
+    text = text.trim().replace(/"$/, '');
 
     const alertTypes = [];
     if (compactMark === '+') alertTypes.push('compact-manual');

@@ -7,6 +7,7 @@ import type {
   SessionCompactResult,
   SessionMessage,
 } from 'claude-code'
+import '../scripts/lib/visible-limits.js'
 
 /**
  * Super compaction in Claude Code's own message shape.
@@ -63,13 +64,13 @@ import type {
 const LONG_TURN_CAP = { fraction: 0.08, tokens: 40_000 }
 /**
  * What the person saw comes back whole: their messages and the assistant's texts to them. Only a
- * message over `over` characters (a pasted log, a whole file) keeps its start and end. Measured on 246
- * sessions: 2 of 30,540 assistant texts and 2 of 8,230 user messages are longer. scripts/lib/visible-limits.js
- * holds the same numbers for /s-continue.
+ * message over `over` characters (a pasted log, a whole file) keeps its start and end. START_CHARS is the
+ * start kept of a teammate or subagent message, of a row the person never saw, and of the oldest messages.
+ * The numbers live in scripts/lib/visible-limits.js, which /s-continue reads too.
  */
-const TOO_LONG = { over: 12_000, head: 8_000, tail: 3_000 }
-/** The start kept of a teammate or subagent message, of a row the person never saw, and of the oldest messages. */
-const START_CHARS = 600
+const { tooLong: TOO_LONG, start: START_CHARS } = (
+  globalThis as unknown as { superTokenSaverVisibleLimits: { tooLong: { over: number; head: number; tail: number }; start: number } }
+).superTokenSaverVisibleLimits
 /**
  * How much of the threshold the covered dialogue may fill. Messages of earlier spans come back whole
  * while the dialogue is within DIALOGUE_ROOM, which held three spans of an autonomous session of 88
@@ -480,6 +481,9 @@ function piecesOf(m: SessionMessage, index: number, line: number | undefined, un
  * Per message index, the messages the person sent while the assistant worked that stand before it. The
  * transcript has them as attachments and the engine leaves them out of the messages it hands over, so a
  * rebuild that did not put them back lost every one. They never stand between a tool call and its result.
+ * The engine writes an attachment again by itself when it stands after the first message kept verbatim,
+ * and never one before it (measured over 88 compactions of one session: 8 of 8 and 0 of 115), so
+ * coveredPieces takes only those before the cut and none stands twice.
  */
 function queuedByIndex(msgs: readonly SessionMessage[], transcript: TranscriptPointer | undefined): Map<number, Piece[]> {
   const out = new Map<number, Piece[]>()
