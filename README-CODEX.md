@@ -90,8 +90,8 @@ The skill names are the same on both hosts, so a command you learn in one works 
 
 Apache-2.0. See [LICENSE](./LICENSE).
 
-## Antigravity · 3.10.1
+## Antigravity · 3.10.2
 
 Includes s-compact, s-continue, usage-view and report-limit for Claude Code and Codex data. No native Antigravity transcript parser, hooks or status-line installer.
 
-[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.10.1/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)
+[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.10.2/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)
