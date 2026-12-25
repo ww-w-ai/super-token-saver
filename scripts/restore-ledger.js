@@ -64,6 +64,7 @@ const { deriveCachePath } = require("./preprocess.js");
 const { CACHE_BASE } = require("./lib/cache-paths.js");
 const codex = require("./lib/codex-transcript.js");
 const { restoreText } = require("./lib/codex-conversation.js");
+const { isOwn } = require("./lib/plugin-version.js");
 const { AGENT_MESSAGE, LIMITS, TASK_NOTICE, copyFilter, fitNewestFirst, queuedText, startOf, textBlocks } = require("./lib/visible-text.js");
 
 /**
@@ -760,12 +761,12 @@ const VALUED = new Set(["--budget", "--out", "--prepared-json"]);
 /** Title of the section that leads restore.md when a summary was ready: the summary the preparation fork wrote before compaction. */
 const PREPARED_SECTION_TITLE = "## Prepared summary (written shortly before this compaction)";
 
-/** The marker of precompact-prepare.js when it holds a ready summary, trimmed; null for any other. */
+/** The marker of precompact-prepare.js when it holds a ready summary of this version, trimmed; null for any other. */
 function readPrepared(file) {
   if (!file) return null;
   try {
     const m = JSON.parse(fs.readFileSync(file, "utf8"));
-    return m && m.status === "ready" && typeof m.summary === "string" && m.summary.trim() ? { ...m, summary: m.summary.trim() } : null;
+    return isOwn(m) && m.status === "ready" && typeof m.summary === "string" && m.summary.trim() ? { ...m, summary: m.summary.trim() } : null;
   } catch {
     return null;
   }

@@ -189,11 +189,12 @@ const compactRules = (() => {
 
   /**
    * `exchanges` as messages in front of `verbatim`, whose first known line is `firstLine`; an answer that
-   * stands there already is not repeated. Its line tells, and only without lines its whole text.
+   * stands there already is not repeated. Its line tells, or its whole text: without lines, and where the
+   * verbatim part begins among the copies an earlier compaction wrote, whose lines are not the original's.
    */
   function exchangeMessages(exchanges, verbatim, firstLine) {
     const isBelow = ({ line, text }) =>
-      line !== undefined && firstLine !== Infinity ? line >= firstLine : verbatim.some((m) => m.role === "assistant" && unmarked(m) === text);
+      (line !== undefined && line >= firstLine) || verbatim.some((m) => m.role === "assistant" && unmarked(m) === text);
     return exchanges.flatMap(({ person, answer }) => {
       const asked = person.map((p) => built("user", answer ? HANDLED : "", p));
       return answer && !isBelow(answer) ? [...asked, built("assistant", "", answer)] : asked;

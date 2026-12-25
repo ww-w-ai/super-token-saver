@@ -236,17 +236,23 @@ check("stale handled marker ignored and removed", hk.ctx.startsWith("# Restored:
 
 // ── 4c'''. path 2 (no mod): a ready prepared summary leads the restore once, then is consumed ──
 
+const { version } = require("../.claude-plugin/plugin.json");
 const preparedFile = path.join(markerDir, `${SID}.prepared.json`);
-fs.writeFileSync(preparedFile, JSON.stringify({ status: "ready", summary: "## A\nPREPARED_SUMMARY_BODY\n## B\nx", coveredLine: 1 }));
+fs.writeFileSync(preparedFile, JSON.stringify({ version, status: "ready", summary: "## A\nPREPARED_SUMMARY_BODY\n## B\nx", coveredLine: 1 }));
 hk = runHook(SID, transcript);
 const preparedRestore = fs.readFileSync(restoreFile, "utf8");
 check("path 2: the prepared summary leads the restore", preparedRestore.includes("PREPARED_SUMMARY_BODY"));
 check("path 2: the prepared summary is consumed after use", JSON.parse(fs.readFileSync(preparedFile, "utf8")).status === "consumed");
 hk = runHook(SID, transcript);
 check("path 2: the next compaction does not lead with it again", !fs.readFileSync(restoreFile, "utf8").includes("PREPARED_SUMMARY_BODY"));
-fs.writeFileSync(preparedFile, JSON.stringify({ status: "running", pid: 1 }));
+fs.writeFileSync(preparedFile, JSON.stringify({ version, status: "running", pid: 1 }));
 hk = runHook(SID, transcript);
 check("path 2: a running preparation is left for the watcher", JSON.parse(fs.readFileSync(preparedFile, "utf8")).status === "running");
+for (const stamp of [undefined, "3.9.7"]) {
+  fs.writeFileSync(preparedFile, JSON.stringify({ version: stamp, ...{ status: "ready", summary: "OTHER_VERSION_BODY", coveredLine: 1 } }));
+  hk = runHook(SID, transcript);
+  check(`path 2: a summary of another version (${stamp ?? "no stamp"}) does not lead the restore`, hk.ctx.startsWith("# Restored:") && !fs.readFileSync(restoreFile, "utf8").includes("OTHER_VERSION_BODY"));
+}
 fs.rmSync(preparedFile, { force: true });
 
 // ── 4d. a Codex rollout is normalized first and lands in the codex cache tree ─

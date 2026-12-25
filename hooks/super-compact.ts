@@ -18,12 +18,12 @@ import '../scripts/lib/compact-rules.js'
  * The summary is prepared by a shell fork, not by this module. precompact-watch.js (a PostToolUse /
  * Stop hook) measures the context and, the first time it comes near the auto-compact threshold (armPoint there),
  * starts precompact-prepare.js, which forks the session off its transcript on disk and writes
- *   <data>/.super-compact/<session id>.prepared.json  { status:"ready", summary, lastSeen, coveredLine }
+ *   <data>/.super-compact/<session id>.prepared.json  { version, status:"ready", summary, lastSeen, coveredLine }
  * coveredLine is the transcript's line count when the fork began: every JSONL line after it is newer
  * than the summary. This module only READS that file at compaction; it never forks (an older design
  * forked here too, which double-forked once the shell trigger landed). A compaction that arrives while
  * the preparation is still running waits for it (scripts/precompact-wait.js decides how long). With no ready summary (none
- * started, failed, still running, or a /compact before the preparation) the module summarizes the conversation
+ * started, failed, still running, made by another version of the plugin, or a /compact before the preparation) the module summarizes the conversation
  * itself at that moment, all but its last IMMEDIATE_TAIL_FRACTION, with the same instruction
  * (PROMPT_FILE); a request refused as too long is split in two. When that fails too, core's
  * compaction stands untouched and no handled marker is written, so the shell restore runs.
@@ -43,7 +43,8 @@ import '../scripts/lib/compact-rules.js'
  *      the transcript across earlier compactions
  *   3. everything behind the boundary, verbatim, tool results included
  * Nothing else of the covered part comes back: the summary holds it. The boundary is the first message
- * past coveredLine, or the start of the last IMMEDIATE_TAIL_FRACTION when the summary is written now. It
+ * past coveredLine, with the messages of unknown line right in front of it (anchorFromCovered), or the start
+ * of the last IMMEDIATE_TAIL_FRACTION when the summary is written now. It
  * moves back only to the call of a tool result that arrived behind it, so tool_use/tool_result pairs stay
  * whole. Anything unexpected falls back to core compaction.
  *
@@ -74,7 +75,10 @@ const PROMPT_FILE = 'scripts/super-compact-prompt.txt'
 
 /** The prepared summary file precompact-prepare.js writes; this module only reads it. */
 type Prepared = {
-  status: 'running' | 'ready' | 'failed' | 'consumed'
+  /** The plugin version that made it; none before the stamp. */
+  version?: string
+  /** `other-version` is never in the file: readPrepared says it of one this version did not make. */
+  status: 'running' | 'ready' | 'failed' | 'consumed' | 'other-version'
   summary?: string
   lastSeen?: string
   /** The transcript's line count when the fork began: the anchor is the first message past it. */
@@ -316,6 +320,8 @@ async function readTranscript($: EngineInterface, msgs: readonly SessionMessage[
     if (run.isStdoutTruncated) return 'transcript-lines output over 4 MiB'
     const { rows, ...out } = JSON.parse(run.stdout) as { rows: TranscriptRow[] } & Pick<TranscriptPointer, 'path' | 'queued' | 'exchanges'>
     const aligned = alignRows(msgs, rows)
+    // Rows that fit no message are those of another conversation: nothing can be told from their lines.
+    if (aligned.every(r => r === undefined)) return 'no message found in the transcript'
     return { ...out, lines: aligned.map(r => r?.line), typed: aligned.map(r => r?.typed === true) }
   } catch (err) {
     return `transcript-lines failed: ${err}`
@@ -339,13 +345,16 @@ async function preparedPath($: EngineInterface): Promise<string | undefined> {
   return `${home}/${PREPARED_DIR}/${await $.session.id()}.prepared.json`
 }
 
-/** The shell-prepared summary for this session, when one is on disk; undefined otherwise. */
+/** The shell-prepared summary for this session, when one is on disk; undefined otherwise. One of another version is not handed on. */
 async function readPrepared($: EngineInterface): Promise<Prepared | undefined> {
   const path = await preparedPath($)
   if (!path) return undefined
   try {
     if (!(await $.fs.exists(path))) return undefined
-    return JSON.parse(await $.fs.read(path)) as Prepared
+    const prep = JSON.parse(await $.fs.read(path)) as Prepared
+    if (prep.status === 'consumed') return prep
+    const { version } = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)) as { version: string }
+    return prep.version === version ? prep : { status: 'other-version' }
   } catch {
     return undefined
   }

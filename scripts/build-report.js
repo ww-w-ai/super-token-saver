@@ -119,7 +119,9 @@ const hostPaths = forHost(isCodex ? 'codex' : 'claude');
 // through this one function means "isCodex → zero rates" is a single choke
 // point instead of an `if` at each of the ~6 places cost gets computed.
 const ZERO_RATES = { input: 0, output: 0, cacheCreate5m: 0, cacheCreate1h: 0, cacheRead: 0, contextWindow: DEFAULT_PRICING.contextWindow };
-function ratesFor(model) { return isCodex ? ZERO_RATES : getRates(model); }
+function ratesFor(model, promptTokens) { return isCodex ? ZERO_RATES : getRates(model, promptTokens); }
+/** The rates of one timeline row, which is one request: some models cost more over a prompt length. */
+function ratesOfRow(row) { return ratesFor(row.model, (row.input || 0) + (row.cc5m || 0) + (row.cc1h || 0) + (row.cr || 0)); }
 function usageTokens(row) { return (row.input || 0) + (row.cc5m || 0) + (row.cc1h || 0) + (row.cr || 0) + (row.out || 0); }
 function detailUsageTokens(row) { return (row.input || 0) + (row.cache5m || 0) + (row.cache1h || 0) + (row.cacheRead || 0) + (row.output || 0); }
 
@@ -1119,7 +1121,7 @@ function buildContextCostScatters(allTimelines, sessionMap) {
 
       // Compute cost breakdown per token type using model pricing to classify
       // the dominant contributor — used ONLY for the breakdown counts fed to AI.
-      const rates = ratesFor(row.model);
+      const rates = ratesOfRow(row);
       const inputCost = (row.input || 0) * rates.input / 1e6;
       const outputCost = (row.out || 0) * rates.output / 1e6;
       const ccWriteCost =
@@ -1522,7 +1524,7 @@ const tb = {
   cacheRead: { tokens: 0, cost: 0 }
 };
 for (const row of allRows) {
-  const rates = ratesFor(row.model);
+  const rates = ratesOfRow(row);
   tb.input.tokens += row.input;
   tb.input.cost += row.input * rates.input / 1e6;
   tb.output.tokens += row.out;
@@ -2126,7 +2128,7 @@ for (const winStart of winStarts) {
       // Determine model for pricing (use the session's first timeline row model)
       const sessRows = allTimelines.get(sessionId) || [];
       const model = sessRows.length > 0 ? sessRows[0].model : '';
-      const rates = ratesFor(model);
+      const rates = ratesFor(model, restoredContextTokens);
 
       // Estimated compact output = ~10% of input
       const estimatedOutput = Math.round(restoredContextTokens * 0.1);
@@ -2227,7 +2229,7 @@ if (currentMode && windows.length > 0) {
     // Recalculate totalCost from filtered rows
     let filteredCost = 0;
     for (const row of allRows) {
-      const rates = ratesFor(row.model);
+      const rates = ratesOfRow(row);
       filteredCost += row.input * rates.input / 1e6
         + (row.cc1h * rates.cacheCreate1h + row.cc5m * rates.cacheCreate5m) / 1e6
         + row.cr * rates.cacheRead / 1e6
@@ -2250,7 +2252,7 @@ if (currentMode && windows.length > 0) {
   // Recalculate tokenBreakdown from filtered allRows
   for (const key of Object.keys(tb)) { tb[key].tokens = 0; tb[key].cost = 0; }
   for (const row of allRows) {
-    const rates = ratesFor(row.model);
+    const rates = ratesOfRow(row);
     tb.input.tokens += row.input;
     tb.input.cost += row.input * rates.input / 1e6;
     tb.output.tokens += row.out;
@@ -2292,7 +2294,7 @@ for (const row of allRows) {
     dailyCostMap.set(key, { date: fsd(d), input: 0, cacheCreate: 0, cacheRead: 0, output: 0 });
   }
   const entry = dailyCostMap.get(key);
-  const rates = ratesFor(row.model);
+  const rates = ratesOfRow(row);
   entry.input += row.input * rates.input / 1e6;
   entry.cacheCreate += (row.cc1h * rates.cacheCreate1h + row.cc5m * rates.cacheCreate5m) / 1e6;
   entry.cacheRead += row.cr * rates.cacheRead / 1e6;

@@ -185,8 +185,9 @@ module. Read from Codex 0.177.1 and local rollouts:
   to 925,000 tokens and started the summary far too early. On both hosts all that is counted by its JSON goes
   through `jsonTokens`; a new shape that holds base64 is added to `isPicture`, nowhere else.
 - **What cannot be the same without a module:** Codex's own summary stays beside ours and cannot be read; our
-  parts are one developer message of text, not messages; with no summary ready none is written, Codex's stands
-  and the last 5% comes back.
+  parts are one developer message of text, not messages.
+- **What differs by choice, not for want of a module:** with no summary ready none is written; Codex's own
+  stands and the last 5% comes back.
 - **The person's newest messages stay in Codex's conversation** (`replacement_history` of the `compacted` row, on
   disk before the hook runs), so one of them comes back by its start, marked `(whole above)`.
 - **A subagent shares its parent's session id** and `SessionStart` does not say so: the hook uses a summary only
@@ -219,7 +220,9 @@ untouched and writes no handled marker.
   `user` messages, so one that got a reply carries `(already handled)`. The mark cannot know whether the work is
   finished ("started" is a reply too), so the summary message says that the summary's open requests go on and
   the rest is history. One without a reply has no mark and is the request being worked on. The hook restore
-  and `restore.js` open with the same statement. A restore path without it made the model re-run old user
+  and `restore.js` have a statement of their own: every User entry in them was answered and none is run
+  again. They mark no open request; the hook says to go on with the task in progress, `restore.js` that only
+  the next message is a request. A restore path without such a statement made the model re-run old user
   turns after an auto-compact.
 - **Messages sent while the assistant works are attachments, which the engine leaves out of what it hands
   the mod.** It writes one again by itself only behind the first verbatim message. So a summary written at
@@ -236,6 +239,15 @@ untouched and writes no handled marker.
   (`STALE_HOOKS_LABEL`); only the drawing changes. Do not "fix" it from a hook's registration or
   output: the text is set before any hook is looked up. Drop the hook once the client sends
   `compact_end` after those hooks.
+- **A prepared summary is used by the version that made it, and by no other** (owner, 2026-12-26). The
+  watcher stamps the plugin's version into the marker (`scripts/lib/plugin-version.js`). One of another
+  version, or without a stamp, is neither used nor waited for, by the mod, `precompact-wait.js` and
+  `restore-ledger.js` alike; the watcher makes it again at the arm point, at most 3 times before one
+  compaction, or two versions on one session would replace each other's marker at every tool call. A
+  compaction that comes first finds no prepared summary. A change of the plugin without a new version keeps
+  the stamp.
+- **A transcript in which no message is found counts as unreadable** (`readTranscript`): nothing is known
+  to be covered then, and the whole conversation would come back beside its summary.
 - **How to read an original is not in the summary**: the after-compact hook injects it with the transcript
   path (`lookupGuide` in `scripts/restore-ledger.js`, gate `test-restore-ledger.js`).
 - **Sizes are counted with a measured estimate.** `estimateTokens` in `scripts/lib/compact-rules.js` is ~2.1
@@ -322,7 +334,7 @@ mismatch that no test catches.
 No cross-dependency between these two. Each reads JSONL from `~/.claude/projects/` on its own.
 
 ### Pricing lives in model-pricing.json
-All model rates (input, cacheCreate5m, cacheCreate1h, cacheRead, output, contextWindow) in `scripts/model-pricing.json`. When a new model appears, add it there — `pricing.js` auto-resolves aliases and warns on unknown models via stderr.
+All model rates (input, cacheCreate5m, cacheCreate1h, cacheRead, output, contextWindow) in `scripts/model-pricing.json`. A model whose price rises with the length of the prompt (Haiku 5.5, over 100,000 tokens) has its higher rates under `longPrompt`; a cost is worked out per request, never from added-up tokens. When a new model appears, add it there from the official price page (`_source`) with a line in `scripts/test-pricing.js` — `pricing.js` auto-resolves aliases and warns on unknown models via stderr.
 
 ### i18n
 - Bash hooks: hardcoded `case` statements per locale (23 languages).

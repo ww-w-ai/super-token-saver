@@ -9,7 +9,8 @@
  * did not hold; the preparation starts by the same rule as on Claude Code; behind a compaction stand the
  * prepared summary, the last five exchanges only when the person typed nothing after it, and everything
  * after it with tool results; a message Codex itself kept comes back by its start only; a compaction of a
- * subagent does not use its parent's summary; both hosts load one file of rules.
+ * subagent does not use its parent's summary; a summary another version of the plugin prepared is neither
+ * shown nor kept; both hosts load one file of rules, and an answer an earlier compaction put back stands once.
  *
  * Usage: node scripts/test-codex-compaction.js
  */
@@ -21,6 +22,8 @@ const { spawnSync } = require("child_process");
 
 const W = require("./precompact-watch.js");
 const { codexPoint, launchOptions } = require("./lib/codex-limit.js");
+const rules = require("./lib/compact-rules.js");
+const { version } = require("../.claude-plugin/plugin.json");
 
 let failures = 0;
 function check(name, cond, detail) {
@@ -165,6 +168,13 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   config("model_auto_compact_token_limit = 479600\n");
   reset();
   check("start: 10% before the point", hook(at(431000)) === "below" && hook(at(432000)) === "armed");
+  for (const stamp of [undefined, "3.9.7"]) {
+    fs.writeFileSync(marker, JSON.stringify({ version: stamp, status: "ready", summary: "OLD", coveredLine: 1, armedAt: clock, transcript: ROLLOUT }));
+    const early = hook(at(431000));
+    const now = hook(at(432000));
+    const made = JSON.parse(fs.readFileSync(marker, "utf8"));
+    check(`a summary of another version (${stamp ?? "no stamp"}) is made again at the start, once`, early === "below" && now === "armed" && made.version === version && made.summary === undefined && hook(at(432000)) === "held", `${early} ${now} ${JSON.stringify(made)}`);
+  }
   config("model_auto_compact_token_limit = 200000\n");
   reset();
   check("start: at least 30,000 before it", hook(at(169000)) === "below" && hook(at(170500)) === "armed");
@@ -222,10 +232,10 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   const HOOK = path.join(__dirname, "..", "hooks", "s-continue-after-compact.sh");
   fs.mkdirSync(path.dirname(marker), { recursive: true });
   /** Runs the after-compact hook as Codex does; `summary` is the prepared one, covering up to `covered`. */
-  const restore = (rows, { covered, transcript = ROLLOUT, file = ROLLOUT, status = "ready" } = {}) => {
+  const restore = (rows, { covered, transcript = ROLLOUT, file = ROLLOUT, status = "ready", stamp = version } = {}) => {
     write(rows, file);
     fs.rmSync(marker, { force: true });
-    if (covered !== undefined) fs.writeFileSync(marker, JSON.stringify({ status, host: "codex", summary: "## A\nOUR_SUMMARY\n## B\nx", coveredLine: covered, transcript }));
+    if (covered !== undefined) fs.writeFileSync(marker, JSON.stringify({ version: stamp, status, host: "codex", summary: "## A\nOUR_SUMMARY\n## B\nx", coveredLine: covered, transcript }));
     const run = spawnSync("bash", [HOOK], { input: JSON.stringify({ source: "compact", session_id: SID, transcript_path: file }), encoding: "utf8", env: { ...process.env, HOME, CODEX_HOME: CHOME } });
     try { return JSON.parse(run.stdout).hookSpecificOutput.additionalContext; } catch { return `no output: ${run.stderr}`; }
   };
@@ -277,6 +287,10 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   const noneOut = restore(none);
   check("no summary ready: Codex's own stands for the rest, the last 5% comes back word for word", noneOut.includes("STEP_99 ") && !noneOut.includes("STEP_80 ") && noneOut.includes("ANSWER_6"));
   check("a preparation that failed is no summary", !restore(none, { covered: 5, status: "failed" }).includes("OUR_SUMMARY"));
+  for (const stamp of [null, "3.9.7"]) {
+    const other = restore(none, { covered: 5, stamp });
+    check(`nor is one of another version (${stamp ?? "no stamp"}): Codex's own stands with the last 5%, and it is not kept`, !other.includes("OUR_SUMMARY") && other.includes("No summary of super-token-saver was ready") && other.includes("STEP_99 ") && JSON.parse(fs.readFileSync(marker, "utf8")).status === "consumed", other.slice(0, 400));
+  }
 
   const two = [meta(), turn(), ...exchanges, says("FIRST_SPAN"), compacted(asked), ...covered, ...work, compacted(asked)];
   const twoOut = restore(two, { covered: lineOf(two, covered[2]) });
@@ -301,6 +315,14 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   const module_ = fs.readFileSync(path.join(__dirname, "..", "hooks", "super-compact.ts"), "utf8");
   const adapter = fs.readFileSync(path.join(__dirname, "lib", "codex-conversation.js"), "utf8");
   check("both hosts load the same rules", module_.includes("compact-rules.js") && adapter.includes("compact-rules.js") && !/function (assemble|verbatimStart|exchangesOf)\b/.test(module_ + adapter));
+
+  // Behind an earlier compaction: its summary, then the exchange it wrote again, on a line of its own.
+  const say = (role, text) => ({ role, text, toolUses: [] });
+  const msgs = [say("user", `${rules.CONTINUATION_HEAD} OLD`), say("user", "ask"), say("assistant", "The whole answer."), say("user", "<task-notification>done</task-notification>"), say("assistant", "going on")];
+  const exchanges = [{ person: [{ line: 5, text: "first" }], answer: { line: 6, text: "The first answer." } }, { person: [{ line: 11, text: "ask" }], answer: { line: 12, text: "The whole answer." } }];
+  const out = rules.assemble(msgs, { text: "S", anchor: 2 }, {}, { path: "/p", lines: msgs.map((_, i) => 100 + 2 * i), typed: msgs.map(() => false), queued: [], exchanges });
+  const times = (needle) => out.filter((m) => m.text.includes(needle)).length;
+  check("an answer an earlier compaction put back stands once, one that is not there comes back", times("The whole answer.") === 1 && times("The first answer.") === 1, out.map((m) => m.text));
 }
 
 fs.rmSync(ROOT, { recursive: true, force: true });
