@@ -153,6 +153,14 @@ describe('no message of the person behind the boundary', () => {
     expect(assemble(plain, { text: 'S', source: 'immediate', anchor: 3 }, {})[2]!.text).toBe('Yes.')
   })
 
+  test('an answer whose copy from an earlier compaction stands behind the boundary is not repeated', async () => {
+    const msgs = stamp([say('user', 'S'), say('user', 'ask'), say('assistant', 'The whole answer.'), say('user', NOTICE), ...step('t0')])
+    // the exchange has the line of the original (12); the copy the compaction wrote behind its boundary stands on 104.
+    const asked: Exchange = { person: [{ line: 11, text: 'ask' }], answer: { line: 12, text: 'The whole answer.' } }
+    const out = assemble(msgs, { text: 'S2', source: 'immediate', anchor: 2 }, {}, pointer(msgs, [], { lines: msgs.map((_m, i) => 100 + 2 * i), exchanges: [asked] }))
+    expect(out.filter(m => m.text.includes('The whole answer.')).length).toBe(1)
+  })
+
   test('where an answer would meet the assistant\'s next step, a note stands between them', async () => {
     const msgs = working()
     const anchor = msgs.length - 2
@@ -282,6 +290,13 @@ describe('the compaction as the engine calls it', () => {
     )
     expect(report().linePointersUnavailable).toBe('transcript-lines output over 4 MiB')
     expect(report().preparedFallback).toBe('transcript-unavailable')
+  })
+
+  test('when no message is found in the list of lines, the conversation does not come back whole beside its summary', async ($, on) => {
+    const msgs = conversation()
+    engine(on, () => ({ stdout: JSON.stringify({ path: '/p/sid.jsonl', rows: [], queued: [], exchanges: [] }), isStdoutTruncated: false }), msgs)
+    const { messages = [] } = await $.session.compact({ trigger: 'auto', messages: msgs })
+    expect(messages.filter(m => m.handle).length < ROWS / 2).toBe(true)
   })
 
   test('a summary written now reads the messages the person sent while the assistant worked', async ($, on) => {

@@ -121,6 +121,9 @@ same("there a host's line is no answer, and texts below a question without the m
 ], ["3:q1=>6:to q1", "7:q2=>open"]);
 same("nor is a host's line written after the compaction", [...compaction([person("(already handled) q1")]), text("s", "a host line", "<synthetic>"), text("w", "working")], ["3:q1=>5:working"]);
 
+// The host gives "No response requested." a plain id as well (20 of 20 in real transcripts), not only msg_.
+same("nor is a host's line with a plain id that the compaction kept", [...compaction([person("(already handled) q1"), text("5f0c", "No response requested.", "<synthetic>"), text("w", "to q1")])], ["3:q1=>5:to q1"]);
+
 const elsewhere = run([SID, "/some/other/cwd"]);
 check("session under another project dir is found by id", elsewhere.code === 0 && JSON.parse(elsewhere.out).path === parsed.path, elsewhere.err);
 
