@@ -56,6 +56,9 @@ const usage = (input, read, write, out) => ({ input_tokens: input, cache_read_in
 const asst = (id, content, u) => ({ type: "assistant", message: { id, model: "claude-opus-5-5", role: "assistant", content, ...(u && { usage: u }) } });
 const user = (content) => ({ type: "user", message: { role: "user", content } });
 const toolResult = (id, text) => user([{ type: "tool_result", tool_use_id: id, content: text }]);
+/** A picture as the hook and the transcript hold it: a million characters and more, which the model does not pay by length. */
+const BASE64 = "A".repeat(3_700_000);
+const isOnePicture = (tokens) => tokens >= 2000 && tokens < 2100;
 
 {
   const rows = [
@@ -85,6 +88,10 @@ const toolResult = (id, text) => user([{ type: "tool_result", tool_use_id: id, c
   check("SessionStart hook_success is counted", after({ type: "hook_success", hookEvent: "SessionStart", hookName: "SessionStart:startup", content: "x".repeat(4000) }) > 1000);
   check("empty hook_success sends nothing", after({ type: "hook_success", hookEvent: "UserPromptSubmit", hookName: "UserPromptSubmit", content: "" }) === 0);
   check("already_read_file sends nothing", after({ type: "already_read_file", filename: "f", content: "x".repeat(4000) }) === 0);
+  const queued = after({ type: "queued_command", prompt: [{ type: "text", text: "look" }, { type: "image", source: { type: "base64", media_type: "image/png", data: BASE64 } }] });
+  check("a picture the person sends while Claude works counts by its flat price", isOnePicture(queued), String(queued));
+  const named = after({ type: "file", filename: "a.png", content: { type: "image", file: { base64: BASE64, type: "image/png", originalSize: 2_775_000 } } });
+  check("a picture named with @ counts by its flat price", isOnePicture(named), String(named));
 }
 
 // ── tail window ──
@@ -103,6 +110,21 @@ const toolResult = (id, text) => user([{ type: "tool_result", tool_use_id: id, c
   check("unwritten tool result is added", W.pendingToolTokens(input, []) === 100);
   check("written tool result is not added twice", W.pendingToolTokens(input, [toolResult("t5", "x")]) === 0);
   check("Stop adds nothing", W.pendingToolTokens({ hook_event_name: "Stop" }, []) === 0);
+  // The shapes that hold base64: FileReadOutput and BashOutput of the Agent SDK's sdk-tools.d.ts, a notebook's cell, blocks over MCP.
+  const pending = (tool_response) => W.pendingToolTokens({ ...input, tool_response }, []);
+  const picture = { type: "image", source: { type: "base64", media_type: "image/png", data: BASE64 } };
+  for (const [name, response] of [
+    ["Read of a picture", { type: "image", file: { base64: BASE64, type: "image/png", originalSize: 2_775_000 } }],
+    ["Read of a PDF", { type: "pdf", file: { filePath: "/a.pdf", base64: BASE64, originalSize: 2_775_000 } }],
+    ["Read of a notebook with a plot", { type: "notebook", file: { filePath: "/a.ipynb", cells: [{ cellType: "code", source: "plot()", outputs: [{ output_type: "display_data", image: { image_data: BASE64, media_type: "image/png" } }] }] } }],
+    ["Bash that prints a picture", { stdout: `data:image/png;base64,${BASE64}`, stderr: "", interrupted: false, isImage: true }],
+    ["a picture over MCP, Claude's block", [{ type: "text", text: "done" }, picture]],
+    ["a picture over MCP, the protocol's block", { content: [{ type: "image", data: BASE64, mimeType: "image/png" }] }],
+  ]) check(`${name} counts by its flat price`, isOnePicture(pending(response)), String(pending(response)));
+  const two = pending([picture, picture]);
+  check("two pictures count twice", two >= 4000 && two < 4100, String(two));
+  const plain = { stdout: "x".repeat(4000), stderr: "", interrupted: false, isImage: false };
+  check("a result without a picture counts by its JSON", pending(plain) === Math.round(JSON.stringify(plain).length / 4), String(pending(plain)));
 }
 
 // ── decide ──
@@ -121,6 +143,9 @@ const decide = (extra = {}, env = {}) => W.decide({ input: { ...stopInput, ...ex
 for (const [P, start] of [[367000, 330300], [300000, 270000], [167000, 137000], [40000, 20000], [undefined, Infinity], [0, Infinity]]) {
   check(`a threshold of ${P} starts the preparation at ${start}`, W.armPoint(P) === start, String(W.armPoint(P)));
 }
+writeTranscript(100000);
+const onPicture = decide({ hook_event_name: "PostToolUse", tool_use_id: "t5", tool_response: { type: "image", file: { base64: BASE64, type: "image/png", originalSize: 2_775_000 } } });
+check("a picture just read does not start the preparation at 100,000 tokens", onPicture === "below" && !fs.existsSync(marker) && launches === 0, `${onPicture}, launches ${launches}`);
 writeTranscript(Math.floor(0.9 * THRESHOLD) - 1);
 check("one token under 90% stays below", decide() === "below" && !fs.existsSync(marker) && launches === 0);
 writeTranscript(Math.ceil(0.9 * THRESHOLD));
