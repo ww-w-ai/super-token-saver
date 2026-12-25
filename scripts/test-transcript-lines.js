@@ -113,6 +113,8 @@ const many = Array.from({ length: 6 }, (_, i) => [person(`n${i}`), text(`m${i}`,
 const late = exchangesFor([...old, ...autonomous(7), ...many]);
 check("the newest five are taken, from the newest spans alone", late.length === 5 && late[0].includes("n1=>") && late[4].includes("n5=>"), JSON.stringify(late));
 same("in a session forked after a compaction the built messages are the originals", [...compaction([person("[L90] (already handled) q1"), text("s", "[L91] to q1", "<synthetic>")]), person("new")], ["3:q1=>4:to q1", "5:new=>open"]);
+// A rebuild that could not read the transcript has no [L{n}]: the replies stand plain, as <synthetic>.
+same("in a fork of a session whose rebuild had no pointers, an answered question stays answered", [...compaction([person("(already handled) q1"), text("s", "to q1", "<synthetic>"), person("(already handled) q2"), text("s", "to q2", "<synthetic>")])], ["3:q1=>4:to q1", "5:q2=>6:to q2"]);
 
 const elsewhere = run([SID, "/some/other/cwd"]);
 check("session under another project dir is found by id", elsewhere.code === 0 && JSON.parse(elsewhere.out).path === parsed.path, elsewhere.err);
