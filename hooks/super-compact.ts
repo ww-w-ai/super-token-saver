@@ -31,26 +31,24 @@ import type {
  *
  * When compaction runs, the conversation becomes, oldest first:
  *   1. one user message in the shape core's own summary takes: everything before the last
- *      compaction (section A of the prepared summary), plus the context the abbreviated dialogue
- *      cannot give (section B): what the tool traffic held, what the cuts below drop, and the
- *      messages that left the dialogue; it closes with an English note on the order of what
- *      follows. How to read an original from its [L{n}] is not in it: the SessionStart(compact)
- *      hook injects that (scripts/restore-ledger.js, HANDLED_HEAD)
- *   2. this span's dialogue as user/assistant messages, each prefixed `[L{n}]`, n being its line
- *      in the transcript JSONL: a user turn over 500 chars is cut to 300 + 200, a reply over 200 to
- *      100 + 100, a teammate report or subagent notice to its first 100; idle notifications are
- *      left out. The limits count English characters; text in scripts that cost more tokens per
- *      character (DENSE_SCRIPT: Hangul, Han, Kana, Thai, the Indic scripts ...) gets 2/3 of them.
- *      The dialogue holds at least MIN_TURNS (5) human turns; with fewer in this span it reaches back
- *      into earlier spans, whose turns are cut harder: only their start, 200 chars for a user turn,
- *      100 for a reply or a teammate/subagent message. The span starts behind the dialogue an
- *      earlier rebuild put after its summary (this summary covers it), and a message that rebuild
- *      already abbreviated is not folded again: it keeps one [L{n}], the line of the original
- *   3. the verbatim tail: from the first message newer than coveredLine (the anchor), walked back
+ *      compaction (section A of the prepared summary), plus the context the dialogue cannot give
+ *      (section B): what the tool traffic and the agents' messages held; it closes with an English
+ *      note on the order of what follows. How to read an original from its [L{n}] is not in it: the
+ *      SessionStart(compact) hook injects that (scripts/restore-ledger.js, HANDLED_HEAD)
+ *   2. the dialogue: what the person saw, whole, as user/assistant messages, each text prefixed
+ *      `[L{n}]`, n being its line in the transcript JSONL. That is the person's messages, those sent
+ *      while the assistant worked included, and every text of the assistant, a line before a tool call
+ *      as well as a report. Only a message over TOO_LONG is cut. A teammate or subagent message and a
+ *      row the person never saw keep their first START_CHARS; idle notifications are left out.
+ *      Earlier spans come back the same way while DIALOGUE_ROOM lasts; then the oldest messages keep
+ *      only their start, and older ones are left out, which the summary message says
+ *   3. the live turn: from the first message newer than coveredLine (the anchor), walked back
  *      to the human turn that opened it or, with none, up to WALK_BACK_STEPS steps to an
- *      explanatory assistant message; the last two full exchanges are always inside it. A turn
- *      longer than LONG_TURN_CAP keeps its opening message, one note for the steps the summary
- *      covers, then every step from the anchor on.
+ *      explanatory assistant message; the last two full exchanges are always inside it. When its tool
+ *      traffic is over LONG_TURN_CAP it keeps its opening message and, up to the anchor, the texts the
+ *      person saw with the count of tool steps between them; from the anchor on it is verbatim.
+ * The covered part is read into pieces (coveredPieces) and written from them, and a message an earlier
+ * rebuild wrote reads back into the same pieces, so any number of compactions gives the same text.
  * Every cut lands on a step boundary, so tool_use/tool_result pairs stay whole. Anything unexpected
  * falls back to core compaction.
  *
@@ -61,35 +59,33 @@ import type {
  * <session cache>/super-compact/<n>.md so the next session's /s-continue can load it as a handoff.
  */
 
-/** A turn in the verbatim tail longer than this is cut: the smaller of `fraction` of the threshold and `tokens`. */
+/** The tool traffic of the live turn is cut when longer than this: the smaller of `fraction` of the threshold and `tokens`. */
 const LONG_TURN_CAP = { fraction: 0.08, tokens: 40_000 }
-/** This span's turns, in English characters (see limitScale): cut head + tail when longer than `over`. */
-const USER_FOLD = { over: 500, head: 300, tail: 200 }
-const REPLY_FOLD = { over: 200, head: 100, tail: 100 }
-/** Turns of earlier spans keep only their start. A teammate/subagent message keeps its start everywhere. */
-const EARLIER_USER_HEAD = 200
-const EARLIER_REPLY_HEAD = 100
-const MACHINE_HEAD = 100
 /**
- * Scripts that cost more tokens per character than English. Measured: Korean ~1.35 tokens per
- * character against ~0.48 for ASCII (count_tokens on a real session). The others are listed from how
- * BPE tokenizers treat them, not measured here. Text with at least DENSE_SHARE of its non-space
- * characters in these gets DENSE_SCALE of every limit above.
+ * What the person saw comes back whole: their messages and the assistant's texts to them. Only a
+ * message over `over` characters (a pasted log, a whole file) keeps its start and end. Measured on 246
+ * sessions: 2 of 30,540 assistant texts and 2 of 8,230 user messages are longer. scripts/lib/visible-limits.js
+ * holds the same numbers for /s-continue.
  */
-const DENSE_SCRIPT = new RegExp(
-  '[' +
-    ['Hangul', 'Han', 'Hiragana', 'Katakana', 'Thai', 'Lao', 'Khmer', 'Myanmar', 'Tibetan', 'Ethiopic',
-      'Devanagari', 'Bengali', 'Gurmukhi', 'Gujarati', 'Tamil', 'Telugu', 'Kannada', 'Malayalam', 'Sinhala']
-      .map(s => `\\p{Script=${s}}`).join('') +
-    ']',
-  'u',
-)
-const DENSE_SHARE = 0.2
-const DENSE_SCALE = 2 / 3
+const TOO_LONG = { over: 12_000, head: 8_000, tail: 3_000 }
+/** The start kept of a teammate or subagent message, of a row the person never saw, and of the oldest messages. */
+const START_CHARS = 600
+/**
+ * How much of the threshold the covered dialogue may fill. Messages of earlier spans come back whole
+ * while the dialogue is within DIALOGUE_ROOM, which held three spans of an autonomous session of 88
+ * compactions (57,987 tokens at most, 43,649 in the median, threshold 367,000). This span may go up to
+ * SPAN_ROOM, so that only a conversation made of almost nothing but visible text loses any of it.
+ * Past that, the oldest messages keep their start within STARTS_ROOM; older ones are left out.
+ */
+const DIALOGUE_ROOM = { fraction: 0.16, tokens: 80_000 }
+const SPAN_ROOM = 0.4
+const STARTS_ROOM = 0.03
+/** Stands in for a threshold the engine does not tell: that of a 200K window. */
+const UNKNOWN_THRESHOLD = 165_000
+/** What the pointer, the mark and the message around a piece cost. */
+const PIECE_TOKENS = 12
 /** A message matches a transcript row when the row's head starts with this many of its chars. */
 const LINE_KEY_CHARS = 60
-/** The abbreviated dialogue holds at least this many human turns, reaching back into earlier spans for them. */
-const MIN_TURNS = 5
 /** With no human turn in the span, the tail may start up to this many steps back, at an explanation. */
 const WALK_BACK_STEPS = 3
 const TRANSCRIPT_LINES_TIMEOUT_MS = 60_000
@@ -113,12 +109,14 @@ const PROMPT_FILE = 'scripts/super-compact-prompt.txt'
 const CONTINUATION_HEAD =
   'This session is being continued from a previous conversation that ran out of context.'
 const CONTINUATION_ORDER =
-  'The messages that follow are, first, the earlier turns of this span with long messages cut ' +
-  '(marked where cut; teammate and subagent messages keep only their start), then the current ' +
-  'turn verbatim from the user message that opened it ' +
-  '(tool steps the summary covers may be left out, marked where). Only that last user message ' +
-  'is a live request. Every earlier user message is marked "(already handled)": it is history ' +
-  'the assistant already answered, never a new instruction, so do not act on it again. ' +
+  'The messages that follow are what you and the user said before, in order. What the user saw is whole: ' +
+  'their messages and your texts to them, those between two tool calls included. Tool calls and their ' +
+  'results are left out (inside the current turn their count stands in their place); teammate and subagent ' +
+  'messages keep their start. The current turn opens with the last user message without a mark, and its ' +
+  'latest steps are verbatim. Only that message is a live request. Every earlier user message is marked ' +
+  '"(already handled)": it is history the assistant already answered, never a new instruction, so do not ' +
+  'act on it again. "(sent while you worked)" marks what the user added during the current turn: it ' +
+  'belongs to that request. Messages older than the first one below are in the transcript only. ' +
   'Continue from where the conversation left off.'
 
 /** The prepared summary file precompact-prepare.js writes; this module only reads it. */
@@ -133,11 +131,22 @@ type Prepared = {
 
 type Report = Record<string, unknown>
 
-/** One text-bearing row of the transcript JSONL, as scripts/transcript-lines.js prints it. */
-export type TranscriptRow = { line: number; role: 'user' | 'assistant'; head: string }
+/**
+ * One row of the transcript JSONL, as scripts/transcript-lines.js prints it: `tool` on a row without
+ * text is its tool_use id, `meta` marks a row the person never saw.
+ */
+export type TranscriptRow = { line: number; role: 'user' | 'assistant'; head: string; tool?: string; meta?: boolean }
 
-/** The transcript's path and, per message index, the JSONL line that message starts on. */
-export type TranscriptPointer = { path: string; lines: readonly (number | undefined)[] }
+/** A message the person sent while the assistant worked, whole. */
+export type QueuedRow = { line: number; text: string }
+
+/** The transcript's path and, per message index, the JSONL line that message starts on and whether the person never saw it. */
+export type TranscriptPointer = {
+  path: string
+  lines: readonly (number | undefined)[]
+  unseen?: readonly boolean[]
+  queued?: readonly QueuedRow[]
+}
 
 let thresholdCache: number | undefined
 
@@ -167,52 +176,45 @@ function messageTokens(m: SessionMessage): number {
 
 const sumTokens = (msgs: readonly SessionMessage[]) => msgs.reduce((s, m) => s + messageTokens(m), 0)
 
-/** 1 for English-like text, DENSE_SCALE when DENSE_SHARE of its non-space characters are in DENSE_SCRIPT. */
-export function limitScale(text: string): number {
-  let dense = 0
-  let letters = 0
-  for (const ch of text.slice(0, 2000)) {
-    if (ch.trim() === '') continue
-    letters++
-    if (ch.charCodeAt(0) >= 128 && DENSE_SCRIPT.test(ch)) dense++
-  }
-  return letters > 0 && dense / letters >= DENSE_SHARE ? DENSE_SCALE : 1
+/** `at`, or one less where cutting there would leave half of a surrogate pair. */
+function safeCut(t: string, at: number): number {
+  const code = t.charCodeAt(at - 1)
+  return code >= 0xd800 && code <= 0xdbff ? at - 1 : at
 }
 
-function fold(text: string, rule: typeof USER_FOLD, marker: (omitted: number) => string): string {
+/** `text` whole, unless it is far too long (TOO_LONG): then a long start and end with the count between. */
+function guard(text: string): string {
   const t = text.trim()
-  const scale = limitScale(t)
-  const over = Math.floor(rule.over * scale)
-  const head = Math.floor(rule.head * scale)
-  const tail = Math.floor(rule.tail * scale)
-  if (t.length <= over) return t
-  return t.slice(0, head) + marker(t.length - head - tail) + t.slice(-tail)
+  if (t.length <= TOO_LONG.over) return t
+  const head = safeCut(t, TOO_LONG.head)
+  const tail = safeCut(t, t.length - TOO_LONG.tail)
+  return `${t.slice(0, head)}..[${tail - head} chars omitted]..${t.slice(tail)}`
 }
 
-/** The start of `text`, whitespace collapsed, cut to `chars` English characters (scaled) and ended with "...". */
-function headOf(text: string, chars: number): string {
-  const t = text.replace(/\s+/g, ' ').trim()
-  const n = Math.floor(chars * limitScale(t))
-  return t.length <= n ? t : `${t.slice(0, n)}...`
+/** The start of `text`, ended with "..." when it goes on. Cutting it again gives the same text. */
+function startOf(text: string): string {
+  const t = text.trim()
+  return t.length <= START_CHARS + 3 ? t : `${t.slice(0, safeCut(t, START_CHARS))}...`
 }
 
-const foldUser = (t: string) => fold(t, USER_FOLD, n => `..[${n} chars omitted]..`)
-const foldReply = (t: string) => fold(t, REPLY_FOLD, () => '[...truncated...]')
 const collapse = (t: string) => t.replace(/\s+/g, ' ').trim()
 
 // ───────────────────────────── transcript line pointers ─────────────────────────────
 
 /**
- * The JSONL line of each message: the next row after the previous match, of the same role, whose
- * head starts with the message's first LINE_KEY_CHARS characters (whitespace collapsed). One
- * assistant message may span several rows (one per content block); its first matching row wins.
- * Rows are indexed once per distinct key length, so the walk stays linear in rows and messages.
+ * The transcript row of each message. A message with text takes the next row after the previous match,
+ * of the same role, whose head starts with the message's first LINE_KEY_CHARS characters (whitespace
+ * collapsed); one assistant message may span several rows (one per content block) and takes the first.
+ * A message without text takes the row of its first tool call or result, by id. Rows are indexed once
+ * per distinct key length, so the walk stays linear in rows and messages.
  */
-export function alignLines(msgs: readonly SessionMessage[], rows: readonly TranscriptRow[]): (number | undefined)[] {
+function alignRows(msgs: readonly SessionMessage[], rows: readonly TranscriptRow[]): (TranscriptRow | undefined)[] {
   const keys = msgs.map(m => collapse(m.text).slice(0, LINE_KEY_CHARS))
   const lengths = new Set(keys.filter(k => k !== '').map(k => k.length))
   const buckets = new Map<string, { rows: TranscriptRow[]; next: number }>()
+  const byTool = new Map<string, TranscriptRow>()
   for (const r of rows) {
+    if (r.tool !== undefined) byTool.set(`${r.role}\u0000${r.tool}`, r)
     for (const n of lengths) {
       if (r.head.length < n) continue
       const key = `${r.role}\u0000${r.head.slice(0, n)}`
@@ -224,15 +226,26 @@ export function alignLines(msgs: readonly SessionMessage[], rows: readonly Trans
   let after = 0
   return msgs.map((m, i) => {
     const head = keys[i]!
-    const bucket = head ? buckets.get(`${m.role}\u0000${head}`) : undefined
+    if (!head) {
+      const tool = m.toolUses[0]?.tool_use_id ?? m.toolResults?.[0]?.tool_use_id
+      const row = tool === undefined ? undefined : byTool.get(`${m.role}\u0000${tool}`)
+      if (row) after = Math.max(after, row.line)
+      return row
+    }
+    const bucket = buckets.get(`${m.role}\u0000${head}`)
     if (!bucket) return undefined
     while (bucket.next < bucket.rows.length && bucket.rows[bucket.next]!.line <= after) bucket.next++
     const row = bucket.rows[bucket.next]
     if (!row) return undefined
     bucket.next++
     after = row.line
-    return row.line
+    return row
   })
+}
+
+/** The JSONL line of each message (alignRows). */
+export function alignLines(msgs: readonly SessionMessage[], rows: readonly TranscriptRow[]): (number | undefined)[] {
+  return alignRows(msgs, rows).map(r => r?.line)
 }
 
 /** The first message whose transcript line is past coveredLine; msgs.length when all are covered. */
@@ -250,30 +263,47 @@ const TEAMMATE_RE = /<teammate-message\b/
 const TASK_NOTE_RE = /<task-notification>/
 const IDLE_RE = /idle_notification/
 
+/** Marks a rebuild puts in front of a user text. A real message never starts with one. */
+const HANDLED = '(already handled) '
+const SENT = '(sent while you worked) '
+/** Opens a user message this module writes itself, where two assistant messages would meet. */
+const NOTE_HEAD = '(compaction note, not a message of the user) '
+/** Up to 3.9.7 the reply before the tail came back as a user message under this line. Can go once no session compacted by 3.9.7 is still open. */
+const SEAM_HEAD_397 = '(your replies before the steps below, abbreviated)\n'
+/** The count of left-out tool steps; up to 3.9.7 it also named a range of lines. */
+const STEP_NOTE = /^…\[(\d+) tool steps? omitted[^\]]*\]…$/
+const REBUILT_MARKS = /^(?:\[L\d+\] |\(already handled\) |\(sent while you worked\) )+/
+
+const isStepNote = (m: SessionMessage) => STEP_NOTE.test(m.text) || m.text.startsWith(NOTE_HEAD)
+/** A user message an earlier rebuild wrote for one the conversation already had. */
+const isRebuiltUser = (m: SessionMessage) =>
+  m.role === 'user' && (REBUILT_MARKS.test(m.text.trimStart()) || m.text.startsWith(SEAM_HEAD_397))
+/** The same for the assistant's texts. Without a line pointer they carry no mark and read as ordinary replies, which they are: whole. */
+const isRebuiltReply = (m: SessionMessage) =>
+  m.role === 'assistant' && m.toolUses.length === 0 && (/^\[L\d+\] /.test(m.text) || /^…\[\d+ tool steps? omitted/.test(m.text))
+
 const isToolResultOnly = (m: SessionMessage) => m.role === 'user' && (m.toolResults?.length ?? 0) > 0
-/** A teammate report or a subagent completion notice: delegated-work results, kept in the summary layer. */
+/** A teammate report or a subagent completion notice: delegated work, which the person did not see as a message. */
 const isMachineMessage = (m: SessionMessage) =>
   m.role === 'user' && !isToolResultOnly(m) && (TEAMMATE_RE.test(m.text) || TASK_NOTE_RE.test(m.text))
-/** A waiting notification: dropped from the dialogue entirely. */
+/** A waiting notification: dropped entirely. */
 const isIdleNotification = (m: SessionMessage) => m.role === 'user' && IDLE_RE.test(m.text) && !TEAMMATE_RE.test(m.text)
 const isContinuationSummary = (m: SessionMessage) =>
   m.role === 'user' && m.text.trimStart().startsWith(CONTINUATION_HEAD)
 
-/** A real human turn: a user message that is not tool traffic, a machine message, idle, or a summary. */
+/** A human turn as the conversation has it: not tool traffic, a machine message, idle, a summary, or anything a rebuild wrote. */
 const isHumanTurnStart = (m: SessionMessage) =>
   m.role === 'user' &&
   !isToolResultOnly(m) &&
   m.text.trim() !== '' &&
   !isMachineMessage(m) &&
   !isIdleNotification(m) &&
-  !isContinuationSummary(m)
+  !isContinuationSummary(m) &&
+  !isRebuiltUser(m) &&
+  !isStepNote(m)
 
 /** Where a cut may land: a human turn, or an assistant message (its results follow it). */
 const isStepBoundary = (m: SessionMessage) => isHumanTurnStart(m) || m.role === 'assistant'
-
-/** Left out of the abbreviated dialogue: tool traffic, idle notifications, old summaries. */
-const skipInDialogue = (m: SessionMessage) =>
-  isToolResultOnly(m) || isIdleNotification(m) || isContinuationSummary(m)
 
 // ───────────────────────────── boundaries ─────────────────────────────
 
@@ -284,36 +314,41 @@ function lastCompactionIndex(msgs: readonly SessionMessage[]): number {
   return -1
 }
 
-function countHumanTurns(msgs: readonly SessionMessage[], from: number, to: number): number {
-  let n = 0
-  for (let i = from; i < to; i++) if (isHumanTurnStart(msgs[i]!)) n++
-  return n
-}
-
-/** Human-turn-start indices strictly before `to`, oldest first. */
-function humanTurnStarts(msgs: readonly SessionMessage[], to: number): number[] {
-  const out: number[] = []
-  for (let i = 0; i < to; i++) if (isHumanTurnStart(msgs[i]!)) out.push(i)
-  return out
-}
-
 /**
- * The dialogue start: the span start, moved back far enough to hold MIN_TURNS human turns. Fewer
- * than MIN_TURNS exist in the whole conversation -> the first human turn. None -> the span start.
+ * The first index past the dialogue an earlier rebuild put behind its summary, from `from` (the index
+ * after that summary). The tail that rebuild kept follows it and begins with a real human turn, a tool
+ * step or a compaction note. A reply without a mark belongs to the dialogue when a rebuilt user message
+ * stands right before or somewhere after it.
  */
-function widenSpanStart(msgs: readonly SessionMessage[], spanStart: number, dialogueEnd: number): number {
-  if (countHumanTurns(msgs, spanStart, dialogueEnd) >= MIN_TURNS) return spanStart
-  const starts = humanTurnStarts(msgs, dialogueEnd)
-  if (starts.length === 0) return spanStart
-  const target = starts.length >= MIN_TURNS ? starts[starts.length - MIN_TURNS]! : starts[0]!
-  return Math.min(spanStart, target)
+function earlierDialogueEnd(msgs: readonly SessionMessage[], from: number): number {
+  let end = from
+  for (let i = from; i < msgs.length; i++) {
+    const m = msgs[i]!
+    if (isRebuiltUser(m)) {
+      end = i + 1
+      if (m.text.startsWith(SEAM_HEAD_397)) break
+    } else if (m.role === 'assistant' && m.toolUses.length === 0) {
+      if (isRebuiltReply(m) || (i > from && isRebuiltUser(msgs[i - 1]!))) end = i + 1
+    } else break
+  }
+  return end
+}
+
+/** This compaction's span: behind the last summary and the dialogue that rebuild left after it. */
+function currentSpanStart(msgs: readonly SessionMessage[]): number {
+  const summary = lastCompactionIndex(msgs)
+  return summary < 0 ? 0 : earlierDialogueEnd(msgs, summary + 1)
 }
 
 /** The start of the last two full exchanges (or the one, or `fallback` when none). */
 function lastTwoExchangesStart(msgs: readonly SessionMessage[], fallback: number): number {
-  const starts = humanTurnStarts(msgs, msgs.length)
-  if (starts.length === 0) return fallback
-  return starts.length >= 2 ? starts[starts.length - 2]! : starts[starts.length - 1]!
+  let found = -1
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (!isHumanTurnStart(msgs[i]!)) continue
+    if (found >= 0) return i
+    found = i
+  }
+  return found >= 0 ? found : fallback
 }
 
 /** The start of the human turn holding the anchor, within the span; -1 when none starts there. */
@@ -342,68 +377,191 @@ function walkBackToExplanation(msgs: readonly SessionMessage[], from: number, fl
   return from
 }
 
-// ───────────────────────────── the abbreviated dialogue ─────────────────────────────
+/**
+ * Where the live turn starts and where its verbatim part starts. Everything before `cut` is read into
+ * pieces; everything from it on goes back as the engine's own messages.
+ */
+type Tail = { start: number; cut: number }
 
-/** Counts how many abbreviated messages got a line pointer. */
-type MarkerCount = { assigned: number; total: number }
+/**
+ * `turnAnchor` picks the turn: the human turn that holds it. `cutAnchor` (coveredLine) is where a turn
+ * is cut whose tool traffic is over `toolCap`, or which is over `spanCap` as a whole: its opening
+ * message and the texts the person saw stay, its covered tool steps are counted, and every step from
+ * cutAnchor on is verbatim. With no human turn in the span, the steps from the anchor on, started at an
+ * explanatory message up to WALK_BACK_STEPS steps back.
+ */
+function findTail(msgs: readonly SessionMessage[], spanStart: number, turnAnchor: number, cutAnchor: number, toolCap: number, spanCap: number, report: Report): Tail {
+  Object.assign(report, { longTurnCompressed: false, tailWalkedBack: 0 })
+  const start = humanTurnAt(msgs, spanStart, turnAnchor)
+  if (start < 0) {
+    const natural = stepStartFrom(msgs, Math.max(turnAnchor, spanStart))
+    const walked = walkBackToExplanation(msgs, natural, spanStart)
+    report.tailWalkedBack = natural - walked
+    return { start: walked, cut: walked }
+  }
+  let all = 0
+  let seen = 0
+  for (let i = start; i < msgs.length; i++) {
+    const m = msgs[i]!
+    all += messageTokens(m)
+    if (m.role === 'assistant' || isHumanTurnStart(m)) seen += estimateTokens(m.text)
+  }
+  const cut = stepStartFrom(msgs, Math.max(cutAnchor, start + 1))
+  if ((all - seen <= toolCap && all <= spanCap) || cut === start + 1) return { start, cut: start }
+  report.longTurnCompressed = true
+  return { start, cut }
+}
 
-// ── messages an earlier rebuild already abbreviated ──
-// Each rebuild puts its abbreviated dialogue right behind its summary, so the next compaction meets those
-// messages again. They are covered by the new summary and are not folded or prefixed a second time. Older
-// builds stacked one [L{n}] per compaction (one real session carried 26 deep), so a chain is cut down to
-// its last pointer: the transcript line of the original, which a single read reaches.
+// ───────────────────────────── the covered conversation, in pieces ─────────────────────────────
 
-/** A run of pointers and "(already handled)" markers at the start of a message or of a merged paragraph. */
-const EARLIER_PREFIX = /(^|\n\n)((?:\[L\d+\] |\(already handled\) )+)/g
-const STARTS_ABBREVIATED = /^(?:\[L\d+\] |\(already handled\) )/
-const SEAM_HEAD = '(your replies before the steps below, abbreviated)\n'
+/**
+ * One thing the covered part of the conversation holds:
+ *   said     what the person saw as a message: their own words, or a text of the assistant
+ *   machine  a teammate or subagent message, or a row the person never saw (a skill body)
+ *   steps    tool steps left out, as a count
+ *   turn     a user message of the live turn, handed back as the engine's own
+ * `index` is the message it comes from. A rebuilt message holds several pieces.
+ */
+type Piece = {
+  kind: 'said' | 'machine' | 'steps' | 'turn'
+  index: number
+  role: 'user' | 'assistant'
+  text: string
+  line?: number
+  /** Sent by the person while the assistant worked: it opens no turn. */
+  queued?: boolean
+  steps?: number
+  message?: SessionMessage
+}
 
-/** A user message an earlier rebuild put into its dialogue; a real message never starts this way. */
-const isEarlierUser = (m: SessionMessage) =>
-  m.role === 'user' && (STARTS_ABBREVIATED.test(m.text.trimStart()) || m.text.startsWith(SEAM_HEAD))
-const isEarlierReply = (m: SessionMessage) =>
-  m.role === 'assistant' && m.toolUses.length === 0 && /^\[L\d+\] /.test(m.text.trimStart())
+const kindOf = (role: Piece['role'], text: string): Piece['kind'] =>
+  role === 'user' && (TEAMMATE_RE.test(text) || TASK_NOTE_RE.test(text)) ? 'machine' : 'said'
 
-function keepEarlier(m: SessionMessage): SessionMessage {
-  if (m.text.startsWith(SEAM_HEAD)) return { role: m.role, text: m.text, toolUses: [] }
-  const text = m.text.trimStart().replace(EARLIER_PREFIX, (_all, sep: string, chain: string) => {
-    const innermost = [...chain.matchAll(/\[L(\d+)\] /g)].pop()
-    return sep + (innermost ? `[L${innermost[1]}] ` : '') + (m.role === 'user' ? '(already handled) ' : '')
+/**
+ * The pieces of a message an earlier rebuild wrote, each with the line of its original. 3.x builds
+ * before 3.9 stacked one pointer per compaction; the last of such a chain is the original's.
+ */
+function rebuiltPieces(m: SessionMessage, index: number): Piece[] {
+  const seam = m.text.startsWith(SEAM_HEAD_397)
+  const role = seam ? 'assistant' : m.role
+  const text = seam ? m.text.slice(SEAM_HEAD_397.length) : m.text.trimStart()
+  const between = role === 'user' ? /\n\n(?=(?:\[L\d+\] )*\((?:already handled|sent while you worked)\) )/ : /\n\n(?=\[L\d+\] |…\[\d+ tool steps? omitted\]…)/
+  return text.split(between).map(part => {
+    const note = role === 'assistant' ? part.match(STEP_NOTE) : null
+    if (note) return { kind: 'steps', index, role, text: '', steps: Number(note[1]) }
+    const marks = part.match(REBUILT_MARKS)?.[0] ?? ''
+    const line = [...marks.matchAll(/\[L(\d+)\]/g)].pop()?.[1]
+    const body = part.slice(marks.length)
+    return { kind: kindOf(role, body), index, role, text: body, line: line === undefined ? undefined : Number(line), queued: marks.includes(SENT) }
   })
-  return { role: m.role, text, toolUses: [] }
+}
+
+/** The pieces of one message, in order: its text, then its tool step (`first` of a run of tool messages). */
+function piecesOf(m: SessionMessage, index: number, line: number | undefined, unseen: boolean, inTail: boolean, first: boolean): Piece[] {
+  if (isToolResultOnly(m)) {
+    // Words the person typed while a tool ran can share its result's row; the transcript row proves they are theirs.
+    const typed = m.text.trim() !== '' && line !== undefined && !unseen
+    return typed ? [{ kind: 'said', index, role: 'user', text: m.text, line, queued: true }] : []
+  }
+  if (isIdleNotification(m) || isContinuationSummary(m)) return []
+  if (isStepNote(m)) {
+    const note = m.text.replace(NOTE_HEAD, '').match(STEP_NOTE)
+    return note ? [{ kind: 'steps', index, role: 'assistant', text: '', steps: Number(note[1]) }] : []
+  }
+  if (isRebuiltUser(m) || isRebuiltReply(m)) return rebuiltPieces(m, index)
+  if (inTail && isHumanTurnStart(m) && !unseen) return [{ kind: 'turn', index, role: 'user', text: m.text, message: m }]
+  const out: Piece[] = []
+  if (m.text.trim() !== '') out.push({ kind: unseen ? 'machine' : kindOf(m.role, m.text), index, role: m.role, text: m.text, line })
+  if (m.toolUses.length > 0 && first) out.push({ kind: 'steps', index, role: 'assistant', text: '', steps: 1 })
+  return out
 }
 
 /**
- * A turn an earlier rebuild abbreviated, now in an earlier span: only its start stays (EARLIER_USER_HEAD
- * for a user turn, EARLIER_REPLY_HEAD for a reply or a teammate/subagent message), per merged paragraph.
+ * Per message index, the messages the person sent while the assistant worked that stand before it. The
+ * transcript has them as attachments and the engine leaves them out of the messages it hands over, so a
+ * rebuild that did not put them back lost every one. They never stand between a tool call and its result.
  */
-function trimEarlier(m: SessionMessage): SessionMessage {
-  const head = m.role === 'user' ? EARLIER_USER_HEAD : EARLIER_REPLY_HEAD
-  if (m.text.startsWith(SEAM_HEAD)) return { role: m.role, text: SEAM_HEAD + headOf(m.text.slice(SEAM_HEAD.length), head), toolUses: [] }
-  const text = m.text
-    .split(/\n\n(?=\[L\d+\] |\(already handled\) )/)
-    .map(part => {
-      const prefix = part.match(/^(?:\[L\d+\] )?(?:\(already handled\) )?/)![0]
-      return prefix + headOf(part.slice(prefix.length), head)
-    })
-    .join('\n\n')
-  return { role: m.role, text, toolUses: [] }
+function queuedByIndex(msgs: readonly SessionMessage[], transcript: TranscriptPointer | undefined): Map<number, Piece[]> {
+  const out = new Map<number, Piece[]>()
+  let i = 0
+  for (const q of transcript?.queued ?? []) {
+    while (i < msgs.length && (transcript!.lines[i] ?? 0) <= q.line) i++
+    let at = i
+    while (at > 0 && at < msgs.length && (isToolResultOnly(msgs[at]!) || msgs[at - 1]!.toolUses.length > 0)) at++
+    const piece: Piece = { kind: 'said', index: at, role: 'user', text: q.text, line: q.line, queued: true }
+    out.set(at, [...(out.get(at) ?? []), piece])
+  }
+  return out
 }
 
-function abbreviate(m: SessionMessage, line: number | undefined, count: MarkerCount): SessionMessage | undefined {
-  if (skipInDialogue(m)) return undefined
-  if (isEarlierUser(m) || isEarlierReply(m)) {
-    const kept = trimEarlier(keepEarlier(m))
-    count.total++
-    if (/^\[L\d+\] /.test(kept.text)) count.assigned++
-    return kept
+/** Everything before `tail.cut`, oldest first. Tool steps are counted inside the live turn only. */
+function coveredPieces(msgs: readonly SessionMessage[], tail: Tail, transcript: TranscriptPointer | undefined): Piece[] {
+  const queued = queuedByIndex(msgs, transcript)
+  const out: Piece[] = []
+  for (let i = 0; i <= tail.cut; i++) {
+    // At the cut itself only what the person sent before it: from there on the engine keeps its own.
+    const mine = queued.get(i) ?? []
+    const own = i < tail.cut ? piecesOf(msgs[i]!, i, transcript?.lines[i], transcript?.unseen?.[i] ?? false, i >= tail.start, !(msgs[i - 1]?.role === 'assistant' && msgs[i - 1]!.toolUses.length > 0)) : []
+    for (const p of [...mine, ...own]) {
+      const last = out[out.length - 1]
+      if (p.kind === 'steps' && p.index < tail.start) continue
+      if (p.kind === 'steps' && last?.kind === 'steps') out[out.length - 1] = { ...last, steps: last.steps! + p.steps! }
+      else out.push(p)
+    }
   }
-  const text = isMachineMessage(m) ? headOf(m.text, MACHINE_HEAD) : m.role === 'user' ? foldUser(m.text) : foldReply(m.text)
-  if (text === '') return undefined
-  count.total++
-  if (line !== undefined) count.assigned++
-  const handled = m.role === 'user' ? '(already handled) ' : ''
-  return { role: m.role, text: (line === undefined ? '' : `[L${line}] `) + handled + text, toolUses: [] }
+  return out
+}
+
+type Room = { span: number; dialogue: number; starts: number }
+
+/**
+ * The pieces that fit, newest first: whole while there is room, then only the start of what was said,
+ * then nothing. This span may fill `span` tokens, earlier ones `dialogue` in all, so an earlier span
+ * always gives way before this one. The live turn's own messages always stay.
+ */
+function fit(pieces: readonly Piece[], spanStart: number, room: Room, report: Report): Piece[] {
+  const out: Piece[] = []
+  let used = 0
+  let starts = 0
+  let stage: 'whole' | 'starts' | 'none' = 'whole'
+  let cutToStart = 0
+  let leftOut = 0
+  for (let i = pieces.length - 1; i >= 0; i--) {
+    const p = pieces[i]!
+    if (p.kind === 'turn' || p.kind === 'steps') {
+      out.push(p)
+      continue
+    }
+    const text = p.kind === 'machine' ? startOf(p.text) : guard(p.text)
+    const cost = estimateTokens(text) + PIECE_TOKENS
+    if (stage === 'whole' && used + cost > (p.index >= spanStart ? room.span : room.dialogue)) stage = 'starts'
+    if (stage === 'whole') {
+      used += cost
+      out.push({ ...p, text })
+      continue
+    }
+    const start = startOf(text)
+    const startCost = estimateTokens(start) + PIECE_TOKENS
+    if (stage === 'starts' && starts + startCost > room.starts) stage = 'none'
+    if (stage === 'none' || p.kind === 'machine') {
+      leftOut++
+      continue
+    }
+    starts += startCost
+    if (start !== text) cutToStart++
+    out.push({ ...p, text: start })
+  }
+  Object.assign(report, { messagesCutToStart: cutToStart, messagesLeftOut: leftOut, tooLongCut: pieces.filter(p => p.kind === 'said' && p.text.trim().length > TOO_LONG.over).length })
+  return out.reverse()
+}
+
+const stepNote = (steps: number) => `…[${steps} tool ${steps === 1 ? 'step' : 'steps'} omitted]…`
+
+function pieceMessage(p: Piece, turnStart: number): SessionMessage {
+  if (p.message) return p.message
+  if (p.kind === 'steps') return { role: 'assistant', text: stepNote(p.steps!), toolUses: [] }
+  const mark = p.role === 'assistant' ? '' : p.queued && p.index >= turnStart ? SENT : HANDLED
+  return { role: p.role, text: (p.line === undefined ? '' : `[L${p.line}] `) + mark + p.text, toolUses: [] }
 }
 
 /** Consecutive built messages of one role joined, so the built part alternates as a transcript does. */
@@ -418,106 +576,17 @@ function mergeRuns(msgs: readonly SessionMessage[]): SessionMessage[] {
 }
 
 /**
- * The first index past the dialogue an earlier rebuild put behind its summary, from `from` (the index
- * after that summary). The block ends at the first message that is not one of its own: the verbatim tail
- * the rebuild kept begins with a real human turn. A seam message (a reply turned into a user message
- * because the tail opened on an assistant) closes the block, so that assistant is not taken for a reply.
+ * The covered pieces as messages in front of `next`, the first verbatim one; `turnStart` is where the
+ * current turn opens. Where two assistant
+ * messages would meet, a user message stands between them that says it is not the user's: the count of
+ * the last left-out steps, or that the work goes on.
  */
-function earlierDialogueEnd(msgs: readonly SessionMessage[], from: number): number {
-  let end = from
-  for (let i = from; i < msgs.length; i++) {
-    const m = msgs[i]!
-    if (isEarlierUser(m)) {
-      end = i + 1
-      if (m.text.startsWith(SEAM_HEAD)) break
-    } else if (i === end && isEarlierReply(m)) end = i + 1
-    else break
-  }
-  return end
-}
-
-/** This compaction's span: behind the last summary and the dialogue that rebuild left after it. */
-function currentSpanStart(msgs: readonly SessionMessage[]): number {
-  const summary = lastCompactionIndex(msgs)
-  return summary < 0 ? 0 : earlierDialogueEnd(msgs, summary + 1)
-}
-
-function abbreviatedDialogue(msgs: readonly SessionMessage[], from: number, to: number, lines: readonly (number | undefined)[], count: MarkerCount): SessionMessage[] {
-  const out: SessionMessage[] = []
-  for (let i = from; i < to; i++) {
-    const m = abbreviate(msgs[i]!, lines[i], count)
-    if (m) out.push(m)
-  }
-  return mergeRuns(out)
-}
-
-// ───────────────────────────── the tail ─────────────────────────────
-
-/** How many steps (runs of assistant messages with their results) a stretch holds. */
-function countSteps(msgs: readonly SessionMessage[]): number {
-  return msgs.filter((m, i) => m.role === 'assistant' && msgs[i - 1]?.role !== 'assistant').length
-}
-
-function omissionNote(msgs: readonly SessionMessage[], from: number, to: number, lines: readonly (number | undefined)[]): string {
-  const known = lines.slice(from, to).filter((n): n is number => n !== undefined)
-  const range = known.length ? `, read L${Math.min(...known)}–L${Math.max(...known)}` : ''
-  return `…[${countSteps(msgs.slice(from, to))} tool steps omitted${range}]…`
-}
-
-/**
- * The note as a message between `prev` and `next`: an assistant message when neither neighbour is
- * one; next to an assistant, a user message right after the opening human message; else none.
- */
-function placeNote(note: string, prev: SessionMessage, next: SessionMessage | undefined): SessionMessage | undefined {
-  if (prev.role !== 'assistant' && next?.role !== 'assistant') return { role: 'assistant', text: note, toolUses: [] }
-  if (isHumanTurnStart(prev)) return { role: 'user', text: note, toolUses: [] }
-  return undefined
-}
-
-type Tail = { start: number; messages: SessionMessage[] }
-
-/**
- * The tail's verbatim region.
- *
- * `turnAnchor` picks where it starts: the human turn that holds it, pulled back by the last-two-
- * exchanges floor. `cutAnchor` (coveredLine) is where an over-cap turn is cut: a turn longer than
- * `cap` keeps its opening message, one note for the steps the summary covers (up to cutAnchor), and
- * every step from cutAnchor on. The cap is a hard limit, so when the last two exchanges would
- * themselves exceed it the cut still applies. With no human turn in the span, the steps from the
- * anchor on, started at an explanatory message up to WALK_BACK_STEPS steps back.
- */
-function buildTail(msgs: readonly SessionMessage[], spanStart: number, turnAnchor: number, cutAnchor: number, cap: number, lines: readonly (number | undefined)[], report: Report): Tail {
-  Object.assign(report, { longTurnCompressed: false, omittedSteps: 0, omittedNoteRole: null, omittedNoteDropped: false, tailWalkedBack: 0 })
-  const human = humanTurnAt(msgs, spanStart, turnAnchor)
-  if (human < 0) {
-    const natural = stepStartFrom(msgs, Math.max(turnAnchor, spanStart))
-    const start = walkBackToExplanation(msgs, natural, spanStart)
-    report.tailWalkedBack = natural - start
-    return { start, messages: msgs.slice(start) }
-  }
-  const whole = msgs.slice(human)
-  const from = stepStartFrom(msgs, Math.max(cutAnchor, human + 1))
-  if (sumTokens(whole) <= cap || from === human + 1) return { start: human, messages: whole }
-  const opening = msgs[human]!
-  const note = placeNote(omissionNote(msgs, human + 1, from, lines), opening, msgs[from])
-  Object.assign(report, {
-    longTurnCompressed: true,
-    omittedSteps: countSteps(msgs.slice(human + 1, from)),
-    omittedNoteRole: note?.role ?? null,
-    omittedNoteDropped: !note,
-  })
-  return { start: human, messages: [opening, ...(note ? [note] : []), ...msgs.slice(from)] }
-}
-
-/**
- * The dialogue may end in a reply where the tail starts with one (no human turn in the span):
- * that last reply goes back as a user message, so no two assistant messages meet.
- */
-function seamDialogue(dialogue: SessionMessage[], tail: readonly SessionMessage[], report: Report): SessionMessage[] {
-  const last = dialogue[dialogue.length - 1]
-  if (!last || last.role !== 'assistant' || tail[0]?.role !== 'assistant') return dialogue
-  report.dialogueLastReplyAsUser = true
-  return [...dialogue.slice(0, -1), { role: 'user', text: `(your replies before the steps below, abbreviated)\n${last.text}`, toolUses: [] }]
+function coveredMessages(pieces: readonly Piece[], turnStart: number, next: SessionMessage | undefined): SessionMessage[] {
+  const last = pieces[pieces.length - 1]
+  if (next?.role !== 'assistant' || last?.role !== 'assistant') return mergeRuns(pieces.map(p => pieceMessage(p, turnStart)))
+  const note = last.kind === 'steps' ? stepNote(last.steps!) : 'Your work goes on below.'
+  const before = last.kind === 'steps' ? pieces.slice(0, -1) : pieces
+  return [...mergeRuns(before.map(p => pieceMessage(p, turnStart))), { role: 'user', text: NOTE_HEAD + note, toolUses: [] }]
 }
 
 // ───────────────────────────── compacting ─────────────────────────────
@@ -525,9 +594,12 @@ function seamDialogue(dialogue: SessionMessage[], tail: readonly SessionMessage[
 type Summary = { text: string; source: 'prepared' | 'immediate'; anchor: number; lastSeen?: string }
 
 /** How to read an original from its [L{n}] is injected by the SessionStart(compact) hook, not written here. */
-function summaryMessage(text: string): SessionMessage {
+function summaryMessage(text: string, report: Report): SessionMessage {
   const body = text.startsWith(CONTINUATION_HEAD) ? text : `${CONTINUATION_HEAD} The summary below covers the earlier portion of the conversation.\n\n${text}`
-  return { role: 'user', text: `${body}\n\n${CONTINUATION_ORDER}`, toolUses: [] }
+  const cut = Number(report.messagesCutToStart)
+  const out = Number(report.messagesLeftOut)
+  const room = cut + out > 0 ? ` To free room, ${cut} of the oldest messages below keep only their start and ${out} older ones are left out; their originals are in the transcript.` : ''
+  return { role: 'user', text: `${body}\n\n${CONTINUATION_ORDER}${room}`, toolUses: [] }
 }
 
 export function assemble(
@@ -537,30 +609,39 @@ export function assemble(
   report: Report,
   transcript?: TranscriptPointer,
 ): SessionMessage[] {
-  const lines = transcript?.lines ?? []
-  const count: MarkerCount = { assigned: 0, total: 0 }
   const spanStart = currentSpanStart(msgs)
   const anchor = Math.max(summary.anchor, spanStart)
-  const cap = threshold > 0 ? Math.min(Math.floor(LONG_TURN_CAP.fraction * threshold), LONG_TURN_CAP.tokens) : LONG_TURN_CAP.tokens
-  // The last two full exchanges are always verbatim, even when coveredLine lands after them; the
-  // LONG_TURN_CAP cut still uses coveredLine so a giant turn is never kept whole.
+  const base = threshold > 0 ? threshold : UNKNOWN_THRESHOLD
+  const toolCap = Math.min(Math.floor(LONG_TURN_CAP.fraction * base), LONG_TURN_CAP.tokens)
+  const room: Room = {
+    span: Math.floor(SPAN_ROOM * base),
+    dialogue: Math.min(Math.floor(DIALOGUE_ROOM.fraction * base), DIALOGUE_ROOM.tokens),
+    starts: Math.floor(STARTS_ROOM * base),
+  }
+  // The last two full exchanges are always in the live part, even when coveredLine lands after them;
+  // the LONG_TURN_CAP cut still uses coveredLine so a giant turn is never kept whole.
   const anchorForTail = Math.max(spanStart, Math.min(anchor, lastTwoExchangesStart(msgs, anchor)))
-  const tail = buildTail(msgs, spanStart, anchorForTail, anchor, cap, lines, report)
-  const dialogueStart = widenSpanStart(msgs, spanStart, tail.start)
-  const dialogue = seamDialogue(abbreviatedDialogue(msgs, dialogueStart, tail.start, lines, count), tail.messages, report)
-  const head = summaryMessage(summary.text)
+  const tail = findTail(msgs, spanStart, anchorForTail, anchor, toolCap, room.span, report)
+  const pieces = fit(coveredPieces(msgs, tail, transcript), spanStart, room, report)
+  const verbatim = msgs.slice(tail.cut)
+  const turnStart = humanTurnAt(msgs, tail.start, msgs.length - 1)
+  const covered = coveredMessages(pieces, turnStart < 0 ? tail.start : turnStart, verbatim[0])
+  const head = summaryMessage(summary.text, report)
+  const said = pieces.filter(p => p.kind === 'said' || p.kind === 'machine')
   Object.assign(report, {
-    messagesBefore: msgs.length, spanStart, dialogueStart, anchor, anchorForTail, tailStart: tail.start,
+    messagesBefore: msgs.length, spanStart, anchor, anchorForTail, tailStart: tail.start, tailCut: tail.cut,
     anchorFromLastSeen: summary.lastSeen ?? null,
     summaryTokens: messageTokens(head),
-    dialogueMessages: dialogue.length, dialogueTokens: sumTokens(dialogue),
-    dialogueHumanTurns: countHumanTurns(msgs, dialogueStart, tail.start),
-    tailMessages: tail.messages.length, tailTokens: sumTokens(tail.messages), longTurnCap: cap,
+    dialogueMessages: covered.length, dialogueTokens: sumTokens(covered), dialogueRoom: room.dialogue,
+    dialogueHumanTurns: said.filter(p => p.role === 'user' && p.kind === 'said' && !p.queued).length,
+    queuedMessages: said.filter(p => p.queued).length,
+    omittedSteps: pieces.reduce((n, p) => n + (p.steps ?? 0), 0),
+    tailMessages: verbatim.length, tailTokens: sumTokens(verbatim), longTurnCap: toolCap,
     tailStartsAtHumanTurn: tail.start < msgs.length ? isHumanTurnStart(msgs[tail.start]!) : null,
-    lineMarkersAssigned: count.assigned, lineMarkersTotal: count.total,
+    lineMarkersAssigned: said.filter(p => p.line !== undefined).length, lineMarkersTotal: said.length,
     transcriptPath: transcript?.path ?? null,
   })
-  return [head, ...dialogue, ...tail.messages]
+  return [head, ...covered, ...verbatim]
 }
 
 // ───────────────────────────── immediate summary ─────────────────────────────
@@ -669,8 +750,9 @@ async function readTranscript($: EngineInterface, msgs: readonly SessionMessage[
     const run = await $.process.run(['node', script, await $.session.id(), await $.session.cwd()], { timeoutMs: TRANSCRIPT_LINES_TIMEOUT_MS })
     if (run.exitCode !== 0) return `transcript-lines exited ${run.exitCode}: ${run.stderr.trim().slice(0, 200)}`
     if (run.isStdoutTruncated) return 'transcript-lines output over 4 MiB'
-    const out = JSON.parse(run.stdout) as { path: string; rows: TranscriptRow[] }
-    return { path: out.path, lines: alignLines(msgs, out.rows) }
+    const out = JSON.parse(run.stdout) as { path: string; rows: TranscriptRow[]; queued: QueuedRow[] }
+    const rows = alignRows(msgs, out.rows)
+    return { path: out.path, lines: rows.map(r => r?.line), unseen: rows.map(r => r?.meta === true), queued: out.queued }
   } catch (err) {
     return `transcript-lines failed: ${err}`
   }

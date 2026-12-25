@@ -6,7 +6,6 @@ import {
   assemble,
   estimateTokens,
   immediateAnchor,
-  limitScale,
   summarizeMessages,
   summaryRequest,
   type Complete,
@@ -59,11 +58,11 @@ function exchanges(n: number): SessionMessage[] {
   return msgs
 }
 
-/** One human turn: the question, `steps` tool calls with big results, and a final answer. */
-function longTurn(steps: number, resultChars: number): SessionMessage[] {
+/** One human turn: the question, `steps` tool calls with big results (`quiet`: without a word before them), and a final answer. */
+function longTurn(steps: number, resultChars: number, quiet = false): SessionMessage[] {
   const msgs: SessionMessage[] = [user('run everything', 'h0')]
   for (let i = 0; i < steps; i++) {
-    msgs.push(reply(`step ${i} ` + 'w'.repeat(300), `a${i}`, `t${i}`, { command: 'c'.repeat(900) }))
+    msgs.push(reply(quiet ? '' : `step ${i} ` + 'w'.repeat(300), `a${i}`, `t${i}`, { command: 'c'.repeat(900) }))
     msgs.push(result(`t${i}`, 'z'.repeat(resultChars), `r${i}`))
   }
   msgs.push(reply('FINAL ANSWER', 'hz'))
@@ -77,7 +76,7 @@ test('anchorFromCovered is the first message whose line is past coveredLine', as
   expect(anchorFromCovered([], 10)).toBe(0)
 })
 
-test('the anchor keeps the turns after it verbatim and folds the ones before', async () => {
+test('the anchor keeps the turns after it verbatim; of the ones before, the tool traffic goes', async () => {
   const msgs = [
     user('u1 ' + 'x'.repeat(800), 'h0'),
     reply('a1 ' + 'y'.repeat(400), 'h1', 't1'),
@@ -99,8 +98,8 @@ test('the anchor keeps the turns after it verbatim and folds the ones before', a
   expect(report.tailStartsAtHumanTurn).toBe(true)
   expect(report.longTurnCompressed).toBe(false)
   expect(out.slice(-5).map(m => m.handle)).toEqual(['h4', 'h5', 'h6', 'h7', 'h8'])
-  expect(out.find(m => !m.handle && m.text.includes('u1'))!.text.includes('..[303 chars omitted]..')).toBe(true)
-  expect(out.find(m => !m.handle && m.text.includes('a1'))!.text.includes('[...truncated...]')).toBe(true)
+  expect(out[1]!.text).toBe('(already handled) u1 ' + 'x'.repeat(800))
+  expect(out[2]!.text).toBe('a1 ' + 'y'.repeat(400) + '\n\ndone')
   expect(out.some(m => m.text.includes('RESULT_T1') && !m.handle)).toBe(false)
   expect(pairsWhole(out)).toBe(true)
 })
@@ -240,7 +239,7 @@ test('the dialogue has no cap: every turn of the span comes back', async () => {
 const earlierUser = (text: string): SessionMessage => ({ role: 'user', text, toolUses: [] })
 const earlierReply = (text: string): SessionMessage => ({ role: 'assistant', text, toolUses: [] })
 
-test('a later compaction does not carry the previous dialogue forward: the new summary covers it', async () => {
+test('a later compaction carries the previous dialogue on, once and unchanged', async () => {
   const msgs = [
     user(`${HEAD} previous summary`, 'hs'),
     earlierUser('[L10] (already handled) EARLIER_Q'),
@@ -250,13 +249,14 @@ test('a later compaction does not carry the previous dialogue forward: the new s
   const report: Record<string, unknown> = {}
   const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: msgs.length }, THRESHOLD, report, pointer(msgs))
 
-  // the span starts behind the earlier dialogue; with 12 new turns nothing reaches back into it.
+  // the span starts behind the earlier dialogue, so that dialogue is the first to give way.
   expect(report.spanStart).toBe(3)
-  expect(out.some(m => m.text.includes('EARLIER_Q') || m.text.includes('EARLIER_A'))).toBe(false)
-  expect(report.dialogueHumanTurns).toBe(10)
+  expect(out[1]!.text).toBe('[L10] (already handled) EARLIER_Q')
+  expect(out[2]!.text).toBe('[L12] EARLIER_A')
+  expect(report.dialogueHumanTurns).toBe(11)
 })
 
-test('the verbatim tail the earlier rebuild kept is part of this span and is abbreviated now', async () => {
+test('the verbatim tail the earlier rebuild kept is part of this span and joins the dialogue now', async () => {
   const msgs = [
     user(`${HEAD} previous summary`, 'hs'),
     earlierUser('[L10] (already handled) EARLIER_Q'),
@@ -269,9 +269,8 @@ test('the verbatim tail the earlier rebuild kept is part of this span and is abb
   const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: msgs.length }, THRESHOLD, report, pointer(msgs))
 
   expect(report.spanStart).toBe(3)
-  const kept = out.find(m => !m.handle && m.text.includes('KEPT_TAIL_Q'))!
-  expect(kept.text.includes('..[')).toBe(true)
-  expect(out.some(m => m.text.includes('EARLIER_Q'))).toBe(false)
+  expect(out[3]!.text).toBe('[L16] (already handled) KEPT_TAIL_Q ' + 'x'.repeat(800))
+  expect(out[4]!.text).toBe('[L18] KEPT_TAIL_A')
 })
 
 test('a past turn that was already abbreviated keeps its one pointer and is not folded again', async () => {
@@ -325,7 +324,7 @@ test('pointers inside a merged run are cut paragraph by paragraph', async () => 
   expect(out.some(m => m.text === '[L8] (already handled) FIRST\n\n[L9] (already handled) SECOND')).toBe(true)
 })
 
-test('turns of an earlier span keep only their start: user 200, reply and teammate/subagent message 100', async () => {
+test('a message 3.9.7 had abbreviated is not cut a second time', async () => {
   const earlierQ = '[L10] (already handled) ' + 'q'.repeat(300) + '..[100 chars omitted]..' + 'zzzz'.repeat(50)
   const earlierA = '[L12] ' + 'a'.repeat(100) + '[...truncated...]' + 'b'.repeat(100)
   const msgs = [
@@ -339,13 +338,11 @@ test('turns of an earlier span keep only their start: user 200, reply and teamma
   ]
   const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: msgs.length }, THRESHOLD, {}, pointer(msgs))
 
-  const q = out.find(m => !m.handle && m.text.startsWith('[L10] (already handled) '))!
-  expect(q.text).toBe('[L10] (already handled) ' + 'q'.repeat(200) + '...')
-  const a = out.find(m => !m.handle && m.text.startsWith('[L12] '))!
-  expect(a.text).toBe('[L12] ' + 'a'.repeat(100) + '...')
+  expect(out[1]!.text).toBe(earlierQ)
+  expect(out[2]!.text).toBe(earlierA)
 })
 
-test('with fewer than 5 human turns in the span, earlier spans fill it up to 5', async () => {
+test('every earlier turn that fits comes back, however few turns this span has', async () => {
   const earlier: SessionMessage[] = []
   for (let i = 0; i < 8; i++) {
     earlier.push(earlierUser(`[L${10 + 4 * i}] (already handled) earlier question ${i}`))
@@ -355,27 +352,10 @@ test('with fewer than 5 human turns in the span, earlier spans fill it up to 5',
   const report: Record<string, unknown> = {}
   const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: msgs.length }, THRESHOLD, report, pointer(msgs))
 
-  // the two new exchanges are the tail; the dialogue reaches back for exactly 5 turns.
-  expect(report.dialogueHumanTurns).toBe(5)
-  expect(out.some(m => !m.handle && m.text.includes('earlier question 7'))).toBe(true)
-  expect(out.some(m => !m.handle && m.text.includes('earlier question 3'))).toBe(true)
-  expect(out.some(m => !m.handle && m.text.includes('earlier question 2'))).toBe(false)
+  expect(report.dialogueHumanTurns).toBe(8)
+  expect(out.slice(1, 17).map(m => m.text)).toEqual(earlier.map(m => m.text))
 })
 
-test('limits count English characters: Korean text gets 2/3 of them', async () => {
-  const korean = '가'.repeat(400)
-  const english = 'x'.repeat(400)
-  const msgs = [user(korean, 'k0'), reply('a0', 'a0'), user(english, 'e0'), reply('a1', 'a1'), user('last one', 'u1'), reply('a2', 'a2'), user('final', 'u2'), reply('a3', 'a3')]
-  const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: msgs.length }, THRESHOLD, {})
-
-  // 400 chars is under the English limit (500) but over the Korean one (333): cut 200 + 133.
-  expect(out.find(m => !m.handle && m.text.includes('가'))!.text).toBe('(already handled) ' + '가'.repeat(200) + '..[67 chars omitted]..' + '가'.repeat(133))
-  expect(out.find(m => !m.handle && m.text.includes('xxxx'))!.text).toBe('(already handled) ' + english)
-  expect(limitScale('가나다 abc')).toBe(2 / 3)
-  expect(limitScale('plain english text')).toBe(1)
-  expect(limitScale('日本語のテキスト')).toBe(2 / 3)
-  expect(limitScale('Привет, мир')).toBe(1)
-})
 
 test('estimateTokens follows the measured ratios: ~2.1 ASCII chars per token, ~1.35 tokens per other char', async () => {
   expect(estimateTokens('a'.repeat(2100))).toBeGreaterThanOrEqual(990)
@@ -384,8 +364,7 @@ test('estimateTokens follows the measured ratios: ~2.1 ASCII chars per token, ~1
   expect(estimateTokens('가'.repeat(100))).toBeLessThanOrEqual(140)
 })
 
-test('the abbreviated dialogue widens back to at least MIN_TURNS human turns', async () => {
-  // Two compaction spans: 3 old exchanges, a boundary summary, then 2 new exchanges.
+test('messages in front of an older summary come back too; the summary itself does not', async () => {
   const old = exchanges(3) // u0..a2
   const span = [
     user(`${HEAD} prior summary`, 'hs'),
@@ -398,18 +377,15 @@ test('the abbreviated dialogue widens back to at least MIN_TURNS human turns', a
   const report: Record<string, unknown> = {}
   const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: msgs.length }, THRESHOLD, report)
 
-  // span alone has 2 human turns (< MIN_TURNS 10), so the dialogue widens back across the boundary.
   expect(report.spanStart).toBe(old.length + 1)
-  expect(report.dialogueStart).toBe(0)
-  // the old boundary summary message is never folded into the dialogue.
-  expect(out.some(m => !m.handle && m.text.includes('prior summary'))).toBe(false)
+  expect(out.some(m => m.text.includes('prior summary'))).toBe(false)
   expect(out.some(m => !m.handle && m.text.startsWith('(already handled) question 0 '))).toBe(true)
-  // 3 old exchanges are abbreviated; the last two ('new one' + 'new two') are the verbatim tail.
+  // 3 old exchanges are the dialogue; the last two ('new one' + 'new two') are the verbatim tail.
   expect(report.dialogueHumanTurns).toBe(3)
 })
 
-test('teammate and subagent messages join the dialogue cut to their first 100 characters; idle notifications stay out', async () => {
-  const long = '<teammate-message from="variant-a">' + 'finding '.repeat(60) + 'TAIL_MARK</teammate-message>'
+test('teammate and subagent messages join the dialogue cut to their first 600 characters; idle notifications stay out', async () => {
+  const long = '<teammate-message from="variant-a">' + 'finding '.repeat(100) + 'TAIL_MARK</teammate-message>'
   const msgs = [
     user('plan the work', 'h0'),
     reply('dispatching', 'h1'),
@@ -438,16 +414,15 @@ test('teammate and subagent messages join the dialogue cut to their first 100 ch
 })
 
 test('a long turn keeps its question, a note for the covered steps, and every step after verbatim', async () => {
-  const msgs = longTurn(120, 2_000)
+  const msgs = longTurn(120, 2_000, true)
   const report: Record<string, unknown> = {}
   const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: 201 }, THRESHOLD, report, pointer(msgs))
 
   expect(report.longTurnCompressed).toBe(true)
   expect(report.omittedSteps).toBe(100)
-  expect(report.omittedNoteDropped).toBe(false)
   expect(out[1]!.handle).toBe('h0')
-  expect(out[2]!.handle).toBe(undefined)
-  expect(out[2]!.text).toBe('…[100 tool steps omitted, read L12–L408]…')
+  expect(out[2]!.role).toBe('user')
+  expect(out[2]!.text).toBe('(compaction note, not a message of the user) …[100 tool steps omitted]…')
   expect(out.slice(3).map(m => m.handle)).toEqual(msgs.slice(201).map(m => m.handle))
   expect(out[out.length - 1]!.handle).toBe('hz')
   expect(pairsWhole(out)).toBe(true)
@@ -458,21 +433,21 @@ test('an anchor on a tool result moves to the next step, its call omitted with i
   const msgs = longTurn(120, 2_000)
   const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: 202 }, THRESHOLD, {}, pointer(msgs))
 
-  expect(out[3]!.handle).toBe('a101')
-  expect(out.some(m => m.handle === 'r100' || m.handle === 'a100')).toBe(false)
+  expect(out.filter(m => m.handle).slice(0, 2).map(m => m.handle)).toEqual(['h0', 'a101'])
+  // the words before the omitted call were seen by the person, so they stay.
+  expect(out.some(m => !m.handle && m.text.includes('step 100 www'))).toBe(true)
   expect(pairsWhole(out)).toBe(true)
   expect(noTwoAssistantsInARow(out)).toBe(true)
 })
 
-test('a long turn under a summary of the whole span keeps the question and notes every step', async () => {
-  const msgs = longTurn(120, 2_000)
+test('a long turn under a summary of the whole span keeps the question, the final answer and the count of steps', async () => {
+  const msgs = longTurn(120, 2_000, true)
   const report: Record<string, unknown> = {}
   const out = assemble(msgs, { text: 'S', source: 'immediate', anchor: msgs.length }, THRESHOLD, report)
 
   expect(out.map(m => m.handle)).toEqual([undefined, 'h0', undefined])
   expect(out[2]!.role).toBe('assistant')
-  expect(out[2]!.text).toBe('…[121 tool steps omitted]…')
-  expect(report.omittedNoteRole).toBe('assistant')
+  expect(out[2]!.text).toBe('…[120 tool steps omitted]…\n\nFINAL ANSWER')
 })
 
 test('only the span after the last compaction is re-attached as the tail; the summary covers the rest', async () => {
