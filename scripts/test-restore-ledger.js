@@ -207,6 +207,17 @@ fs.writeFileSync(oneT, [user("one giant reply follows"), assistant([{ type: "tex
 hk = runHook(ONE_SID, oneT);
 check("single entry over the cap: cut, marked, output under the cap", hk.ctx.length < HOOK_CHAR_CAP && hk.ctx.includes("GIANT_HEAD") && hk.ctx.includes("…[cut here;"), `got ${hk.ctx.length}`);
 
+// A quadratic walk over the segment took minutes here; the hook stops the restore after 30 s.
+const LONG_SID = "99999999-9999-9999-9999-999999999999";
+const longT = path.join(projDir, `${LONG_SID}.jsonl`);
+const long = [];
+for (let i = 0; i < 12000; i++) long.push(user(`long turn ${i} ` + "h".repeat(400)), assistant([{ type: "text", text: `long reply ${i} ` + "r".repeat(400) }]));
+fs.writeFileSync(longT, long.join("\n") + "\n");
+const longStart = Date.now();
+hk = runHook(LONG_SID, longT);
+const longMs = Date.now() - longStart;
+check("a segment of 24,000 messages: the newest reply is there, well inside the hook's 30 s", hk.ctx.startsWith("# Restored:") && hk.ctx.includes("long reply 11999") && longMs < 10_000, `took ${longMs} ms`);
+
 // ── 4c''. super-compact handled the compaction: pointer only, marker consumed ──
 
 const markerDir = path.join(HOME, ".claude", "super-token-saver-data", ".super-compact");
@@ -257,6 +268,15 @@ check("codex entries keep the rollout's own line numbers", /L2\] User:/.test(cx.
 const codexLedgers = [];
 (function walk(d) { let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; } for (const e of es) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (e.name === "restore-ledger.md") codexLedgers.push(f); } })(path.join(HOME, ".claude", "super-token-saver-data", "codex"));
 check("codex ledger lives under the codex cache subtree", codexLedgers.length === 1 && codexLedgers[0].includes(CSID));
+
+// ── 4e. only the hosts' own tags make a machine note; a message of the person may open with any other ─
+
+const { classify } = require(SCRIPT);
+const roleOf = (text) => classify({ type: "user", message: { role: "user", content: text } }).role;
+check("a paste, an answer to a question and a prompt built from tags are the person's",
+  ["<pasted_content id=\"1\">x</pasted_content>", "<send_user_message_question_reply>\n[{\"answer\":\"yes\"}]", "<context>x</context> do it", "<bash-input>ls</bash-input>", "<div> is not closed, why?"].every((t) => roleOf(t) === "User"));
+check("notes of Claude Code and Codex are machine notes",
+  ["<command-message>x</command-message>", "<system-reminder>x</system-reminder>", "<bash-stdout>x</bash-stdout>", "<turn_aborted>x", "<codex_internal_context source=\"x\">"].every((t) => roleOf(t) === "Machine"));
 
 // ── 5. nothing to restore is an error, never an empty success ────────────────
 // A different project dir, so no handoff.md or earlier ledger is there to be restored.

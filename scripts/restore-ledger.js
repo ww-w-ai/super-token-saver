@@ -115,6 +115,12 @@ function hasBlock(content, type) {
 }
 
 /**
+ * A record Claude Code or Codex wrote itself. Any other tag that opens a message is the person's: a paste,
+ * their answer to a question of Codex, a prompt they built from tags.
+ */
+const HOST_NOTE = /^<(?:command-|system-reminder>|bash-std(?:out|err)>|turn_aborted>|codex_internal_context\b)/;
+
+/**
  * Classify one transcript record into what the ledger keeps, or null to skip it.
  *
  * Kept: human turns, those sent while the assistant worked included, the model's own text replies, teammate messages and subagent completion
@@ -144,8 +150,7 @@ function classify(obj) {
     if (/^\[Request interrupted by user/.test(text)) return null;
     if (AGENT_MESSAGE.test(text)) return { role: "Teammate", text };
     if (TASK_NOTICE.test(text)) return { role: "Agent", text };
-    // A paste is the person's, though it comes in a tag.
-    if (/^<(?!pasted_content\b)[a-z]/.test(text)) return { role: "Machine", text };
+    if (HOST_NOTE.test(text)) return { role: "Machine", text };
     return { role: "User", text };
   }
   if (type === "assistant") {
@@ -432,19 +437,24 @@ function startedAt(transcriptPath) {
  * compacting would otherwise have no ledger and nothing to hand on. A ledger whose transcript is
  * gone is still consulted.
  *
- * Only sessions this session names are candidates (`namesSession`). The names are searched in
+ * Only sessions this session names are candidates (`sessionsNamedIn`). The names are searched in
  * this session's own ledger, not its raw transcript: the raw transcript also holds earlier hook
  * output, which listed unrelated sessions and would otherwise keep re-selecting them.
  */
 function earlierSessions(p) {
   const own = fs.existsSync(p.ledger) ? fs.readFileSync(p.ledger, "utf8") : "";
-  const named = (sessionId) => namesSession(own, sessionId);
+  const named = sessionsNamedIn(own);
   return p.isCodex ? earlierSessionsCodex(p, named) : earlierSessionsCC(p, named);
 }
 
-/** Whether `text` names `sessionId`: the full id, or a ledger header's `Session:` + 8-char prefix. */
-function namesSession(text, sessionId) {
-  return text.includes(sessionId) || text.includes(`Session:${shortSid(sessionId)}`);
+/**
+ * A test for whether `text` names a session: by its full id, or by a ledger header's `Session:` + 8-char
+ * prefix. The names are collected once: a project has hundreds of sessions, a long ledger many megabytes.
+ */
+function sessionsNamedIn(text) {
+  const ids = new Set(text.match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi));
+  const prefixes = new Set(Array.from(text.matchAll(/Session:([0-9a-f]{8})/gi), (m) => m[1]));
+  return (sessionId) => ids.has(sessionId) || prefixes.has(shortSid(sessionId));
 }
 
 /**
@@ -691,15 +701,20 @@ function fileIndex(restorePath, text, index) {
 
 /** Whole entries of `segment`, newest last, that fit in `room` characters; or the last entry cut. */
 function newestEntriesWithin(segment, room) {
-  const lines = segment.split("\n");
-  const starts = [];
-  for (let i = 0; i < lines.length; i++) if (ENTRY_HEAD.test(lines[i])) starts.push(i);
-  for (const s of starts) {
-    const text = lines.slice(s).join("\n").trim();
-    if (text.length <= room) return text;
+  const lines = segment.trimEnd().split("\n");
+  let from = -1;
+  let newest = -1;
+  let size = -1; // characters of the lines from `i` on, joined
+  for (let i = lines.length - 1; i >= 0; i--) {
+    size += lines[i].length + 1;
+    if (newest >= 0 && size > room) break;
+    if (!ENTRY_HEAD.test(lines[i])) continue;
+    if (newest < 0) newest = i;
+    if (size <= room) from = i;
   }
-  if (!starts.length) return "";
-  const last = lines.slice(starts[starts.length - 1]).join("\n").trim();
+  if (from >= 0) return lines.slice(from).join("\n");
+  if (newest < 0) return "";
+  const last = lines.slice(newest).join("\n");
   const marker = "\n…[cut here; the rest of this entry is in the file above]";
   const keep = room - marker.length;
   return keep > 200 ? last.slice(0, keep) + marker : "";
@@ -807,7 +822,6 @@ module.exports = {
   collectSections,
   renderSections,
   hookContext,
-  namesSession,
   ledgerPaths,
   estimateTokens,
   DEFAULT_BUDGET,

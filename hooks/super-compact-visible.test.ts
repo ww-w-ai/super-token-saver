@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import type { SessionMessage } from 'claude-code'
+import type { On, SessionMessage } from 'claude-code'
 import { alignLines, assemble, immediateAnchor, type TranscriptPointer, type TranscriptRow } from './super-compact'
 
 /**
@@ -288,4 +288,71 @@ test('alignLines gives a message without text the line of its tool call or resul
     { line: 10, role: 'user', head: '', tool: 't2' },
   ]
   expect(alignLines(msgs, rows)).toEqual([3, 5, 6, 8, 10])
+})
+
+test('a message of the person that mentions a tag or a notification of an agent is theirs: whole, and once', async () => {
+  const pad = 'and here is why it matters to me. '.repeat(40)
+  const mentions = [
+    `Why did <task-notification> show up in the log? ${pad}`,
+    `This came back:\n<teammate-message from="b">done</teammate-message>\n${pad}`,
+    `The word idle_notification stands in the output, ${pad}`,
+    `Another Claude session sent a message, you said. ${pad}`,
+  ]
+  const live = stamp([...mentions.flatMap((t, i) => [say('user', t), say('assistant', `answer ${i}`)]), say('user', 'go on'), say('assistant', 'done'), ...reportTurn('english', 1).msgs])
+  const out = assemble(live, { text: 'S', source: 'prepared', anchor: live.length - 20 }, THRESHOLD, {}, pointer(live, 10))
+  const again = stamp([...out, ...reportTurn('english', 2).msgs])
+  const out2 = assemble(again, { text: 'S', source: 'prepared', anchor: again.length - 20 }, THRESHOLD, {}, pointer(again, 900))
+  for (const o of [out, out2]) {
+    expect(missing(o, mentions.map((t, i) => `[L${10 + 4 * i}] (already handled) ${t.trim()}`))).toEqual([])
+    expect(mentions.map(t => times(joined(o), t.trim()))).toEqual([1, 1, 1, 1])
+  }
+})
+
+describe('the compaction as the engine calls it', () => {
+  const ROWS = 40
+  const conversation = () => stamp(Array.from({ length: ROWS }, (_, i) => say(i % 2 ? 'assistant' : 'user', `${i % 2 ? 'answer' : 'question'} ${i} ${'x'.repeat(900)}`)))
+
+  /** The engine beneath the module: a ready prepared summary, and `transcript` as what transcript-lines.js printed. */
+  function engine(on: On, transcript: (msgs: readonly SessionMessage[]) => { stdout: string; isStdoutTruncated: boolean }, msgs: readonly SessionMessage[]) {
+    const written = new Map<string, string>()
+    on('session.id', () => ({ value: 'sid' }))
+    on('session.cwd', () => ({ value: '/p' }))
+    on('session.model', () => ({ value: 'some-model' }))
+    on('session.usage', () => ({ value: { context: {} } }) as never)
+    on('clock.now', () => ({ value: 0 }))
+    on('env.get', () => ({ value: '/home/u' }))
+    on('ui.log', () => ({ value: undefined }))
+    on('fs.exists', () => ({ value: true }))
+    on('fs.read', (_$, e) => ({ value: e.path.endsWith('.prepared.json') ? JSON.stringify({ status: 'ready', summary: 'PREPARED', coveredLine: 10 + 2 * (ROWS - 4) }) : 'INSTRUCTION' }))
+    on('fs.write', (_$, e) => {
+      written.set(e.path, e.text)
+      return { value: undefined }
+    })
+    on('process.run', () => ({ value: { exitCode: 0, stderr: '', isStderrTruncated: false, ...transcript(msgs) } }))
+    on('model.complete', () => ({ value: { isAnswered: true, text: 'IMMEDIATE', usage: {} } }) as never)
+    return () => JSON.parse(written.get('/home/u/.claude/super-token-saver-data/.super-compact/sid.json')!) as Record<string, unknown>
+  }
+  const rowsOf = (msgs: readonly SessionMessage[]) =>
+    JSON.stringify({ path: '/p/sid.jsonl', rows: msgs.map((m, i) => ({ line: 10 + 2 * i, role: m.role, head: m.text.slice(0, 120) })), queued: [{ line: 13, text: 'sent in between' }] })
+
+  test('with the list of lines, the prepared summary, the pointers and the messages sent in between are used', async ($, on) => {
+    const msgs = conversation()
+    const report = engine(on, m => ({ stdout: rowsOf(m), isStdoutTruncated: false }), msgs)
+    const { messages = [] } = await $.session.compact({ trigger: 'auto', messages: msgs })
+    expect(messages[0]!.text.includes('PREPARED')).toBe(true)
+    expect(missing(messages, msgs.map(m => m.text))).toEqual([])
+    expect(joined(messages).includes('[L13] (already handled) sent in between')).toBe(true)
+    expect(report().linePointersUnavailable).toBe(undefined)
+  })
+
+  test('with a list over 4 MiB, which the engine cuts, every message still comes back whole, without pointers, under a summary written now; the report says why', async ($, on) => {
+    const msgs = conversation()
+    const report = engine(on, m => ({ stdout: rowsOf(m).slice(0, 500), isStdoutTruncated: true }), msgs)
+    const { messages = [] } = await $.session.compact({ trigger: 'auto', messages: msgs })
+    expect(messages[0]!.text.includes('IMMEDIATE')).toBe(true)
+    expect(missing(messages, msgs.map(m => m.text))).toEqual([])
+    expect(/\[L\d+\]/.test(joined(messages))).toBe(false)
+    expect(report().linePointersUnavailable).toBe('transcript-lines output over 4 MiB')
+    expect(report().preparedFallback).toBe('transcript-unavailable')
+  })
 })
