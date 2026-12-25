@@ -76,11 +76,13 @@ is the only event that carries injected context on both hosts — Codex's `PostC
 outcome with no context field, Claude Code's is absent from the union — so neither host may be
 moved to `PostCompact`.
 
-**One rule for what comes back.** What the person saw (their messages, the assistant's texts to them)
-comes back whole; tool steps are left out; over the room the oldest messages keep their start, then are
-left out, and the restore says so. The limits live ONLY in `scripts/lib/visible-limits.js`, which the
-scripts and the super-compact module both read; the rule for the scripts is in
-`scripts/lib/visible-text.js`. A compaction writes the conversation again behind its boundary:
+**What comes back, in `/s-continue` and in the hook restore.** What the person saw (their messages, the
+assistant's texts to them) comes back whole; tool steps are left out; over the room the oldest messages
+keep their start, then are left out, and the restore says so. The rule is in `scripts/lib/visible-text.js`,
+its limits ONLY in `scripts/lib/visible-limits.js`. The super-compact mod follows another rule (below),
+because it has a summary: what the summary covers does not come back beside it.
+What the person typed is decided by `typedText` in `visible-text.js`, for every script.
+A compaction writes the conversation again behind its boundary:
 `copyFilter` there decides which rows are such copies, and no script may have a second rule for it.
 Gate: `node scripts/test-visible-text.js`.
 
@@ -158,37 +160,38 @@ the fork began — every later line is newer than the summary. **The summary ins
 | preparation still running | the mod waits | the `PreCompact` hook waits |
 | compaction | the mod: prepared summary; else summarizes then and there; else core untouched | engine default |
 | after-compact shell hook | handled marker → pointer to `restore.md` only; no marker → full ledger restore | ready prepared summary leads the restore (`restore-ledger.js --prepared-json`), then is marked consumed; else the ledger as-is |
-| machine messages (teammate reports, subagent notices) | their start in the dialogue, their content in the summary | summary layer when prepared, else re-injected verbatim |
-
-**Two words, two things.** *Abbreviation* (축약) is mechanical: a message keeps its start (or, when it is
-far too long, its start and end) verbatim, with a note of what is cut. A *summary* (요약) is text the LLM
-writes. The dialogue comes back whole and is abbreviated only for room; section A and B are the summary.
+| machine messages (teammate reports, subagent notices) | their content in the summary; behind its boundary verbatim | summary layer when prepared, else re-injected verbatim |
 
 **The mod is Claude Code-only** (2.1.287+). `hooks/hooks.json` lists `hooks/super-compact.ts` under
 `modules` beside the shell `hooks` (older Claude Code strips the unknown key; `claude plugin
 validate` reads both). It handles `/compact` and auto-compaction alike and rebuilds the conversation
-as: a summary message (section A = before the last compaction, section B = the context the dialogue
-cannot give: the tool process and all communication with agents and delegated work (subagent, teammate,
-headless or Codex run; messages sent and received) at summary level, the parts cut from messages, work in
-flight; tool results and the instructions given to agents are not in the dialogue at all); the dialogue,
-what the person saw, whole, each message with its `[L{n}]` pointer from `scripts/transcript-lines.js`,
-the messages sent while the assistant worked included (a teammate or subagent message keeps its start;
-idle notifications left out); then the live turn. The last two full exchanges are always in the live
-turn; when its tool traffic is over `LONG_TURN_CAP`, the smaller of 8% of the threshold and 40K tokens,
-it keeps its opening, every text the person saw with the count of tool steps between them, and the steps
-past the anchor verbatim. Room, as a share of the threshold: this span's dialogue up to `SPAN_ROOM`
-(40%), earlier spans while the whole dialogue is within `DIALOGUE_ROOM` (16%, at most 80K tokens); past
-that the oldest messages keep their start within `STARTS_ROOM` (3%), older ones are left out, and the
-summary message says how many.
-With no prepared summary the anchor is the last 5% of the conversation and the module summarizes the
-rest itself (`$.model.complete` on the session's model; a 400/413 refusal splits the request in two,
+as follows. The owner's rule (2026-12-26): the covered part is in the summary, so nothing of it comes back
+beside it.
+1. The summary of everything up to its boundary (section A = before the last compaction, section B = since
+   then). Its instruction asks for every open request, decision and standing directive in the person's own
+   words, because their messages do not come back.
+2. Only when the person typed nothing behind the boundary (an autonomous run; notices, agents' messages and
+   scheduled prompts are not theirs): the last `KEPT_EXCHANGES` (5) exchanges before it, their words whole
+   with the answer to each, `[L{n}]` in front. `scripts/transcript-lines.js` finds them in the transcript,
+   across earlier compactions, so a rebuild never has to be read back.
+3. Everything behind the boundary, verbatim, tool results included.
+
+The boundary is the first message past `coveredLine`. It moves back only to the call of a tool result that
+arrived behind it (`verbatimStart`). Replayed on 12 compactions of one autonomous session: 100K tokens put
+back before, 42K now, of which 26K are the tool traffic behind the boundary.
+With no prepared summary the boundary is the start of the last 5% of the conversation and the module
+summarizes the rest itself (`$.model.complete` on the session's model; a 400/413 refusal splits the request in two,
 the older half carried as a continuation summary). When that fails too it returns `next(e)`
 untouched and writes no handled marker.
 
-- **A restored past user message must never read as a new request.** The mod's rebuilt dialogue
-  is real `user` messages, so each carries `(already handled)` and the summary names the last user
-  message as the only live one; the hook restore and `restore.js` open with the same statement. A
-  restore path without it made the model re-run old user turns after an auto-compact.
+- **A restored past user message must never read as a new request.** The exchanges of point 2 are real
+  `user` messages, so an answered one carries `(already handled)`; one without an answer has no mark and is
+  the request being worked on, as the summary message says. The hook restore and `restore.js` open with the
+  same statement. A restore path without it made the model re-run old user turns after an auto-compact.
+- **Messages sent while the assistant works are attachments, which the engine leaves out of what it hands
+  the mod.** It writes one again by itself only behind the first verbatim message. So a summary written at
+  the compaction gets them in its request (`withQueued`), and one that stands between `coveredLine` and the
+  first verbatim message is put back (`sentBeforeVerbatim`).
 - **Never rebuild around core's result.** Core's summary is an engine message with a `handle`, so a
   `!m.handle` filter drops it and the summary comes out empty (measured, three compactions in one
   night). And core run inside the mod fires the after-compact hook before the mod has written the
@@ -200,20 +203,11 @@ untouched and writes no handled marker.
   (`STALE_HOOKS_LABEL`); only the drawing changes. Do not "fix" it from a hook's registration or
   output: the text is set before any hook is looked up. Drop the hook once the client sends
   `compact_end` after those hooks.
-- **Any number of compactions gives the same text.** A rebuild puts its dialogue right behind its
-  summary, so the next compaction meets it again. The covered part is read into pieces
-  (`coveredPieces`) and written from them, and a message an earlier rebuild wrote reads back into the
-  same pieces (`rebuiltPieces`): it is not folded again and keeps one `[L{n}]`, the line of the original.
-  This span starts behind that block (`currentSpanStart`), so earlier spans give way for room first.
-  How to read an original from its marker is not in the summary: the after-compact hook injects it with
-  the transcript path (`lookupGuide` in `scripts/restore-ledger.js`, gate `test-restore-ledger.js`).
-  Before pieces, every compaction folded the previous dialogue again: one real session carried it through
-  4 compactions, and `[L]` chains up to 26 deep were 47% of the dialogue's characters (468 messages,
-  measured).
+- **How to read an original is not in the summary**: the after-compact hook injects it with the transcript
+  path (`lookupGuide` in `scripts/restore-ledger.js`, gate `test-restore-ledger.js`).
 - **Sizes are counted with a measured estimate.** `estimateTokens` in `hooks/super-compact.ts` is ~2.1
   ASCII chars per token and ~1.35 tokens per other char (`count_tokens` on 3,975 texts of a real
-  session; the earlier 4 and 1.5 counted every kind 1.8–2.0× too few, so `LONG_TURN_CAP` held twice
-  what it said). `scripts/restore-ledger.js` still has the old ratios for its 60K restore budget.
+  session; the earlier 4 and 1.5 counted every kind 1.8–2.0× too few). `scripts/restore-ledger.js` still has the old ratios for its 60K restore budget.
 - **PreCompact hooks do not run when the mod replaces the summary** (the engine runs them inside its
   own summary step). The mod waits for the prepared summary itself (`awaitPrepared` →
   `precompact-wait.js`), so the `PreCompact` entry matters only without the mod.

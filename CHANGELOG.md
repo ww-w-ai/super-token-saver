@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed: more room after a compaction in Claude Code
+
+- What the summary covers is no longer put back beside it. After a compaction the conversation is the
+  summary and everything that came after the point it reaches, word for word, tool results included. Before,
+  the earlier replies, agents' messages and tool steps came back as well. Replayed on 12 compactions of one
+  long autonomous session, the plugin puts back 42,000 tokens instead of 100,000, and the next compaction
+  comes after 25 minutes instead of 18.
+- When you typed nothing after that point, as in an autonomous run, your last five exchanges stand before
+  the work, your words whole with the answer to each, also when they are several compactions back.
+- The summary now carries your open requests, decisions and standing rules in your own words.
+
+### Fixed
+
+- A message you sent while Claude worked is known to a summary written at the compaction, and one sent just
+  after a prepared summary began is no longer lost.
+- The result of a tool that was still running when the summary began comes back with its call.
+
 ## [3.10.1] - 2026-12-26
 
 ### Fixed: a compaction no longer waits for a second summary

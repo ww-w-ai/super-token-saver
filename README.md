@@ -73,7 +73,7 @@ To remove the 2,200 hidden tokens in CC's built-in git instructions ([details](#
 
 **New in v3.8.0.** Keep working while your next continuation is prepared.
 
-When 10% of Claude Code's auto-compact threshold is left (at least 30,000 tokens), a background fork pre-writes a continuation summary while you work. When compaction fires, the prepared summary, bounded near 10,000 tokens, replaces the engine's lossy summary. Your messages and Claude's replies to you come back word for word, the reports in the middle of a long autonomous run included, each with an `[L{n}]` pointer to its line in the transcript. Tool calls and their results are left out of that part; the last stretch of work stays verbatim, tool traffic included. When the room for the conversation is used up, the oldest messages keep only their start, then drop out, and the summary says how many.
+When 10% of Claude Code's auto-compact threshold is left (at least 30,000 tokens), a background fork pre-writes a continuation summary while you work. When compaction fires, the prepared summary, bounded near 10,000 tokens, replaces the engine's lossy summary. Everything said and done after the point it reaches stays word for word, tool traffic included. What the summary covers is not repeated beside it, so the session starts with more room. During an autonomous run, when you typed nothing after that point, your last five exchanges come back whole as well, each with an `[L{n}]` pointer to its line in the transcript.
 
 The session restarts small instead of ballooning: about 96,000 tokens in the median, simulated over 88 compactions of one very long session with a 367,000-token threshold. The summary is ready ahead of time, so you don't wait for auto-compact. Bounding the session while retaining context saves tokens and makes long sessions convenient.
 
@@ -151,7 +151,7 @@ Claude Code and Codex can't read each other's history. One writes to `~/.claude/
 
 It's fast, too. A Codex rollout isn't run through a second parser. It's rewritten into the shape Claude Code already writes, **line for line**, so one pipeline serves both and every `L{n}` marker still points at the exact line in the original Codex file. A 12 MB, 1,540-line rollout takes **0.13 s**.
 
-**Auto-compact keeps the conversation accessible.** What you and Claude said comes back word for word, with a pointer to each message's line in the transcript, next to the prepared continuation summary. Codex compaction and thread rollback are handled through after-compact restore too.
+**Auto-compact keeps the conversation accessible.** The prepared continuation summary carries your open requests and decisions in your own words, everything after it stays word for word, and every original stays in the transcript, whose path Claude is told. Codex compaction and thread rollback are handled through after-compact restore too.
 
 |                        | Claude Code session | Codex session |
 | ---------------------- | ------------------- | ------------- |
