@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- After an update of the plugin, a summary the earlier version had prepared is no longer used or waited for.
+  It is made again by the new version. If the compaction comes first, the summary is written then.
+- When none of the conversation's messages is found in the transcript, the whole conversation no longer comes
+  back beside its summary.
+- An answer that an earlier compaction had put back no longer stands twice after the next one.
+- In a forked session, Claude Code's own line "No response requested." is not taken for the answer to your
+  question.
+
+### Added
+
+- Prices of Fable 5.2, Opus 5.6, Sonnet 5.6, Sonnet 5.5, Haiku 5.5 and Mythos 5, 5.1 and 5.2. Haiku 5.5 costs
+  more for a request with a prompt over 100,000 tokens, and `/usage-view` counts it so.
+
 ## [3.10.2] - 2026-12-26
 
 ### Changed: more room after a compaction in Claude Code

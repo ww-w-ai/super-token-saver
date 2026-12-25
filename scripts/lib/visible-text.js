@@ -74,6 +74,12 @@ function builtText(text) {
   return body.split(PART).filter((p) => !NOTE.test(p)).map((p) => p.replace(MARKS, "")).join("\n\n").trim();
 }
 
+/**
+ * What Claude Code writes as a reply when it closes a turn without one: the only such line in 28,338
+ * transcripts, 4,115 times with an id like a rebuilt reply's and 64 times with a `msg_` one.
+ */
+const HOST_REPLY = "No response requested.";
+
 const isBoundary = (obj) =>
   Boolean(obj) && obj.type === "system" && obj.subtype === "compact_boundary" && !obj.isSidechain;
 
@@ -94,8 +100,7 @@ const headKey = (role, text) => `${role}\u0000${text.replace(/\s+/g, " ").trim()
  * Anything else stays. In a session forked after a compaction the originals are in the other file, and
  * the built message is all there is: `filter.record` is then the record with its text freed of the marks.
  * `filter.isPlainReply` tells a reply built without marks from the host's own `<synthetic>` lines, by the row
- * alone: it stands among the copies, and has neither the flag of an API error nor the `msg_` id of a turn
- * the host closed without a reply.
+ * alone: it stands among the copies, has no flag of an API error and is not HOST_REPLY.
  *
  * `isMidFile`: the reading starts at a boundary with originals before it, which this filter has not seen.
  * Every built or older row behind that boundary is then a copy.
@@ -132,7 +137,7 @@ function copyFilter({ isMidFile = false } = {}) {
       if (!copy) filter.record = { ...obj, type: role, message: { ...message, content: built } };
     } else if (behind && older) {
       copy = isUnseenCopy || seen.has(key) || (isSynthetic && heads.has(head));
-      filter.isPlainReply = isSynthetic && !obj.isApiErrorMessage && !String(message.id).startsWith("msg_");
+      filter.isPlainReply = isSynthetic && !obj.isApiErrorMessage && text !== HOST_REPLY;
     } else if (behind && !obj.isMeta && !text.startsWith(SUMMARY_HEAD)) {
       behind = false;
     }
