@@ -171,8 +171,8 @@ Claude Code's messages and returns the new conversation; `scripts/lib/codex-conv
 rows and writes text for the hook. Never write a rule into an adapter. Gate for Codex:
 `node scripts/test-codex-compaction.js`.
 
-**super-compact on Codex** (owner, 2026-12-26: "코덱스도 동일하게 맞춰. mod 가 없는 것 외에는 똑같이 해야지"). Read
-from Codex 0.177.1 and local rollouts:
+**super-compact on Codex.** The owner's rule (2026-12-26): the same as on Claude Code in everything that needs no
+module. Read from Codex 0.177.1 and local rollouts:
 - **The point** (`scripts/lib/codex-limit.js`) is min(`model_auto_compact_token_limit`, 90% of the full
   window). A rollout reports the usable window, 95% of the full one, so 90% of the reported number is 5% too
   low. The setting comes from Codex's own layers: system, the home the rollout lies in, the profile's
