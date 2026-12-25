@@ -19,7 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whole window. Without a limit that point was taken 5% too low.
 - The size of the conversation includes the results of the last tool calls. Over 898 requests of real sessions
   the median error fell from 1,175 tokens to 74. A picture or a sound counts as 2,000 tokens, as in Claude Code.
-- The summary is written with the profile, the limit and the model the session runs with.
+- The summary is written by the provider and the model your session runs with, whatever set them: the config, the
+  command line, `/model` or the desktop app. The run that writes it has the session's window and no lower limit, so
+  Codex does not shorten the conversation before it is summarized.
+- Your conversation goes to no other provider. No summary is prepared for a session on a local provider
+  (`codex --oss`), for one whose command line sets a provider's address (`model_providers`, `openai_base_url`), and
+  when the provider or its key is not found. Codex's own summary stands then, and
+  `~/.claude/super-token-saver-data/.super-compact/no-summary.log` names the reason once per session.
 - One thing stays different by choice: with no summary ready, Codex's own stands with the last 5% of the
   conversation, while Claude Code writes one then.
 - Codex still writes its own summary, which stands beside this one: a plugin cannot replace it there.

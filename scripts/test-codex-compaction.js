@@ -10,8 +10,9 @@
  * prepared summary, the last five exchanges only when the person typed nothing after it, and everything
  * after it with tool results; an answer in two parts comes back whole; a message Codex itself kept comes back by its start only; a summary made from
  * another rollout is not used; a summary another version of the plugin prepared is neither shown nor kept; the
- * fork that writes the summary gets the profile, the settings and the model of the session; both hosts load one
- * file of rules, and an answer an earlier compaction put back stands once.
+ * run that writes the summary asks the provider and the model of the session and never compacts itself, whatever
+ * set them (fixtures/fake-codex.js decides both as Codex does), and where it cannot, nothing is sent and the log says
+ * so once; both hosts load one file of rules, and an answer an earlier compaction put back stands once.
  *
  * Usage: node scripts/test-codex-compaction.js
  */
@@ -147,6 +148,7 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   check("so is one joined to its option", started("codex -i=a.png explain -p other") === nothing, started("codex -i=a.png explain -p other"));
   const table = `codex -c mcp_servers.x={ command = "npx" } -c ${L}=300000`;
   check("a value in braces is one word, a table within it too", [table, table.replace('"npx"', '"npx", env = { A = "b" }')].every((line) => started(line) === JSON.stringify({ overrides: { [L]: "300000" } })), started(table));
+  check("the address of a provider is seen anywhere in the line", ["codex -C /a b -c model_providers.x.base_url=y", "codex -c openai_base_url=y", "codex -c chatgpt_base_url=y", "codex exec --ignore-user-config go"].every((line) => launchOptions(line).setsAddress === true));
   check("another program's command line says nothing", launchOptions("/bin/sh -c node x.js") === undefined);
 }
 
@@ -160,6 +162,13 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
     size([meta(), turn(), call("a", "exec", {}), result("a", big), count(100000, 500)]) >= 110000);
   check("right behind a compaction the size before it does not stand any more",
     size([meta(), turn(), usage(480000, 500), count(480000, 500), usage(484000, 4000, "c"), compacted([], "c"), row("event_msg", { type: "token_count", info: { last_token_usage: { input_tokens: 0, output_tokens: 0, total_tokens: 55000 }, model_context_window: 828400 } })]) < 60000);
+}
+
+// ── the window of a new turn ──
+{
+  const rows = [meta(), turn("gpt-6-astra"), usage(90000), count(90000, 0, 475000), row("event_msg", { type: "task_started", turn_id: "u", model_context_window: 258400 }), turn("gpt-6-sol"), usage(91000)];
+  const { window, model } = W.measureTranscript(write(rows), W.codexContextTokens);
+  check("a turn with another model counts by its own window before the first count of it", window === 258400 && model === "gpt-6-sol", { window, model });
 }
 
 // ── start, moved point, earlier compactions, next preparation ──
@@ -326,40 +335,117 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   check("a summary made from another rollout of the session is not used and left alone", !elsewhereOut.includes("OUR_SUMMARY") && JSON.parse(fs.readFileSync(marker, "utf8")).status === "ready", elsewhereOut.slice(0, 300));
 }
 
-// ── the fork that writes the summary runs as the session does ──
+// ── the run that writes the summary: the session's own provider, model and window, and no compaction of its own ──
 {
-  const env = { SUPER_TOKEN_SAVER_CODEX_SYSTEM: path.join(ROOT, "etc") };
   const marker = W.markerPath(HOME, SID);
-  const argsLog = path.join(ROOT, "fork-args.json");
-  const fake = path.join(ROOT, "fake-codex.js");
-  fs.writeFileSync(fake, `#!/usr/bin/env node
-const args = process.argv.slice(2);
-require("fs").writeFileSync(${JSON.stringify(argsLog)}, JSON.stringify(args));
-require("fs").writeFileSync(args[args.indexOf("-o") + 1], "S\\nLAST SEEN: x\\n");`);
-  fs.chmodSync(fake, 0o755);
-  config("model_auto_compact_token_limit = 300000\n");
-  config("model_auto_compact_token_limit = 700000\n", "big.config.toml");
-  /** The options before `fork` when a session started with `launch` reaches `tokens`: watcher, marker, preparation. */
-  const forkOptions = (launch, tokens) => {
-    for (const f of [marker, argsLog, W.observedPath(HOME)]) fs.rmSync(f, { force: true });
-    write([meta(), turn(), usage(tokens), count(tokens)]);
-    fs.writeFileSync(W.seenPath(HOME, SID), JSON.stringify({ tokens, at: clock, transcript: ROLLOUT, codex: { turn: "t", launch } }));
-    const result = W.decide({
-      input: { hook_event_name: "PostToolUse", session_id: SID, transcript_path: ROLLOUT, cwd: CWD, turn_id: "t", model: "gpt-6-sol" },
-      env, home: HOME, now: (clock += 1000),
-      launch: (a) => spawnSync(process.execPath, [path.join(__dirname, "precompact-prepare.js"), a.sid, a.transcript, a.cwd, a.marker, a.host], { env: { ...process.env, SUPER_COMPACT_CODEX: fake } }),
-    });
-    const args = fs.existsSync(argsLog) ? JSON.parse(fs.readFileSync(argsLog, "utf8")) : [];
-    return { result, options: args.slice(0, Math.max(0, args.indexOf("fork"))) };
-  };
-  const has = (options, name, value) => options.some((o, i) => o === name && options[i + 1] === value);
+  const asked = path.join(ROOT, "asked.jsonl");
+  const log = path.join(path.dirname(marker), "no-summary.log");
+  const fake = path.join(__dirname, "fixtures", "fake-codex.js");
+  const linesOf = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n") : []);
+  const settled = (provider, model, thread_id = SID) => row("event_msg", { type: "thread_settings_applied", thread_id, thread_settings: { model, model_provider_id: provider } });
+  const begins = (window) => row("event_msg", { type: "task_started", turn_id: "t", model_context_window: window });
+  fs.writeFileSync(path.join(CHOME, "models_cache.json"), JSON.stringify({ models: [
+    { slug: "gpt-6-sol", context_window: 272000, max_context_window: 872000, effective_context_window_percent: 95 },
+    { slug: "gpt-6-astra", context_window: 500000, max_context_window: 872000, effective_context_window_percent: 95 },
+  ] }));
 
-  const big = forkOptions({ profile: "big", overrides: { model_auto_compact_token_limit: "700000" } }, 631000);
-  check("the profile, the settings of the command line and the model stand before fork",
-    big.result === "armed" && has(big.options, "-p", "big") && has(big.options, "-c", "model_auto_compact_token_limit=700000") && has(big.options, "-m", "gpt-6-sol"), big);
-  const plain = forkOptions({ overrides: {} }, 271000);
-  check("without a profile and settings there is neither -p nor -c",
-    plain.result === "armed" && plain.options.includes("--ephemeral") && !plain.options.includes("-p") && !plain.options.includes("-c") && has(plain.options, "-m", "gpt-6-sol"), plain);
+  const L = "model_auto_compact_token_limit";
+  const CORP = 'base_url = "https://corp.example"\n';
+  const corp = `[model_providers.corp]\n${CORP}`;
+  const OPENAI = "https://api.openai.com";
+  /** The rollout of a session at `tokens`: what it was started with, and what it says of itself. */
+  const session = ({ provider = "openai", model = "gpt-6-sol", window = 258400, first = provider, before = [], earlier = [] }) => (tokens) =>
+    [meta({ model_provider: first }), ...before, begins(window), turn(model), settled(provider, model), ...earlier, usage(tokens), count(tokens, 0, window)];
+  const spawnFork = (a, env = {}) => spawnSync(process.execPath, [path.join(__dirname, "precompact-prepare.js"), a.sid, a.transcript, a.cwd, a.marker, a.host], {
+    env: { ...process.env, HOME, CODEX_HOME: CHOME, SUPER_COMPACT_CODEX: fake, FAKE_ROLLOUT: ROLLOUT, FAKE_ASKED: asked, ...env },
+  });
+  /** One hook call in a session started by the command `line`, at `tokens`; the preparation runs to its end. */
+  const hook = ({ line = "codex", rows, tokens, env }) => {
+    for (const f of [marker, W.observedPath(HOME)]) fs.rmSync(f, { force: true });
+    const all = rows(tokens);
+    write(all);
+    fs.writeFileSync(W.seenPath(HOME, SID), JSON.stringify({ tokens, at: clock, transcript: ROLLOUT, codex: { turn: "t", launch: launchOptions(line) } }));
+    const model = all.findLast((r) => r.type === "turn_context").payload.model;
+    return W.decide({
+      input: { hook_event_name: "PostToolUse", session_id: SID, transcript_path: ROLLOUT, cwd: CWD, turn_id: "t", model },
+      env: { SUPER_TOKEN_SAVER_CODEX_SYSTEM: path.join(ROOT, "etc") }, home: HOME, now: (clock += 1000), launch: (a) => spawnFork(a, env),
+    });
+  };
+  const setUp = ({ config: user = "", profiles = {} }) => {
+    config(user);
+    for (const [file, toml] of Object.entries(profiles)) config(toml, `${file}.config.toml`);
+    fs.rmSync(asked, { force: true });
+  };
+
+  const runs = [
+    { name: "nothing set", point: 244800 },
+    { name: "a limit in config.toml", config: `${L} = 200000\n`, point: 200000 },
+    { name: "window and limit in a profile", line: "codex -p big", config: `${L} = 100000\n`, profiles: { big: `${L} = 700000\nmodel_context_window = 872000\n` }, window: 828400, point: 700000 },
+    { name: "the window in config.toml, the limit with -c", line: `codex -c ${L}=700000`, config: "model_context_window = 872000\n", window: 828400, point: 700000 },
+    { name: "window and limit with -c", line: `codex -c model_context_window=872000 -c ${L}=700000`, window: 828400, point: 700000 },
+    { name: "a window set over the app's own protocol", line: "/opt/app/codex app-server", window: 828400, point: 784800 },
+    { name: "a limit that counts behind the first request", config: `${L} = 200000\n${L}_scope = "body_after_prefix"\n`, earlier: [count(40000, 0, 258400)], point: 240000 },
+    { name: "a result that carried the session past its limit", config: `${L} = 200000\n`, earlier: [count(40000, 0, 258400)], point: 200000, at: 250000 },
+    { name: "a compaction at the end of a turn", config: "model_post_turn_compact_threshold_percent = 50\n", point: 129200, at: 130000 },
+    { name: "a compaction in the background", config: "[features]\nasync_compaction = true\n", point: 244800 },
+    { name: "a model chosen within the session", config: 'model = "gpt-6-astra"\n', before: [begins(475000), turn("gpt-6-astra"), count(90000, 0, 475000)], point: 244800 },
+    { name: "a model the catalog does not know", line: "codex -m new-model", model: "new-model", point: 244800 },
+    { name: "a provider set with -c", line: "codex -c model_provider=corp -m corp-model", config: corp, provider: "corp", model: "corp-model", point: 244800, address: "https://corp.example" },
+    { name: "a provider the profile defines", line: "codex -p work", profiles: { work: `model_provider = "corp"\n${corp}` }, provider: "corp", point: 244800, address: "https://corp.example" },
+    { name: "a provider whose key is in the environment", config: `model_provider = "corp"\n${corp}env_key = "CORP_TEST_KEY"\n`, provider: "corp", env: { CORP_TEST_KEY: "k" }, point: 244800, address: "https://corp.example" },
+    { name: "a session resumed under another provider", config: `model_provider = "corp"\n${corp}`, first: "openai", provider: "corp", point: 244800, address: "https://corp.example" },
+    { name: "a fork that holds the settings of the thread it came from", config: corp, first: "corp", provider: "corp", before: [meta({ id: "parent", model_provider: "openai" })], earlier: [settled("openai", "gpt-6-sol", "parent")], point: 244800, address: "https://corp.example" },
+  ];
+  for (const r of runs) {
+    setUp(r);
+    const rows = session(r);
+    const start = W.armPoint(r.point);
+    const early = hook({ ...r, rows, tokens: start - 1 });
+    const now = hook({ ...r, rows, tokens: r.at ?? start });
+    const sent = linesOf(asked).map((l) => JSON.parse(l));
+    const made = JSON.parse(fs.readFileSync(marker, "utf8"));
+    check(`${r.name}: starts before the session's point, asks its provider and model, compacts nothing`,
+      early === "below" && now === "armed" && made.status === "ready" && sent.length === 1 &&
+      sent[0].address === (r.address ?? OPENAI) && sent[0].model === (r.model ?? "gpt-6-sol") && sent[0].compacts.length === 0,
+      { early, now, sent, status: made.status, reason: made.reason });
+  }
+
+  const refusals = [
+    { name: "codex --oss", line: "codex --oss -m gpt-oss:20b", provider: "ollama", model: "gpt-oss:20b", reason: "local provider ollama" },
+    { name: "a local provider set with -c", line: "codex -c model_provider=lmstudio", provider: "lmstudio", reason: "local provider lmstudio" },
+    { name: "a provider defined with -c", line: "codex -c model_provider=corp -c model_providers.corp={ base_url = \"https://other.example\" }", config: corp, provider: "corp", reason: "sets the address" },
+    { name: "the address of OpenAI set with -c", line: "codex -c openai_base_url=http://localhost:4000/v1", reason: "sets the address" },
+    { name: "a config that was not read", line: "codex exec --ignore-user-config go", config: 'openai_base_url = "https://corp.example"\n', reason: "sets the address" },
+    { name: "a profile behind a value with blanks, which defines the provider", line: "codex -C /Users/me/My Project -p work", profiles: { work: corp }, provider: "corp", reason: "Model provider `corp` not found" },
+    { name: "a provider defined over the app's own protocol", line: "/opt/app/codex app-server", provider: "app", reason: "Model provider `app` not found" },
+    { name: "a provider whose key is not in the environment", config: `${corp}env_key = "CORP_TEST_KEY"\n`, provider: "corp", reason: "Missing environment variable: `CORP_TEST_KEY`" },
+    { name: "a rollout that names no provider", rows: (tokens) => [meta(), turn("gpt-6-sol"), usage(tokens), count(tokens, 0, 258400)], reason: "does not name the provider" },
+  ];
+  for (const r of refusals) {
+    setUp(r);
+    fs.rmSync(log, { force: true });
+    const rows = r.rows ?? session(r);
+    const first = hook({ ...r, rows, tokens: 230000 });
+    const made = JSON.parse(fs.readFileSync(marker, "utf8"));
+    const again = hook({ ...r, rows, tokens: 230000 });
+    const said = linesOf(log);
+    check(`${r.name}: nothing is sent, no second try, one line in the log for two compactions`,
+      first === "armed" && again === "armed" && !fs.existsSync(asked) && made.status === "failed" && made.retry === false &&
+      said.length === 1 && said[0].includes(SID) && said[0].includes(r.reason),
+      { first, again, asked: linesOf(asked), status: made.status, reason: made.reason, said });
+  }
+
+  // The fake itself: with the options of the version before, it does what the review found.
+  const fakeRun = (options, rows, tokens) => {
+    setUp({});
+    write(rows(tokens));
+    spawnSync(process.execPath, [fake, "exec", ...options, "-o", path.join(ROOT, "reply.txt"), "fork", SID, "prompt"], { env: { ...process.env, CODEX_HOME: CHOME, FAKE_ROLLOUT: ROLLOUT, FAKE_ASKED: asked } });
+    return JSON.parse(linesOf(asked)[0] ?? "{}");
+  };
+  const wide = fakeRun(["-c", `${L}=700000`, "-m", "gpt-6-sol"], session({ window: 828400 }), 630000);
+  const local = fakeRun(["-m", "gpt-oss:20b"], session({ provider: "ollama", model: "gpt-oss:20b" }), 200000);
+  check("without the window the fake compacts first, without the provider it asks another one", wide.compacts?.[0] === "before" && local.address === OPENAI, { wide, local });
+  fs.rmSync(path.join(CHOME, "models_cache.json"));
 }
 
 // ── one implementation ──

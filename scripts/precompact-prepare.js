@@ -11,6 +11,9 @@
  * was then, so every line after it is newer than the summary. The version the watcher stamped stays in the
  * marker; a summary without this version's stamp is not used (lib/plugin-version.js).
  *
+ * A Codex session whose provider the fork cannot use gets no summary: the marker fails without a retry, and
+ * NO_SUMMARY_LOG beside it names the session and the reason once.
+ *
  * Usage: node precompact-prepare.js <sessionId> <transcriptPath> <cwd> <markerPath> [claude|codex]
  * Runs with SUPER_COMPACT_FORK=1 (set by the watcher) so the fork's own hooks never arm again.
  */
@@ -18,11 +21,16 @@
 const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const { forkSettings } = require("./lib/codex-fork.js");
+const hostPaths = require("./lib/host-paths.js");
 
 const FORK_TIMEOUT_MS = 10 * 60_000;
 const LAST_SEEN = "LAST SEEN:";
 /** The instruction asks for 80 characters; models overshoot. */
 const LAST_SEEN_MAX_CHARS = 400;
+const NO_SUMMARY_LOG = "no-summary.log";
+/** What Codex says when it does not know the provider, or the provider's key is not in the environment. */
+const PROVIDER_UNUSABLE = /Model provider `[^`]*` not found|Missing environment variable: `[^`]*`/;
 
 /**
  * The summary instruction, shared with hooks/super-compact.ts, which sends the same text when no
@@ -75,6 +83,15 @@ function writeMarker(marker, body) {
   fs.renameSync(tmp, marker);
 }
 
+/** Writes down why a session gets no summary, once: every later compaction of it would say the same. */
+function logOnce(marker, sid, reason) {
+  const file = path.join(path.dirname(marker), NO_SUMMARY_LOG);
+  const entry = `${sid}: no summary is prepared, ${reason}`;
+  let said = "";
+  try { said = fs.readFileSync(file, "utf8"); } catch { /* the first entry */ }
+  if (!said.includes(entry)) fs.appendFileSync(file, `${new Date().toISOString()} ${entry}\n`);
+}
+
 function main() {
   const [sid, transcript, cwd, marker, host] = process.argv.slice(2);
   if (!sid || !transcript || !marker) process.exit(1);
@@ -87,8 +104,13 @@ function main() {
 
   const startedAt = Date.now();
   const coveredLine = countLines(transcript);
-  const fork = host === "codex" ? forkCodex(sid, cwd, marker, armed.launch) : forkClaude(sid, cwd);
+  const fork = host === "codex" ? forkCodex({ sid, transcript, cwd, marker, launch: armed.launch }) : forkClaude(sid, cwd);
   const base = { ...armed, host: host || "claude", coveredLine, startedAt, durationMs: Date.now() - startedAt };
+  if (fork.unusable) {
+    finish(marker, { ...base, status: "failed", reason: fork.unusable, retry: false });
+    logOnce(marker, sid, fork.unusable);
+    return;
+  }
   const reply = fork.text !== undefined ? splitReply(fork.text) : undefined;
   if (!reply) {
     const reason = fork.reason || (fork.text !== undefined ? `no ${LAST_SEEN} line in the reply` : "no reply");
@@ -143,24 +165,18 @@ function forkClaude(sid, cwd) {
   };
 }
 
-/** The options that give the fork the session's profile, compaction settings and model, as the watcher found them. */
-const launchArgs = ({ profile, overrides = {}, model } = {}) => [
-  ...(profile ? ["-p", profile] : []),
-  ...Object.entries(overrides).flatMap(([key, value]) => ["-c", `${key}=${value}`]),
-  ...(model ? ["-m", model] : []),
-];
-
 /**
  * Codex: `codex exec fork` in a read-only sandbox. Exec options go before `fork` (after it they are
  * refused); --ephemeral keeps the fork out of the session list; -o writes the last reply to a file.
- * The fork takes the session's token count over and checks it against its own limit before the first request,
- * so it must run with the session's settings.
+ * Its provider, model and window are the session's own (lib/codex-fork.js); { unusable } when it cannot have them.
  */
-function forkCodex(sid, cwd, marker, launch) {
+function forkCodex({ sid, transcript, cwd, marker, launch }) {
+  const settings = forkSettings({ env: process.env, home: hostPaths.homeDir(), transcript, launch });
+  if (settings.unusable) return settings;
   const lastMessage = `${marker}.codex-reply-${process.pid}.txt`;
   const run = spawnSync(
     process.env.SUPER_COMPACT_CODEX || "codex",
-    ["exec", "--ephemeral", "-s", "read-only", "--skip-git-repo-check", "--json", ...launchArgs(launch), "-o", lastMessage, "fork", sid, SUMMARY_PROMPT],
+    ["exec", "--ephemeral", "-s", "read-only", "--skip-git-repo-check", "--json", ...settings.args, "-o", lastMessage, "fork", sid, SUMMARY_PROMPT],
     { ...spawnOptions(cwd), input: "" },
   );
   let text;
@@ -168,20 +184,31 @@ function forkCodex(sid, cwd, marker, launch) {
   fs.rmSync(lastMessage, { force: true });
   const usage = codexUsage(run.stdout);
   if (text === undefined || run.status !== 0) {
-    return { reason: run.error?.message || (run.stderr || "").slice(-500) || `exit ${run.status}` };
+    const said = `${run.stderr ?? ""}\n${codexError(run.stdout) ?? ""}`;
+    const unusable = PROVIDER_UNUSABLE.exec(said)?.[0];
+    return unusable ? { unusable } : { reason: run.error?.message || said.trim().slice(-500) || `exit ${run.status}` };
   }
   return { text, extra: { cacheReadTokens: usage?.cached_input_tokens, inputTokens: usage?.input_tokens } };
 }
 
-/** The usage of the fork's turn.completed event in `codex exec --json` output. */
-function codexUsage(stdout) {
+/** The last event of one of these types in `codex exec --json` output. */
+function lastEvent(stdout, ...types) {
   for (const line of String(stdout ?? "").split("\n").reverse()) {
     try {
       const ev = JSON.parse(line);
-      if (ev.type === "turn.completed") return ev.usage;
+      if (types.includes(ev.type)) return ev;
     } catch { /* not an event line */ }
   }
   return undefined;
+}
+
+/** The usage of the fork's turn. */
+const codexUsage = (stdout) => lastEvent(stdout, "turn.completed")?.usage;
+
+/** What went wrong in the fork's turn; with --json it is said there, not on stderr. */
+function codexError(stdout) {
+  const ev = lastEvent(stdout, "turn.failed", "error");
+  return ev?.error?.message ?? ev?.message;
 }
 
 if (require.main === module) main();

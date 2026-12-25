@@ -38,6 +38,7 @@
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
+const { reportedWindow } = require("./lib/codex-fork.js");
 const { codexPoint, runningLaunch } = require("./lib/codex-limit.js");
 const { forEachLine } = require("./lib/codex-transcript.js");
 const hostPaths = require("./lib/host-paths.js");
@@ -249,7 +250,7 @@ function codexContextTokens(rows, complete) {
   let window;
   for (const r of rows) {
     if (r.type === "turn_context" && r.payload?.model) model = r.payload.model;
-    window = codexCount(r)?.model_context_window ?? window;
+    window = reportedWindow(r) ?? window;
   }
   const measured = (tokens, from) => ({ tokens: tokens + rows.slice(from).reduce((s, r) => s + codexRowTokens(r), 0), model, window, rows: rows.slice(from) });
   for (let i = rows.length - 1; i >= 0; i--) {
@@ -601,9 +602,9 @@ function decide({ input, env, home, now, launch }) {
   if (tokens < armPoint(threshold)) return isCleared ? "rearmed" : "below";
 
   // `failures` keeps why each earlier attempt failed: the marker is rewritten, and a reason written only
-  // there was gone when somebody asked why a summary came late. `launch` tells the preparation how this Codex
-  // session runs: a fork with other settings has another limit and compacts itself before it reads the prompt.
-  const launched = codex && { launch: { ...codex.launch, model } };
+  // there was gone when somebody asked why a summary came late. `launch` holds what the preparation cannot read
+  // in the rollout (lib/codex-fork.js).
+  const launched = codex && { launch: { profile: codex.launch.profile, setsAddress: codex.launch.setsAddress } };
   const body = (counts) => ({ version, status: "running", ...counts, armedAt: now, transcript, tokens, threshold, thresholdSource: source, event: input.hook_event_name, ...launched });
   if (createMarker(file, body({ attempts: 1, failures: [] }))) {
     launch({ sid, transcript, cwd: input.cwd, marker: file, host });

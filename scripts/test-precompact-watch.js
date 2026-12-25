@@ -436,7 +436,7 @@ process.stdout.write(JSON.stringify(out));`);
   const rollout = path.join(ROOT, "rollout.jsonl");
   const tokenCount = (input, output) => ({ type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { input_tokens: input, output_tokens: output }, model_context_window: 828400 } } });
   const writeRollout = (input) => fs.writeFileSync(rollout, [
-    { timestamp: "t", ordinal: 0, type: "session_meta", payload: { id: sid, session_id: sid } },
+    { timestamp: "t", ordinal: 0, type: "session_meta", payload: { id: sid, session_id: sid, model_provider: "openai" } },
     { type: "turn_context", payload: { model: "gpt-6-astra" } },
     tokenCount(input, 500),
     tokenCount(0, 0),

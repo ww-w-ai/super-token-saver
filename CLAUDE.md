@@ -175,15 +175,26 @@ rows and writes text for the hook. Never write a rule into an adapter. Gate for 
 module. Read from Codex 0.177.1 and local rollouts:
 - **The point** (`scripts/lib/codex-limit.js`) is min(`model_auto_compact_token_limit`, 90% of the full
   window). A rollout reports the usable window, 95% of the full one, so 90% of the reported number is 5% too
-  low. The setting comes from Codex's own layers: system, the home the rollout lies in, the profile's
+  low. The window stands in the rollout; the limit, its scope and the compaction at the end of a turn stand in no
+  row of it, so only these are read from Codex's own layers: system, the home the rollout lies in, the profile's
   `<name>.config.toml`, trusted projects, `-c` on the command line of the running Codex, managed. `ps` drops the
   quotes of that command line, so only what stands before the prompt's first word is read, and nothing behind a
   value with blanks (`-C /Users/me/My Project -p work`). Claude Code's 33,000 is no part of it. No window
   reported means no point, and nothing starts.
-- **The fork runs with the session's settings.** It takes the session's token count over and checks it against
-  its own limit before the first request; with a lower one it compacts itself and writes our summary from
-  Codex's. The watcher puts the profile, the `-c` settings it read and the model into the marker (`launch`), and
-  prepare hands them on as `-p`, `-c` and `-m`. The command line is read in one place, `launchOptions`.
+- **The fork takes provider, model and window from the rollout** (`scripts/lib/codex-fork.js`), never from the
+  config or the command line: `codex exec fork` asks the provider and model of its own config and checks the size
+  it took over against its own limit, so with others it asked another provider, or compacted itself and wrote our summary
+  from Codex's. It gets a limit it cannot reach (the whole window, scope `body_after_prefix`), and the compactions
+  at the end of a turn and in the background are off. Never hand on a setting of the session key by key: three
+  reviews each found the next one missing. Its reasoning effort and other settings are those of the config. A
+  conversation already past the usable window is still compacted first.
+- **The conversation goes to the session's provider or nowhere.** Codex refuses an id it cannot find. Refused
+  here: `ollama` and `lmstudio`, a rollout that names no provider, and a command line that names
+  `model_providers`, `openai_base_url`, `chatgpt_base_url` or `--ignore-user-config` anywhere, because the rollout
+  holds a provider's id, not its address. The marker fails without a retry and `no-summary.log` beside it says why
+  once per session. From the command line the fork takes only the profile (`-p`), which can define the provider. An
+  address the desktop app sets for a known id over its own protocol cannot be seen. Gate: the rows of
+  `test-codex-compaction.js` against `scripts/fixtures/fake-codex.js`, which decides as Codex does.
 - **The size** counts from the `token_usage_record` of the last response. `token_count` is written only after
   the results of that response's calls and does not hold them (median error 1,175 tokens, now 74, over 898
   requests). The rows behind it count by their JSON, but a picture or a sound by `IMAGE_TOKENS`: its base64 counted
