@@ -6,7 +6,8 @@
  * Runs against a synthetic transcript under a throwaway HOME. Pins: the path is resolved from the
  * cwd with every non-alphanumeric char replaced by '-'; a session filed under another project dir
  * is still found; line numbers are 1-based JSONL lines; only rows after the last compaction boundary
- * are printed, so the output of a very long session stays small; isMeta rows are marked; a row without
+ * are printed, so the output of a very long session stays small; what the person typed is marked; the last
+ * five exchanges come from the whole file; a row without
  * text carries its tool id; each assistant content block row stands alone; head is the first 120 chars
  * with whitespace collapsed; a message a person queued comes whole, a queued notification does not; a
  * missing transcript exits 1.
@@ -60,11 +61,58 @@ const direct = run([SID, CWD]);
 check("exits 0 for a resolvable transcript", direct.code === 0, direct.err);
 const parsed = JSON.parse(direct.out || "{}");
 check("path resolved from the cwd", parsed.path === path.join(projDir, `${SID}.jsonl`), parsed.path);
-const got = (parsed.rows || []).map((r) => `${r.line}:${r.role}:${r.head}${r.tool ? `#${r.tool}` : ""}${r.meta ? "!meta" : ""}`);
-const want = ["4:user:first question with gaps", "5:user:meta row!meta", "6:assistant:block one", "7:assistant:#t1", "8:user:#t1", `12:assistant:${"x".repeat(120)}`, "13:user:typed while running"];
-check("rows since the last boundary: 1-based lines, meta marked, tool ids, head collapsed and cut to 120", JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+const got = (parsed.rows || []).map((r) => `${r.line}:${r.role}:${r.head}${r.tool ? `#${r.tool}` : ""}${r.typed ? "!typed" : ""}`);
+const want = ["4:user:first question with gaps!typed", "5:user:meta row", "6:assistant:block one", "7:assistant:#t1", "8:user:#t1", `12:assistant:${"x".repeat(120)}`, "13:user:typed while running!typed"];
+check("rows since the last boundary: 1-based lines, what the person typed marked, tool ids, head collapsed and cut to 120", JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
 const sent = JSON.stringify([{ line: 9, text: "typed  while\nit worked" }, { line: 10, text: "with a picture" }]);
 check("messages the person queued come whole; notifications do not", JSON.stringify(parsed.queued) === sent, JSON.stringify(parsed.queued));
+
+// ── the last exchanges ──
+const EX_SID = "dddddddd-bbbb-cccc-dddd-eeeeeeeeeeee";
+let clock = 0;
+const at = () => new Date(Date.UTC(2026, 0, 1) + 1000 * clock++).toISOString();
+const person = (text, more = {}) => ({ type: "user", timestamp: at(), message: { role: "user", content: text }, ...more });
+const text = (id, body, model = "m") => ({ type: "assistant", timestamp: at(), message: { id, model, role: "assistant", content: [{ type: "text", text: body }] } });
+const use = (id) => ({ type: "assistant", timestamp: at(), message: { id, model: "m", role: "assistant", content: [{ type: "tool_use", id: `u-${id}`, name: "Bash", input: {} }] } });
+const result = (id, more = []) => ({ type: "user", timestamp: at(), message: { role: "user", content: [{ type: "tool_result", tool_use_id: `u-${id}`, content: "out" }, ...more] } });
+/** A compaction: its boundary, the summary, the copies it writes with their own older time, one of them built. */
+const compaction = (copies) => [
+  { type: "system", subtype: "compact_boundary", timestamp: at() },
+  person("This session is being continued from a previous conversation that ran out of context. S"),
+  ...copies,
+];
+function exchangesFor(list) {
+  fs.writeFileSync(path.join(projDir, `${EX_SID}.jsonl`), list.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  const out = JSON.parse(run([EX_SID, CWD]).out).exchanges;
+  return out.map((x) => `${x.person.map((p) => `${p.line}:${p.text}`).join("+")}=>${x.answer ? `${x.answer.line}:${x.answer.text}` : "open"}`);
+}
+const same = (name, list, wanted) => {
+  const out = exchangesFor(list);
+  check(name, JSON.stringify(out) === JSON.stringify(wanted), JSON.stringify(out));
+};
+same("an exchange: what the person typed in a row, and the first text whose response called no tool; later reports are not it", [
+  person("one"), text("a", "let me look"), use("a"), result("a"), { ...queued("prompt", "and this"), timestamp: at() }, text("b", "part one"), text("b", "part two"),
+  person("<task-notification>x</task-notification>"), text("c", "a report"), person("scheduled", { isMeta: true }), text("d", "another report"),
+  person("two"), text("e", "on it"), use("e"),
+], ["1:one+5:and this=>6:part one\npart two", "12:two=>open"]);
+same("not typed: notices, agents, reminders, local commands, interruptions, host errors, another origin", [
+  person("one"), text("a", "API Error", "<synthetic>"), text("b", "answer"), person('<teammate-message from="b">x</teammate-message>'), person("Another Claude session sent a message:\n<cross-session-message>x</cross-session-message>"),
+  person("<system-reminder>x</system-reminder>"), person("<command-name>/login</command-name>"), person("<local-command-stdout>x</local-command-stdout>"), person("[Request interrupted by user]"),
+  person("text of a producer", { origin: { kind: "task-notification" } }), person("<command-message>skill</command-message>", { origin: { kind: "human" } }),
+], ["1:one=>3:answer", "11:<command-message>skill</command-message>=>open"]);
+same("words typed on the row of a tool result are the person's", [person("one"), text("a", "x"), use("a"), result("a", [{ type: "text", text: "stop that" }])], ["1:one+4:stop that=>open"]);
+
+const q1 = person("q1");
+const a1 = text("a1", "to q1");
+const old = [q1, a1, person("q2"), text("a2", "to q2")];
+const copies = [person("[L1] (already handled) q1"), text("s", "[L2] to q1", "<synthetic>"), old[2], old[3]];
+same("a compaction's copies are not new exchanges: each stands once, with the line of the original", [...old, ...compaction(copies), text("w", "working"), use("w")], ["1:q1=>2:to q1", "3:q2=>4:to q2"]);
+const autonomous = (n) => Array.from({ length: n }, (_, i) => [...compaction(copies), text(`w${i}`, `report ${i}`)]).flat();
+same("they are found across many compactions without a word of the person", [...old, ...autonomous(7)], ["1:q1=>2:to q1", "3:q2=>4:to q2"]);
+const many = Array.from({ length: 6 }, (_, i) => [person(`n${i}`), text(`m${i}`, `to n${i}`)]).flat();
+const late = exchangesFor([...old, ...autonomous(7), ...many]);
+check("the newest five are taken, from the newest spans alone", late.length === 5 && late[0].includes("n1=>") && late[4].includes("n5=>"), JSON.stringify(late));
+same("in a session forked after a compaction the built messages are the originals", [...compaction([person("[L90] (already handled) q1"), text("s", "[L91] to q1", "<synthetic>")]), person("new")], ["3:q1=>4:to q1", "5:new=>open"]);
 
 const elsewhere = run([SID, "/some/other/cwd"]);
 check("session under another project dir is found by id", elsewhere.code === 0 && JSON.parse(elsewhere.out).path === parsed.path, elsewhere.err);

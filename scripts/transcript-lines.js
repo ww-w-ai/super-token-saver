@@ -13,17 +13,21 @@
  * session started elsewhere). With ~/.claude alone, a session under another config dir had no
  * pointers, so every compaction threw its prepared summary away and wrote a second one.
  *
- * Prints one JSON object: { path, rows: [{ line, role, head, tool?, meta? }], queued: [{ line, text }] }
+ * Prints one JSON object:
+ *   { path, rows: [{ line, role, head, tool?, typed? }], queued: [{ line, text }], exchanges: [{ person: [{ line, text }], answer?: { line, text } }] }
  *   line  1-based line of the row in the JSONL
  *   role  "user" | "assistant"
  *   head  first 120 characters of the row's text blocks, whitespace collapsed
  *   tool  on a row without text: the id of its first tool_use or tool_result
- *   meta  true on a row the person never saw: isMeta (a skill body, a scheduled prompt) or "Tool loaded."
+ *   typed  true on a message the person typed (visible-text.js, typedText)
  *   queued  the messages the person sent while the assistant worked, whole. Claude Code keeps them as
  *         queued_command attachments, which the messages a compaction hook receives do not hold
+ *   exchanges  the last MAX_EXCHANGES of the whole transcript, oldest first, whole: what the person typed
+ *         in a row before an answer came, and the answer, which is the first text after it whose response
+ *         called no tool. Without `answer` it is not answered yet
  * Claude Code writes one assistant row per content block, so one message may own several rows.
  *
- * Only rows after the last compaction boundary: a compaction writes the whole conversation it leaves
+ * `rows` and `queued` hold only what stands after the last compaction boundary: a compaction writes the whole conversation it leaves
  * again behind its boundary, so every live message has a row there. The whole file was printed once; at
  * 134,000 lines that was 7.7 MiB, over the 4 MiB a hook may read from a process, and the module went
  * without pointers and without the prepared summary.
@@ -36,12 +40,16 @@ const path = require("path");
 const { forEachLine } = require("./lib/codex-transcript.js");
 const { homeDir } = require("./lib/host-paths.js");
 const { claudeProjectRoots } = require("./lib/transcript-roots.js");
-const { isBoundary, queuedText, textBlocks } = require("./lib/visible-text.js");
+const { copyFilter, isBoundary, queuedText, textBlocks, typedText } = require("./lib/visible-text.js");
 const { seenPath } = require("./precompact-watch.js");
 
 const HEAD_CHARS = 120;
 /** Every row isBoundary() accepts carries this text. */
 const BOUNDARY_MARK = "compact_boundary";
+/** hooks/super-compact.ts takes this many at most (KEPT_EXCHANGES). */
+const MAX_EXCHANGES = 5;
+/** The spans between compactions that are searched for them before the whole file is. */
+const RECENT_SPANS = 4;
 
 const collapse = (text) => text.replace(/\s+/g, " ").trim();
 
@@ -60,7 +68,7 @@ function rowOf(obj, line) {
   if (!obj || (obj.type !== "user" && obj.type !== "assistant")) return null;
   const content = obj.message ? obj.message.content : undefined;
   const head = obj.type === "user" && onlyToolResults(content) ? "" : collapse(textBlocks(content)).slice(0, HEAD_CHARS);
-  if (head) return { line, role: obj.type, head, ...(obj.isMeta || (toolId(content) && head === "Tool loaded.") ? { meta: true } : {}) };
+  if (head) return { line, role: obj.type, head, ...(typedText(obj) ? { typed: true } : {}) };
   const tool = toolId(content);
   return tool ? { line, role: obj.type, head, tool } : null;
 }
@@ -95,20 +103,76 @@ function parseRow(json) {
   }
 }
 
+/** Whether a JSONL line can hold a text of the conversation or the call of a tool; a tool's result has neither. */
+const isTalkLine = (json) =>
+  (json.includes('"type":"assistant"') || json.includes('"type":"user"') || json.includes('"queued_command"')) &&
+  !(json.includes('"type":"tool_result"') && json.lastIndexOf('{"type":"text"') < json.lastIndexOf('"type":"tool_result"'));
+
 /**
- * The rows behind the last compaction boundary. Only those are parsed: parsing every row of a 338 MB
- * transcript took 2.8 s of a swap. Lines are split on the newline byte alone, as coveredLine is counted
+ * The last exchanges in the lines `feed` hands over one by one; `isMidFile` when they start at a boundary
+ * inside the file.
+ */
+function exchangesIn(feed, isMidFile) {
+  const isCopy = copyFilter({ isMidFile });
+  const exchanges = [];
+  /** The response whose text answered last: a tool call that follows in it takes the answer back. */
+  let answeredBy = null;
+  feed((json, line) => {
+    if (!json.includes(BOUNDARY_MARK) && !isTalkLine(json)) return;
+    const obj = parseRow(json);
+    if (!obj || isCopy(obj)) return;
+    const record = isCopy.record;
+    const last = exchanges[exchanges.length - 1];
+    const typed = typedText(record);
+    if (typed) {
+      if (last && !last.answer) last.person.push({ line, text: typed });
+      else exchanges.push({ person: [{ line, text: typed }] });
+      if (exchanges.length > MAX_EXCHANGES) exchanges.shift();
+      return;
+    }
+    if (record.type !== "assistant" || !record.message || !last) return;
+    const { id, content, model } = record.message;
+    if (toolId(content)) {
+      if (id && id === answeredBy) delete last.answer;
+      return;
+    }
+    const text = textBlocks(content).trim();
+    // The host writes its own lines (an API error) as <synthetic>; a rebuilt answer is one too, freed of its marks.
+    if (!text || (model === "<synthetic>" && record === obj)) return;
+    if (!last.answer) {
+      last.answer = { line, text };
+      answeredBy = id;
+    } else if (id && id === answeredBy) last.answer.text += `\n${text}`;
+  });
+  return exchanges;
+}
+
+/**
+ * The rows behind the last compaction boundary, and the last exchanges of the whole file. Only the newest
+ * spans are parsed: parsing every row of a 338 MB transcript took 2.8 s of a swap. When they hold too few
+ * exchanges, as after hours of work without a word of the person, the file is read a second time. Lines are split on the newline byte alone, as coveredLine is counted
  * (precompact-prepare.js) and as sed and an editor count; readline also splits on U+2028, which JSON
  * leaves unescaped, and its numbers ran 16 lines ahead in one real transcript.
  */
 function readRows(file) {
-  let live = [];
+  /** The lines of the newest spans, each from its boundary on. */
+  const spans = [[]];
   let n = 0;
+  let isMidFile = false;
   forEachLine(file, (json) => {
     n++;
-    if (json.includes(BOUNDARY_MARK) && isBoundary(parseRow(json))) live = [];
-    else live.push({ line: n, json });
+    if (json.includes(BOUNDARY_MARK) && isBoundary(parseRow(json))) {
+      spans.push([]);
+      if (spans.length > RECENT_SPANS) isMidFile = Boolean(spans.shift());
+    }
+    spans[spans.length - 1].push({ line: n, json });
   });
+  const live = spans[spans.length - 1];
+  let exchanges = exchangesIn((read) => spans.flat().forEach(({ line, json }) => read(json, line)), isMidFile);
+  if (isMidFile && exchanges.length < MAX_EXCHANGES) {
+    let line = 0;
+    exchanges = exchangesIn((read) => forEachLine(file, (json) => read(json, ++line)), false);
+  }
   const rows = [];
   const queued = [];
   for (const { line, json } of live) {
@@ -118,7 +182,7 @@ function readRows(file) {
     const text = obj && queuedText(obj);
     if (text) queued.push({ line, text });
   }
-  return { rows, queued };
+  return { rows, queued, exchanges };
 }
 
 function main() {

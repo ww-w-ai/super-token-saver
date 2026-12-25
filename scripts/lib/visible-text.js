@@ -40,6 +40,25 @@ const SUMMARY_HEAD = "This session is being continued from a previous conversati
 const AGENT_MESSAGE = /^\s*(?:Another Claude session sent a message:\s*)?<(?:teammate-message|cross-session-message)\b/;
 const TASK_NOTICE = /^\s*<task-notification>/;
 
+/** Rows Claude Code writes itself as a user's: reminders, local commands, the note of an interrupted turn. */
+const HOST_TEXT = /^\s*(?:<(?:system-reminder|local-command|command-name)|\[Request interrupted)/;
+
+/**
+ * The message a transcript record holds when the person typed it, also while the assistant worked; else
+ * null. A record names its origin since Claude Code 2.1; an older one is told by its text. A skill the
+ * person called with a slash is theirs (`<command-message>`), a local command (`/login`) is not a message,
+ * and neither is a copy a compaction built.
+ */
+function typedText(obj) {
+  if (!obj) return null;
+  if (obj.type === "attachment") return queuedText(obj);
+  if (obj.type !== "user" || obj.isMeta || obj.isCompactSummary || !obj.message) return null;
+  if (obj.origin && obj.origin.kind !== "human") return null;
+  const text = textBlocks(obj.message.content).trim();
+  const isTheirs = text && builtText(text) === null && !text.startsWith(SUMMARY_HEAD) && ![AGENT_MESSAGE, TASK_NOTICE, HOST_TEXT].some((re) => re.test(text));
+  return isTheirs && text !== "Tool loaded." ? text : null;
+}
+
 /** What the super-compact module puts in front of a message it wrote; builds before 3.9 only the pointers. */
 const MARKS = /^(?:\[L\d+\] |\((?:already handled|sent while you worked)\) )+/;
 /** Up to 3.9.7 a reply stood in a user message under this line. */
@@ -74,15 +93,20 @@ const headKey = (role, text) => `${role}\u0000${text.replace(/\s+/g, " ").trim()
  *     without marks, `<synthetic>`, its start).
  * Anything else stays. In a session forked after a compaction the originals are in the other file, and
  * the built message is all there is: `filter.record` is then the record with its text freed of the marks.
+ *
+ * `isMidFile`: the reading starts at a boundary with originals before it, which this filter has not seen.
+ * Every built or older row behind that boundary is then a copy.
  */
-function copyFilter() {
+function copyFilter({ isMidFile = false } = {}) {
   const seen = new Set();
   const heads = new Set();
   let boundaryTs = "";
   let behind = false;
+  let boundaries = 0;
   const filter = (obj) => {
     filter.record = obj;
     if (isBoundary(obj)) {
+      boundaries++;
       boundaryTs = obj.timestamp || "";
       behind = true;
       return false;
@@ -96,12 +120,13 @@ function copyFilter() {
     const key = `${queued ? "queued" : role}\u0000${text}`;
     const head = headKey(role, built === null ? text : built);
     const older = Boolean(boundaryTs && obj.timestamp && obj.timestamp < boundaryTs);
+    const isUnseenCopy = isMidFile && boundaries === 1 && behind;
     let copy = false;
     if (built !== null) {
-      copy = built === "" || heads.has(head);
+      copy = built === "" || heads.has(head) || isUnseenCopy;
       if (!copy) filter.record = { ...obj, type: role, message: { ...message, content: built } };
     } else if (behind && older) {
-      copy = seen.has(key) || (role === "assistant" && message.model === "<synthetic>" && heads.has(head));
+      copy = isUnseenCopy || seen.has(key) || (role === "assistant" && message.model === "<synthetic>" && heads.has(head));
     } else if (behind && !obj.isMeta && !text.startsWith(SUMMARY_HEAD)) {
       behind = false;
     }
@@ -202,4 +227,5 @@ module.exports = {
   queuedText,
   startOf,
   textBlocks,
+  typedText,
 };

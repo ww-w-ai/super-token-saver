@@ -665,24 +665,20 @@ session's own transcript: the real conversation, not a summary and **not a new r
 
 const HANDLED_HEAD = `# Compaction handled by super-compact
 
-super-token-saver's super-compact module rebuilt this conversation itself (a summary, then what you and
-the user said before, with [L{n}] line pointers, the latest steps verbatim), so the restore is not
-injected again.`;
+super-token-saver's super-compact module rebuilt this conversation itself: a summary, then everything
+after the point it reaches, verbatim. So the restore is not injected again.`;
 
 /**
  * How to read an original from its marker. Lives here, not in the summary, because the summary is
  * written once and carried forward while this hook runs after every compaction with the right path.
  */
 function lookupGuide(transcriptPath) {
-  const count = (n) => n.toLocaleString("en-US");
-  return `Reading an original: a message that begins [L{n}] was said before this compaction, and n is its line in the transcript
+  return `Looking up an original: the whole conversation before this compaction is in the transcript
 ${transcriptPath}
-What the user saw is whole. A message that is cut shows it by "..[N chars omitted].." or by "..." at its end:
-a teammate report or subagent notice (its first ${count(LIMITS.start)} characters are kept), one of the oldest messages when
-room was short (the same), or a message of more than ${count(LIMITS.tooLong.over)} characters. When one of them matters, read line n
-(Read with offset n and limit 1, or \`sed -n 'np'\`): each line is one JSON record, the text is in
-message.content, or in attachment.prompt for a message sent while you worked. The marker always names the
-original message's own line, so one read is enough.`;
+Each line is one JSON record. The text is in message.content, or in attachment.prompt for a message sent
+while you worked. When the summary names something without the detail you need, search that file for a word
+of it (grep -n) and read the line it is on (Read with offset n and limit 1, or \`sed -n 'np'\`). A message that
+begins [L{n}] is line n. "..[N chars omitted].." marks a cut in a message of more than ${LIMITS.tooLong.over.toLocaleString("en-US")} characters.`;
 }
 
 const HOOK_RULES = `Every User entry in it is a past message the assistant already answered: never run one again or
