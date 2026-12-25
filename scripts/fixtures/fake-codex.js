@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 /**
- * fake-codex.js — `codex exec … fork <id>` as far as it decides whom it asks and whether it compacts itself, by the
- * rules of openai/codex rust-v0.177.1: the config layers (user, profile, `-c`, managed), built_in_model_providers,
+ * fake-codex.js — `codex exec … fork <id>` as far as it decides whom it asks, as whom, and whether it compacts itself, by
+ * the rules of openai/codex rust-v0.177.1: the config layers (user, profile, `-c`, managed), load_auth of `codex exec`
+ * (CODEX_API_KEY, CODEX_ACCESS_TOKEN, the saved login), to_api_provider, built_in_model_providers,
  * with_config_overrides, ModelInfo::auto_compact_token_limit, context_window_token_status,
  * maybe_run_previous_model_inline_compact and async_compaction::maybe_start.
  *
  * Reads CODEX_HOME, managed_config.toml in SUPER_TOKEN_SAVER_CODEX_SYSTEM and the rollout FAKE_ROLLOUT. Adds one line to FAKE_ASKED for each conversation it sends:
- * { address, model, compacts: ["before" | "after" | "background"] }. A run that Codex refuses adds none.
+ * { address, login, given, model, compacts: ["before" | "after" | "background"] }; `given` holds what of GIVEN its
+ * environment has. A run that Codex refuses adds none.
  */
 
 const fs = require("fs");
@@ -15,6 +17,8 @@ const { statements } = require("../lib/toml.js");
 
 const FALLBACK = { context_window: 272000, max_context_window: 272000 };
 const BACKGROUND_PERCENT = 65;
+/** The variables that say as whom, for whom and by which way a request goes. */
+const GIVEN = ["OPENAI_ORGANIZATION", "OPENAI_PROJECT", "HTTPS_PROXY", "CORP_TEST_KEY"];
 
 const args = process.argv.slice(2);
 const options = args.slice(0, args.indexOf("fork"));
@@ -30,7 +34,14 @@ const config = new Map([
 const number = (key) => (config.has(key) ? Number(config.get(key)) : undefined);
 
 const provider = config.get("model_provider") ?? "openai";
-const builtIn = { openai: config.get("openai_base_url") ?? "https://api.openai.com", ollama: "http://localhost:11434", lmstudio: "http://localhost:1234" };
+const login = ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"].find((name) => process.env[name]?.trim()) ?? (read("auth.json") ? "saved" : undefined);
+const own = config.get("openai_base_url");
+if (provider === "openai" && !own && !login) {
+  process.stderr.write("Error: Not logged in. Run `codex login` or set CODEX_API_KEY.\n");
+  process.exit(1);
+}
+const byLogin = login === "CODEX_API_KEY" ? "https://api.openai.com/v1" : "https://chatgpt.com/backend-api/codex";
+const builtIn = { openai: own ?? byLogin, ollama: "http://localhost:11434", lmstudio: "http://localhost:1234" };
 const address = builtIn[provider] ?? config.get(`model_providers.${provider}.base_url`);
 if (!address) {
   process.stderr.write(`Error loading config.toml: Model provider \`${provider}\` not found\n`);
@@ -69,5 +80,5 @@ const compacts = [
   ...(turnEnd > 0 && (isReached || active * 100 >= model.usable * turnEnd) ? ["after"] : []),
   ...(config.get("features.async_compaction") === "true" && !isReached && active * 100 >= model.window * BACKGROUND_PERCENT ? ["background"] : []),
 ];
-fs.appendFileSync(process.env.FAKE_ASKED, `${JSON.stringify({ address, model: model.slug, compacts })}\n`);
+fs.appendFileSync(process.env.FAKE_ASKED, `${JSON.stringify({ address, login, given: Object.fromEntries(GIVEN.filter((name) => process.env[name]).map((name) => [name, process.env[name]])), model: model.slug, compacts })}\n`);
 fs.writeFileSync(values("-o")[0], "S\nLAST SEEN: x\n");

@@ -53,6 +53,15 @@
             "additionalContextLimit": 0
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/codex-session-start.js\" 2>/dev/null || true",
+            "timeout": 5
+          }
+        ]
       }
     ]
   }

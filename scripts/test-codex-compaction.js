@@ -11,8 +11,9 @@
  * after it with tool results; an answer in two parts comes back whole; a message Codex itself kept comes back by its start only; a summary made from
  * another rollout is not used; a summary another version of the plugin prepared is neither shown nor kept; the
  * run that writes the summary asks the provider and the model of the session and never compacts itself, whatever
- * set them (fixtures/fake-codex.js decides both as Codex does), and for every state in which the address of the provider
- * or a compaction of the run is not certain, nothing is sent and the log says why, once; both hosts load one file of rules, and an answer an earlier compaction put back stands once.
+ * set them (fixtures/fake-codex.js decides both as Codex does), with the login and in the environment of the session, not
+ * of the hook; the address is noted by the SessionStart hook alone; for every state in which the address, the login,
+ * the client or a compaction of the run is not certain, nothing is sent and the log says why, once; both hosts load one file of rules, and an answer an earlier compaction put back stands once.
  *
  * Usage: node scripts/test-codex-compaction.js
  */
@@ -20,11 +21,13 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { spawnSync } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 
 const W = require("./precompact-watch.js");
-const { providerAddress, sessionRun } = require("./lib/codex-fork.js");
-const { NOT_FOUND, launchOptions } = require("./lib/codex-launch.js");
+const { noteStart } = require("./codex-session-start.js");
+const { environmentOf } = require("./lib/command-line.js");
+const { providerAddress } = require("./lib/codex-fork.js");
+const { BY_WORKLOAD, NO_ENVIRONMENT, NOT_FOUND, launchOptions, runningLaunch } = require("./lib/codex-launch.js");
 const { codexPoint } = require("./lib/codex-limit.js");
 const rules = require("./lib/compact-rules.js");
 const { version } = require("../.claude-plugin/plugin.json");
@@ -142,13 +145,20 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   const all = ["/opt/bin/codex", "-p", "deep", "-c", `${L}=250_000`, "-c", 'model="x"'];
   check("profile and compaction settings; what else -c sets is not kept", isSaid(all, { profile: "deep", overrides: { [L]: "250_000" } }), shown(all));
   const prompts = [["codex", "exec", `explain -c ${L}=1000 and -p other to me`], ["codex", "exec", "--json", "--", "-p", "other"], ["codex", "resume", "--last", "", "what is --profile other?"], ["codex", "exec", "-"]];
-  check("what the prompt says of options is none", prompts.every((argv) => isSaid(argv, {})), prompts.map(shown));
+  check("what the prompt says of options is none", prompts.every((argv) => isSaid(argv, argv[1] === "exec" ? { readsKey: true } : {})), prompts.map(shown));
   const work = [["codex", "-C", "/Users/me/My Project", "-p", "work"], ["codex", "fix it", "-p", "work"], ["codex", "resume", "my thread", "--profile=work"], ["codex", "exec", "-i", "a.png", "b.png", "--json", "-pwork", "go on"], ["codex", "-p", "other", "exec", "fork", "my-thread", "-p=work"]];
-  check("an option counts behind a value with blanks, a prompt, a thread name and pictures", work.every((argv) => isSaid(argv, { profile: "work" })), work.map(shown));
+  check("an option counts behind a value with blanks, a prompt, a thread name and pictures", work.every((argv) => isSaid(argv, { ...(argv.includes("exec") && { readsKey: true }), profile: "work" })), work.map(shown));
   const twice = ["codex", "-c", `${L}=1`, "exec", `-c${L} = "2"`];
-  check("the last of two holds", isSaid(twice, { overrides: { [L]: "2" } }), shown(twice));
+  check("the last of two holds", isSaid(twice, { readsKey: true, overrides: { [L]: "2" } }), shown(twice));
+  const keyed = [["codex", "exec", "go"], ["codex", "e", "go"], ["codex", "review"], ["codex", "--search", "exec", "resume", "--last"], ["codex", "--image=a.png", "exec", "go"]];
+  const keyless = [["codex"], ["codex", "exec it"], ["codex", "resume", "--last"], ["codex", "--", "exec"], ["codex", "-i", "a.png", "exec"], ["codex", "app-server"], ["codex", "remote-control", "--no-daemon"]];
+  check("the commands that read CODEX_API_KEY are told from the others", keyed.every((argv) => isSaid(argv, { readsKey: true })) && keyless.every((argv) => isSaid(argv, {})), [...keyed, ...keyless].map(shown));
   const server = ["codex", "app-server", "--listen", "unix://", "--analytics-default-enabled", "-c", "features.code_mode_host=true", "--plugin-mcp-launch-cwd", "a", "b", "/c", "--managed-daemon"];
-  check("a server is told from a session", isSaid(server, { isServer: true }), shown(server));
+  check("a server started by the terminal is understood", isSaid(server, {}), shown(server));
+  const unsure = [["codex", "fix it", "exec", "go"], ["codex", "resume", "my-thread", "review"]];
+  check("a command behind another word is named, not guessed at", unsure.every((argv) => launchOptions(argv).isRead === false && /the word (exec|review) behind another one/.test(launchOptions(argv).unread)), unsure.map(shown));
+  const tree = { 9: { ppid: 7, argv: ["/bin/sh", "-c", "hook"] }, 7: { ppid: 0, argv: ["codex", "-p", "work"] }, 1: { ppid: 0, argv: ["codex", "-p", "work"] }, 5: { ppid: 1, argv: ["/bin/sh", "-c", "hook"] } };
+  check("a Codex that is the first process of a container is found", [9, 5].every((pid) => runningLaunch(pid, (p) => tree[p]).profile === "work"), runningLaunch(5, (p) => tree[p]));
   const strange = [["codex", "--new-option", "x"], ["codex", "-z"], ["codex", "--json=x"], ["codex", "-p"], ["codex", "-c", "no-sign"], ["codex", "exec", "--ignore-user-config", "go"], ["codex", "-c", 'projects."/a".trust_level="trusted"']];
   check("an option or a key that is not known is named, not passed over", strange.every((argv) => launchOptions(argv).isRead === false && launchOptions(argv).unread.includes(argv.find((w) => /^-/.test(w)).split("=")[0])), strange.map(shown));
   check("another program's command line is not that of a Codex", [["/bin/sh", "-c", "codex -p x"], ["node", "codex.js"], ["codex-acp"], ["codex-code-mode-host", "--listen"]].every((argv) => launchOptions(argv) === undefined));
@@ -171,33 +181,47 @@ else spawnSync("/bin/sh", ["-c", '"$1" "$2"; true', "sh", process.execPath, ${JS
   const behind = running("codex", ["-p", "work"], "my-agent");
   check("a Codex behind another program is not the session's", behind.isRead === false && behind.unread === NOT_FOUND, behind);
 
-  // Two turns of one Codex, the config edited between them, then the next Codex with the same session.
-  const turns = path.join(ROOT, "turns.js");
-  fs.writeFileSync(turns, `
+  // The hooks as hooks-codex.json registers them, under one real Codex, the config rewritten before each of them.
+  const registry = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "hooks", "hooks-codex.json"), "utf8")).hooks;
+  const events = path.join(ROOT, "events.js");
+  fs.writeFileSync(events, `
 const fs = require("fs");
 const { spawnSync } = require("child_process");
-const [seen, config, ...edits] = JSON.parse(process.env.TURNS);
-const said = edits.map((toml, i) => {
+const { registry, config, seen, input, steps } = JSON.parse(fs.readFileSync(process.env.STEPS, "utf8"));
+const said = steps.map(({ event, source, toml }, i) => {
   fs.writeFileSync(config, toml);
-  spawnSync("/bin/sh", ["-c", '"$1" "$2"; true', "sh", process.execPath, ${JSON.stringify(path.join(__dirname, "precompact-watch.js"))}], { input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: ${JSON.stringify(SID)}, transcript_path: ${JSON.stringify(ROLLOUT)}, cwd: ${JSON.stringify(CWD)}, turn_id: "t" + i }) });
-  return JSON.parse(fs.readFileSync(seen, "utf8")).codex;
+  const groups = registry[event].filter((g) => !g.matcher || g.matcher === source);
+  const commands = groups.flatMap((g) => g.hooks).map((h) => h.command).filter((c) => /codex-session-start|precompact-watch/.test(c));
+  for (const command of commands) spawnSync("/bin/sh", ["-c", command], { input: JSON.stringify({ ...input, hook_event_name: event, source, turn_id: process.pid + "-" + i }) });
+  return event === "PostToolUse" ? JSON.parse(fs.readFileSync(seen, "utf8")).codex.launch : undefined;
 });
-console.log(JSON.stringify(said));`);
+console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ? launch.start?.address ?? "none" : launch.unread))));`);
   write([meta({ model_provider: "openai" }), turn(), usage(1000), count(1000)]);
   const plain = "";
   const moved = 'openai_base_url = "https://corp.example"\n';
-  const codex = (...edits) => {
-    const run = spawnSync(process.execPath, [turns], { argv0: "codex", encoding: "utf8", env: { ...process.env, HOME, CODEX_HOME: CHOME, SUPER_COMPACT_FORK: "", SUPER_TOKEN_SAVER_CODEX_SYSTEM: path.join(ROOT, "etc"), TURNS: JSON.stringify([W.seenPath(HOME, SID), path.join(CHOME, "config.toml"), ...edits]) } });
-    try { return JSON.parse(run.stdout).map((c) => `${c.turn} ${c.launch.isRead} ${c.launch.address}`.split(" ")); } catch { return [[run.stderr]]; }
+  const start = (source, toml) => ({ event: "SessionStart", source, toml });
+  const tool = (toml) => ({ event: "PostToolUse", toml });
+  const forget = () => { for (const f of [W.seenPath(HOME, SID), W.startPath(HOME, SID)]) fs.rmSync(f, { force: true }); };
+  /** The address each tool call of one Codex finds noted. */
+  const noted = (...steps) => {
+    const file = path.join(ROOT, "steps.json");
+    fs.writeFileSync(file, JSON.stringify({ registry, config: path.join(CHOME, "config.toml"), seen: W.seenPath(HOME, SID), input: { session_id: SID, transcript_path: ROLLOUT, cwd: CWD }, steps }));
+    const run = spawnSync(process.execPath, [events], { argv0: "codex", encoding: "utf8", env: { ...process.env, HOME, CODEX_HOME: CHOME, CLAUDE_PLUGIN_ROOT: path.join(__dirname, ".."), SUPER_COMPACT_FORK: "", SUPER_TOKEN_SAVER_CODEX_SYSTEM: path.join(ROOT, "etc"), STEPS: file } });
+    try { return JSON.parse(run.stdout); } catch { return [run.stderr]; }
   };
   const address = (toml) => { config(toml); return providerAddress({ env: { CODEX_HOME: CHOME, SUPER_TOKEN_SAVER_CODEX_SYSTEM: path.join(ROOT, "etc") }, home: HOME, provider: "openai" }).address; };
   const [atStart, afterEdit] = [address(plain), address(moved)];
-  const one = codex(plain, moved);
-  check("a session keeps the address of its start when the config is edited", atStart !== afterEdit && one[1]?.[0] === "t1" && one.every(([, isRead, at]) => isRead === "true" && at === atStart), { one, atStart, afterEdit });
-  const two = codex(moved);
-  check("the next Codex with this session has read the config anew", two[0][2] === afterEdit, { two, afterEdit });
+  const isNoted = (name, steps, ...wanted) => { const got = noted(...steps); check(name, atStart !== afterEdit && JSON.stringify(got) === JSON.stringify(wanted), { got, atStart, afterEdit }); };
+  forget();
+  isNoted("the address of the start is noted, also when the first tool call changes the config", [start("startup", plain), tool(moved), tool(moved)], atStart, atStart);
+  isNoted("a Codex started later without the hook has none, whatever an earlier one noted", [tool(plain)], "none");
+  forget();
+  isNoted("a session that already runs when the plugin comes has none, in no turn", [tool(plain), tool(plain)], "none", "none");
+  isNoted("nor does a compaction give it one", [start("compact", plain), tool(plain)], "none");
+  isNoted("a compaction leaves the address of the start", [start("startup", plain), start("compact", moved), tool(moved)], atStart);
+  for (const source of ["resume", "fork", "clear"]) isNoted(`${source} has read the config anew, so the address is noted anew`, [start("startup", plain), start(source, moved), tool(moved)], afterEdit);
   config("");
-  fs.rmSync(W.seenPath(HOME, SID), { force: true });
+  forget();
 }
 
 // ── the size of the context ──
@@ -400,34 +424,49 @@ console.log(JSON.stringify(said));`);
   const L = "model_auto_compact_token_limit";
   const CORP = 'base_url = "https://corp.example"\n';
   const corp = `[model_providers.corp]\n${CORP}`;
-  const OPENAI = "https://api.openai.com";
+  /** The address of the built-in provider, with a ChatGPT login and with an API key. */
+  const OPENAI = "https://chatgpt.com/backend-api/codex";
+  const BY_KEY = "https://api.openai.com/v1";
   /** The rollout of a session at `tokens`: what it was started with, and what it says of itself. */
   const session = ({ provider = "openai", model = "gpt-6-sol", window = 258400, first = provider, client = "codex-tui", before = [], earlier = [] }) => (tokens) =>
     [meta({ model_provider: first, originator: client }), ...before, begins(window), turn(model), settled(provider, model), ...earlier, usage(tokens), count(tokens, 0, window)];
   const SYSTEM = { SUPER_TOKEN_SAVER_CODEX_SYSTEM: path.join(ROOT, "etc"), SUPER_TOKEN_SAVER_CODEX_PREFERENCES: path.join(ROOT, "preferences") };
-  const spawnFork = (a, env = {}) => spawnSync(process.execPath, [path.join(__dirname, "precompact-prepare.js"), a.sid, a.transcript, a.cwd, a.marker, a.host], {
-    env: { ...process.env, HOME, CODEX_HOME: CHOME, SUPER_COMPACT_CODEX: fake, FAKE_ROLLOUT: ROLLOUT, FAKE_ASKED: asked, ...SYSTEM, ...env },
+  Object.assign(process.env, SYSTEM);
+  const { PATH } = process.env;
+  /** The preparation, in the environment of a hook: `shell` is what the profile of the login shell adds to it. */
+  const spawnFork = (a, shell) => spawnSync(process.execPath, [path.join(__dirname, "precompact-prepare.js"), a.sid, a.transcript, a.cwd, a.marker, a.host], {
+    env: { PATH, HOME, CODEX_HOME: CHOME, SUPER_COMPACT_FORK: "1", SUPER_COMPACT_CODEX: fake, ...SYSTEM, ...shell },
   });
+  /** A process that stands for the session's Codex: only its environment is read. It ends by itself when a check throws. */
+  const codexWith = (env) => spawn(process.execPath, ["-e", "setTimeout(() => {}, 600000)"], { argv0: "codex", stdio: "ignore", env: { PATH, HOME, CODEX_HOME: CHOME, FAKE_ROLLOUT: ROLLOUT, FAKE_ASKED: asked, ...env } });
+  const dotenv = (text) => { fs.rmSync(path.join(CHOME, ".env"), { recursive: true, force: true }); if (text !== undefined) config(text, ".env"); };
   /**
-   * One hook call in a session started by the command `argv`, at `tokens`; the preparation runs to its end. `edited` is
-   * what config.toml becomes after the start.
+   * One hook call in a session started by the command `argv` with the environment `env`, at `tokens`; the preparation runs
+   * to its end. The start is noted first; `change` is what happens between the two.
    */
-  const hook = ({ argv = ["codex"], launch = launchOptions(argv), edited, rows, tokens, env, config: user = "" }) => {
-    for (const f of [marker, W.observedPath(HOME)]) fs.rmSync(f, { force: true });
+  const hook = ({ argv = ["codex"], launch, edited, rows, tokens, env, shell, config: user = "", env_file, change = () => {} }) => {
+    for (const f of [marker, W.observedPath(HOME), W.startPath(HOME, SID)]) fs.rmSync(f, { force: true });
     const all = rows(tokens);
     write(all);
     config(user);
-    const { address } = providerAddress({ env: { CODEX_HOME: CHOME, ...SYSTEM }, home: HOME, profile: launch.profile, provider: sessionRun(ROLLOUT).provider });
-    fs.writeFileSync(W.seenPath(HOME, SID), JSON.stringify({ tokens, at: clock, transcript: ROLLOUT, codex: { turn: "t", launch: { ...launch, address } } }));
+    dotenv(env_file);
+    const codex = codexWith(env);
+    const started = launch ?? { pid: codex.pid, ...launchOptions(argv) };
+    noteStart({ input: { session_id: SID, transcript_path: ROLLOUT, source: "startup" }, home: HOME, launch: started });
+    fs.writeFileSync(W.seenPath(HOME, SID), JSON.stringify({ tokens, at: clock, transcript: ROLLOUT, codex: { turn: "t", launch: started } }));
     if (edited !== undefined) config(edited);
+    change(codex);
     const model = all.findLast((r) => r.type === "turn_context").payload.model;
-    return W.decide({
+    const said = W.decide({
       input: { hook_event_name: "PostToolUse", session_id: SID, transcript_path: ROLLOUT, cwd: CWD, turn_id: "t", model },
-      env: { CODEX_HOME: CHOME, ...SYSTEM }, home: HOME, now: (clock += 1000), launch: (a) => spawnFork(a, env),
+      env: { CODEX_HOME: CHOME, ...SYSTEM }, home: HOME, now: (clock += 1000), launch: (a) => spawnFork(a, shell),
     });
+    codex.kill("SIGKILL");
+    return said;
   };
-  const setUp = ({ config: user = "", profiles = {}, managed, preferences }) => {
+  const setUp = ({ config: user = "", profiles = {}, managed, preferences, isLoggedIn = true }) => {
     config(user);
+    config(isLoggedIn ? '{"auth_mode":"chatgpt"}' : "", "auth.json");
     for (const f of fs.readdirSync(CHOME)) if (f.endsWith(".config.toml")) fs.rmSync(path.join(CHOME, f));
     for (const dir of Object.values(SYSTEM)) fs.rmSync(dir, { recursive: true, force: true });
     const put = (dir, name, text) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, name), text); };
@@ -452,7 +491,7 @@ console.log(JSON.stringify(said));`);
     { name: "a model the catalog does not know", argv: ["codex", "-m", "new-model"], model: "new-model", point: 244800 },
     { name: "a provider set with -c", argv: ["codex", "-c", "model_provider=corp", "-m", "corp-model"], config: corp, provider: "corp", model: "corp-model", point: 244800, address: "https://corp.example" },
     { name: "a provider the profile defines", argv: ["codex", "-p", "work"], profiles: { work: `model_provider = "corp"\n${corp}` }, provider: "corp", point: 244800, address: "https://corp.example" },
-    { name: "a provider whose key is in the environment", config: `model_provider = "corp"\n${corp}env_key = "CORP_TEST_KEY"\n`, provider: "corp", env: { CORP_TEST_KEY: "k" }, point: 244800, address: "https://corp.example" },
+    { name: "a provider whose key is in the environment", config: `model_provider = "corp"\n${corp}env_key = "CORP_TEST_KEY"\n`, provider: "corp", env: { CORP_TEST_KEY: "k" }, shell: { CORP_TEST_KEY: "x" }, given: { CORP_TEST_KEY: "k" }, point: 244800, address: "https://corp.example" },
     { name: "a session resumed under another provider", config: `model_provider = "corp"\n${corp}`, first: "openai", provider: "corp", point: 244800, address: "https://corp.example" },
     { name: "a fork that holds the settings of the thread it came from", config: corp, first: "corp", provider: "corp", before: [meta({ id: "parent", model_provider: "openai" })], earlier: [settled("openai", "gpt-6-sol", "parent")], point: 244800, address: "https://corp.example" },
     { name: "an address in a profile that stands behind a value with blanks", argv: ["codex", "-C", "/Users/me/My Project", "-p", "work"], profiles: { work: 'openai_base_url = "https://corp.example"\n' }, point: 244800, address: "https://corp.example" },
@@ -462,6 +501,17 @@ console.log(JSON.stringify(said));`);
     { name: "the terminal with the shared server", argv: ["codex", "app-server", "--listen", "unix://", "--managed-daemon"], point: 244800 },
     { name: "the editor", argv: ["/opt/editor/codex", "app-server", "--analytics-default-enabled"], client: "codex_vscode", point: 244800 },
     { name: "a config that changed in something else meanwhile", config: corp, edited: `[projects."/x"]\ntrust_level = "trusted"\n${corp}[model_providers.other]\n${CORP}`, provider: "corp", point: 244800, address: "https://corp.example" },
+    // The login: from the environment and the command of the session's Codex, else the saved one.
+    { name: "CODEX_API_KEY in the environment of a terminal, which does not read it", env: { CODEX_API_KEY: "k" }, point: 244800 },
+    { name: "CODEX_API_KEY in the environment of a server", argv: ["codex", "app-server"], client: "Codex Desktop", env: { CODEX_API_KEY: "k" }, point: 244800 },
+    { name: "CODEX_API_KEY in the environment of codex exec", argv: ["codex", "exec", "go"], client: "codex_exec", env: { CODEX_API_KEY: "k" }, point: 244800, address: BY_KEY, login: "CODEX_API_KEY" },
+    { name: "a session of codex exec that the terminal goes on with", argv: ["codex", "resume", "--last"], client: "codex_exec", env: { CODEX_API_KEY: "k" }, point: 244800 },
+    { name: "a session of the terminal that codex exec goes on with", argv: ["codex", "exec", "resume", "--last"], env: { CODEX_API_KEY: "k" }, point: 244800, address: BY_KEY, login: "CODEX_API_KEY" },
+    { name: "CODEX_ACCESS_TOKEN in the environment of the session", env: { CODEX_ACCESS_TOKEN: "t" }, point: 244800, login: "CODEX_ACCESS_TOKEN" },
+    { name: "keys, a token, an organization and a proxy that only the login shell of the hook has", argv: ["codex", "exec", "go"], client: "codex_exec", shell: { CODEX_API_KEY: "x", CODEX_ACCESS_TOKEN: "x", OPENAI_ORGANIZATION: "x", OPENAI_PROJECT: "x", HTTPS_PROXY: "http://x", CORP_TEST_KEY: "x" }, point: 244800 },
+    { name: "an organization, a project and a proxy of the session, where the login shell has others", env: { OPENAI_ORGANIZATION: "o", OPENAI_PROJECT: "p", HTTPS_PROXY: "http://p" }, shell: { OPENAI_ORGANIZATION: "x", OPENAI_PROJECT: "x", HTTPS_PROXY: "http://x" }, given: { OPENAI_ORGANIZATION: "o", OPENAI_PROJECT: "p", HTTPS_PROXY: "http://p" }, point: 244800 },
+    { name: "a CODEX_HOME that only the login shell has", shell: { CODEX_HOME: path.join(ROOT, "account-c") }, point: 244800 },
+    { name: "a .env that stays as it is", env_file: "OPENAI_PROJECT=p\n", point: 244800 },
     { name: "an administrator who sets nothing of the compaction", managed: 'approval_policy = "on-request"\n[features]\nweb_search = true\n', point: 244800 },
   ];
   for (const r of runs) {
@@ -472,9 +522,9 @@ console.log(JSON.stringify(said));`);
     const now = hook({ ...r, rows, tokens: r.at ?? start });
     const sent = linesOf(asked).map((l) => JSON.parse(l));
     const made = JSON.parse(fs.readFileSync(marker, "utf8"));
-    check(`${r.name}: starts before the session's point, asks its provider and model, compacts nothing`,
+    check(`${r.name}: starts before the session's point, asks its provider and model with its login, compacts nothing`,
       early === "below" && now === "armed" && made.status === "ready" && sent.length === 1 &&
-      sent[0].address === (r.address ?? OPENAI) && sent[0].model === (r.model ?? "gpt-6-sol") && sent[0].compacts.length === 0,
+      sent[0].address === (r.address ?? OPENAI) && sent[0].login === (r.login ?? "saved") && JSON.stringify(sent[0].given) === JSON.stringify(r.given ?? {}) && sent[0].model === (r.model ?? "gpt-6-sol") && sent[0].compacts.length === 0,
       { early, now, sent, status: made.status, reason: made.reason });
   }
 
@@ -486,19 +536,34 @@ console.log(JSON.stringify(said));`);
     { name: "a local provider set with -c", argv: ["codex", "-c", "model_provider=lmstudio"], provider: "lmstudio", reason: "local provider lmstudio" },
     // The command line.
     { name: "a command line that was not found", launch: { isRead: false, unread: NOT_FOUND }, reason: NOT_FOUND },
-    { name: "a session nothing was noted of", launch: {}, reason: NOT_FOUND },
+    { name: "a launch that says nothing", launch: {}, reason: NOT_FOUND },
     { name: "an option that is not known", argv: ["codex", "--new-option"], reason: notKnown("--new-option") },
     { name: "a config that is not read", argv: ["codex", "exec", "--ignore-user-config", "go"], config: 'openai_base_url = "https://corp.example"\n', reason: notKnown("--ignore-user-config") },
     ...["openai_base_url", "chatgpt_base_url", "model_catalog_json", "forced_login_method", "a_new_key"].map((key) => ({ name: `${key} set with -c`, argv: ["codex", "-c", `${key}="x"`], reason: notKnown(`-c ${key}`) })),
     { name: "a provider defined with -c", argv: ["codex", "-c", "model_provider=corp", "-c", 'model_providers.corp={ base_url = "https://other.example" }'], config: corp, provider: "corp", reason: notKnown("-c model_providers") },
-    // The program that uses the server.
-    ...["another-editor", undefined].map((client) => ({ name: `a server used by ${client ?? "a program without a name"}`, argv: ["codex", "app-server"], client: client ?? null, reason: `(${client ?? "without a name"}) can set an address that no file names` })),
+    ...[["--enable", "use_agent_identity"], ["--disable", "secret_auth_storage"], ["-c", "features.use_agent_identity=true"], ["-c", "features={secret_auth_storage=true}"]].map((set) => ({ name: `the login changed by ${set.join(" ")}`, argv: ["codex", ...set], reason: notKnown(`the feature ${/use_\w+|secret_\w+/.exec(set[1])[0]}`) })),
+    // The client: every command, every name that is not on the list, and none.
+    ...[["codex", "app-server"], ["codex", "remote-control", "--no-daemon"], ["codex"], ["codex", "exec", "go"]].flatMap((argv) => ["another-editor", undefined].map((client) =>
+      ({ name: `${argv.join(" ")} used by ${client ?? "a program without a name"}`, argv, client: client ?? null, reason: `(${client ?? "without a name"}) can set an address that no file names` }))),
+    // The login.
+    { name: "no login, neither saved nor in the environment", isLoggedIn: false, reason: "Not logged in" },
+    { name: "a key only the login shell has, and no saved login", isLoggedIn: false, argv: ["codex", "exec", "go"], client: "codex_exec", shell: { CODEX_API_KEY: "x" }, reason: "Not logged in" },
+    ...["OPENAI_FEDERATION_RULE_ID", "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_IDENTITY_TOKEN_SOURCE", "OPENAI_SPIFFE_AUDIENCE", "OPENAI_SPIFFE_ID", "OPENAI_WORKLOAD_IDENTITY_CONTEXT"].map((name) => ({ name: `the login of a workload, ${name}`, env: { [name]: "w" }, reason: BY_WORKLOAD })),
+    { name: "an environment that cannot be read", launch: { pid: 2 ** 30, ...launchOptions(["codex"]) }, reason: NO_ENVIRONMENT },
+    // The address of the start.
+    { name: "a session whose start was not noted", change: () => fs.rmSync(W.startPath(HOME, SID)), reason: "no address was noted when the session started" },
+    { name: "a start noted under another Codex", change: ({ pid }) => W.writeJson(W.startPath(HOME, SID), { ...JSON.parse(fs.readFileSync(W.startPath(HOME, SID), "utf8")), pid: pid + 1 }), reason: "no address was noted when the session started" },
     // The config files.
     { name: "a session of another home", env: { CODEX_HOME: path.join(ROOT, "account-c") }, reason: "does not lie in the Codex home" },
-    { name: "a config.toml that cannot be split", config: "model = [\n", reason: "config.toml could not be read" },
+    { name: "a config.toml that cannot be split", config: "model = [\n", reason: "config.toml could not be read when the session started" },
+    { name: "a config.toml that could not be split at the start and can now", config: "model = [\n", edited: "", reason: "config.toml could not be read when the session started" },
+    { name: "a config.toml that cannot be split any more", edited: "model = [\n", reason: "config.toml could not be read" },
     { name: "a profile without its file", argv: ["codex", "-p", "gone"], reason: "gone.config.toml could not be read" },
-    { name: "an address that changed during the session", edited: 'openai_base_url = "https://corp.example"\n', reason: "the address it had when the session started" },
-    { name: "a provider that was defined anew during the session", config: corp, edited: '[model_providers.corp]\nbase_url = "https://other.example"\n', provider: "corp", reason: "the address it had when the session started" },
+    { name: "a .env that cannot be read", change: () => { dotenv(); fs.mkdirSync(path.join(CHOME, ".env")); }, reason: ".env could not be read" },
+    { name: "an address that changed during the session", edited: 'openai_base_url = "https://corp.example"\n', reason: "changed since the session started" },
+    { name: "a provider that was defined anew during the session", config: corp, edited: '[model_providers.corp]\nbase_url = "https://other.example"\n', provider: "corp", reason: "changed since the session started" },
+    ...["cli_auth_credentials_store", "forced_login_method", "forced_chatgpt_workspace_id"].map((key) => ({ name: `${key} set during the session`, edited: `${key} = "x"\n`, reason: "changed since the session started" })),
+    { name: "a .env that changed during the session", env_file: "OPENAI_PROJECT=p\n", change: () => dotenv("OPENAI_PROJECT=q\n"), reason: "changed since the session started" },
     // An administrator's settings, above those of the run.
     ...[`${L} = 200000`, `${L}_scope = "total"`, "model_post_turn_compact_threshold_percent = 50", "model_context_window = 100000", 'model_catalog_json = "/x.json"', 'model_provider = "corp"', "features = { async_compaction = true }", "[features]\nasync_compaction = true"]
       .map((managed) => ({ name: `managed: ${managed.replace("\n", " ")}`, managed: `${managed}\n`, reason: "an administrator's settings" })),
@@ -520,6 +585,18 @@ console.log(JSON.stringify(said));`);
       said.length === 1 && said[0].includes(SID) && said[0].includes(r.reason),
       { first, again, asked: linesOf(asked), status: made.status, reason: made.reason, said });
   }
+
+  // The Codex of the session has ended before its environment was read: nothing is sent, and the next hook may try again.
+  setUp({});
+  fs.rmSync(log, { force: true });
+  hook({ rows: session({}), tokens: 230000, change: (codex) => { codex.kill("SIGKILL"); while (environmentOf(codex.pid)); } });
+  const ended = JSON.parse(fs.readFileSync(marker, "utf8"));
+  check("a Codex that has ended: nothing is sent, and another try is allowed", !fs.existsSync(asked) && ended.status === "failed" && ended.retry === undefined && ended.reason === NO_ENVIRONMENT && linesOf(log).length === 0, { asked: linesOf(asked), ended, log: linesOf(log) });
+  setUp({});
+  hook({ rows: session({}), tokens: 230000, env: { CODEX_ACCESS_TOKEN: "SECRET_OF_THE_SESSION" }, env_file: "OPENAI_PROJECT=SECRET_OF_THE_FILE\n" });
+  const files = fs.readdirSync(path.dirname(marker)).map((f) => fs.readFileSync(path.join(path.dirname(marker), f), "utf8")).join("\n");
+  check("no value of the environment or of .env is written down", JSON.parse(fs.readFileSync(marker, "utf8")).status === "ready" && !files.includes("SECRET_OF"));
+  dotenv();
 
   // The fake itself: with the options of the version before, it does what the review found.
   const fakeRun = (options, rows, tokens) => {

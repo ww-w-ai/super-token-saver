@@ -38,7 +38,7 @@
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
-const { providerAddress, reportedWindow, sessionRun } = require("./lib/codex-fork.js");
+const { reportedWindow } = require("./lib/codex-fork.js");
 const { runningLaunch } = require("./lib/codex-launch.js");
 const { codexPoint } = require("./lib/codex-limit.js");
 const { forEachLine } = require("./lib/codex-transcript.js");
@@ -79,6 +79,8 @@ const markerPath = (home, sid) => path.join(dataDir(home), `${sid}.prepared.json
 const seenPath = (home, sid) => path.join(dataDir(home), `${sid}.seen.json`);
 /** The threshold the engine itself reported for this session, written by the hooks module. */
 const enginePath = (home, sid) => path.join(dataDir(home), `${sid}.engine.json`);
+/** What a Codex session's address was when it started; written by codex-session-start.js alone. */
+const startPath = (home, sid) => path.join(dataDir(home), `${sid}.start.json`);
 /** Per model, the context size an auto-compaction actually ran at when that was under the threshold. */
 const observedPath = (home) => path.join(dataDir(home), "observed-thresholds.json");
 
@@ -559,16 +561,14 @@ function measureClaude({ input, transcript, env, home, sid, now, compaction }) {
 }
 
 /**
- * The launch of the session's Codex, looked up once per turn. Its `address` is where the config files put the provider
- * when this Codex was first seen with the session; a later one is another one than the session goes to.
+ * The launch of the session's Codex, looked up once per turn. `start` is what was noted when the session started under
+ * this very Codex. It is never made up for here: a config read now may not be the one the session was started with.
  */
-function launchOf({ input, transcript, env, home, kept }) {
-  const last = kept?.launch;
-  if (typeof last?.isRead === "boolean" && input.turn_id && kept.turn === input.turn_id) return last;
-  const launch = runningLaunch();
-  if (!launch.isRead) return launch;
-  const isSame = last?.pid === launch.pid && last.address;
-  return { ...launch, address: isSame ? last.address : providerAddress({ env, home, profile: launch.profile, provider: sessionRun(transcript).provider }).address ?? "not read" };
+function launchOf({ input, sid, home, kept }) {
+  const isSameTurn = typeof kept?.launch?.isRead === "boolean" && input.turn_id && kept.turn === input.turn_id;
+  const launch = isSameTurn ? kept.launch : runningLaunch();
+  const start = readJson(startPath(home, sid));
+  return { ...launch, start: start && start.pid === launch.pid ? start : undefined };
 }
 
 /**
@@ -581,7 +581,7 @@ function measureCodex({ input, transcript, env, home, sid, now, compaction, prev
   const model = input.model ?? measured.model ?? prev?.model ?? undefined;
   const tokens = measured.tokens + Math.min(CODEX_RESULT_TOKENS, pendingToolTokens(input, measured.rows));
   const kept = prev?.codex;
-  const launch = launchOf({ input, transcript, env, home, kept });
+  const launch = launchOf({ input, sid, home, kept });
   let prefix = compaction ? undefined : kept?.prefix;
   const point = (prefixOf) => codexPoint({ env, home, cwd: input.cwd, transcript, model, window: measured.window, launch, prefix: prefixOf });
   const computed = point(() => (prefix ??= codexPrefixes(transcript).current));
@@ -676,4 +676,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { contextTokens, codexContextTokens, isCodexRollout, measureTranscript, pendingToolTokens, autoCompactThreshold, decide, isDead, isRetryable, markerPath, seenPath, enginePath, observedPath, armPoint, MAX_ATTEMPTS };
+module.exports = { contextTokens, codexContextTokens, isCodexRollout, measureTranscript, pendingToolTokens, autoCompactThreshold, decide, isDead, isRetryable, markerPath, seenPath, startPath, enginePath, observedPath, armPoint, writeJson, MAX_ATTEMPTS };

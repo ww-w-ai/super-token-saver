@@ -193,13 +193,26 @@ module. Read from Codex 0.177.1 and local rollouts:
   address, so `forkSettings` answers `{ args }` or `{ unusable: reason }`, and `reasonNotToSend` lists every reason. A
   state nobody thought of is a reason, never a pass: do not turn this into a list of what to refuse, four reviews
   each found a case missing from it. It needs a complete rollout, a provider that is not local, a command line
-  whose every option and `-c` key is on the lists of `codex-launch.js`, for a server a client whose code was read,
-  the session's own home, readable config files that give the provider the address of the session's start
-  (`providerAddress`, noted by the watcher when it first sees the session under this Codex), and no administrator's
-  setting above those of the run. Codex refuses an id it cannot find or a missing key. The marker fails without a
-  retry and `no-summary.log` beside it says why once per session. When Codex gets a new option, read its source,
-  then add it to a list: until then its sessions get no summary.
-- **What this cannot see:** an address edited between the start of Codex and the first message, another login during
+  whose every option and `-c` key is on the lists of `codex-launch.js`, the session's own home, the three things of the
+  table, and no administrator's setting above those of the run. The marker fails without a retry and `no-summary.log`
+  beside it says why once per session. When Codex gets a new option, read its source, then add it to a list: until
+  then its sessions get no summary.
+
+  | | known from | missing or different |
+  |---|---|---|
+  | address | the config files and `.env`. `scripts/codex-session-start.js` (SessionStart, and nothing else) notes a digest of what they say, with the pid of the Codex, in `<sid>.start.json`; the preparation compares it | no note, a note of another Codex, a file that cannot be read, another digest: nothing is sent, the log says why |
+  | login | the environment of the session's Codex process (`sessionEnvironment`), in which the run is started; `CODEX_API_KEY` only when its command is `exec` or `review`; else the saved login, which the run reads itself | environment not readable, or the login of a workload: nothing is sent, the log says why. No login or no key: Codex refuses before it sends, the log says why. Codex ended meanwhile: nothing is sent, the next hook tries again |
+  | client | the name in the rollout's first `session_meta`, for every session; it must be on `READABLE_CLIENTS` | another name or none: nothing is sent, the log says why |
+
+- **Never note the address anywhere else.** The first tool call can already have changed the config. A session that runs
+  when the plugin is updated has no note and gets no summary until Codex is started again. Resume, fork and `/clear`
+  read the config and run the hook, so they note it anew; a compaction runs the hook too but reads no config, and leaves
+  the note.
+- **Never start the run in the hook's environment.** Codex runs a hook through `$SHELL -lc`, and the profile can set keys,
+  tokens and proxies the session does not have. Only `PATH` and the plugin's own `SUPER_*` come from the hook. The
+  environment is handed to a process and never written down.
+- **What this cannot see:** an address edited between the start of Codex and the first message (the SessionStart hooks run
+  with that message), a provider that an organization's cloud config changes during the session, another saved login during
   the session, and a session begun in the terminal, the desktop app or the editor and then resumed by another
   program's server, because the rollout names the first client. Gate: the rows of `test-codex-compaction.js` (one for each reason)
   against `scripts/fixtures/fake-codex.js`, which decides as Codex does.

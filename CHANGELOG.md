@@ -20,23 +20,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The size of the conversation includes the results of the last tool calls. Over 898 requests of real sessions
   the median error fell from 1,175 tokens to 74. A picture or a sound counts as 2,000 tokens, as in Claude Code.
 - The summary is written by the provider and the model your session runs with, whatever set them: the config, the
-  command line, `/model` or the desktop app. The run that writes it has the session's window and no lower limit.
+  command line, `/model` or the desktop app. It uses the login of your session: an access token, an organization or a
+  proxy counts as your session has it, not as your shell profile sets it, and `CODEX_API_KEY` counts only in `codex exec`
+  and `codex review`, the commands that read it. The run that writes it has the session's window and no lower limit.
   Codex still shortens a conversation first that is already larger than the model's window.
-- Your conversation is sent for a summary only when the plugin could read where the session sends it. The plain
-  command, `codex exec`, a profile (`-p`), the desktop app and the editor extension are read. No summary is prepared
-  - on a local provider (`codex --oss`), or when the provider or its key is not found;
+- Your conversation is sent for a summary only when the plugin could read where the session sends it. A hook notes the
+  provider's address when a session starts, is resumed, forked or cleared. The terminal, `codex exec`, a profile (`-p`),
+  the desktop app and the editor extension are read. No summary is prepared
+  - when no address was noted. **A Codex session that was already running when you updated the plugin has none: it gets no
+    summary from the new version until you start Codex again and resume it.** If Codex asks you to allow the plugin's
+    hooks after the update, allow them: without the one at the start there is no summary;
+  - on a local provider (`codex --oss`), or when the provider, its key or a login is not found;
   - when the command line of Codex cannot be read, or holds an option or a `-c` key the plugin does not know or that
     can change the address, the login or the model catalog: `openai_base_url`, `chatgpt_base_url`, `model_providers`,
     `model_catalog_json`, `--ignore-user-config` and others. An option that a later Codex adds counts as unknown until
     the plugin knows it;
-  - when another program than those above runs Codex as a server;
-  - when a config file cannot be read, or gives the provider another address than at the start of the session;
+  - when the environment of Codex cannot be read, or holds the login of a workload (`OPENAI_IDENTITY_TOKEN_FILE` and
+    others);
+  - when another program than those above started the session, a remote control among them;
+  - when a config file or `.env` in the Codex home cannot be read, or what they say of the address or the login changed
+    since the start of the session. Any change of `.env` counts;
   - when an administrator's settings for Codex could make it shorten the conversation first.
 
   Codex's own summary stands then, and `~/.claude/super-token-saver-data/.super-compact/no-summary.log` names the
   reason once per session.
-- Three things are not noticed. An address you edit in the config after starting Codex and before your first message,
-  and another login while a session runs: the summary is then asked for with the new one. And another program that
+- Four things are not noticed. An address you edit in the config after starting Codex and before your first message,
+  and another login while a session runs: the summary is then asked for with the new one. The same holds for a provider
+  that your organization's cloud config changes meanwhile. And another program that
   goes on with a session you began in the terminal, the desktop app or the editor, and sets an address of its own: the
   summary is then asked for at the address of your config.
 - One thing stays different by choice: with no summary ready, Codex's own stands with the last 5% of the

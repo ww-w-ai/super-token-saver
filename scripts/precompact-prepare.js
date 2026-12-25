@@ -22,6 +22,7 @@ const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const { forkSettings } = require("./lib/codex-fork.js");
+const { sessionEnvironment } = require("./lib/codex-launch.js");
 const hostPaths = require("./lib/host-paths.js");
 
 const FORK_TIMEOUT_MS = 10 * 60_000;
@@ -29,8 +30,8 @@ const LAST_SEEN = "LAST SEEN:";
 /** The instruction asks for 80 characters; models overshoot. */
 const LAST_SEEN_MAX_CHARS = 400;
 const NO_SUMMARY_LOG = "no-summary.log";
-/** What Codex says when it does not know the provider, or the provider's key is not in the environment. */
-const PROVIDER_UNUSABLE = /Model provider `[^`]*` not found|Missing environment variable: `[^`]*`/;
+/** What Codex says, before it sends anything, when it has no such provider, no key for it, or no login. */
+const REFUSED_BY_CODEX = /Model provider `[^`]*` not found|Missing environment variable: `[^`]*`|Not logged in/;
 
 /**
  * The summary instruction, shared with hooks/super-compact.ts, which sends the same text when no
@@ -120,7 +121,7 @@ function main() {
   finish(marker, { ...base, status: "ready", summary: reply.summary, lastSeen: reply.lastSeen, ...fork.extra });
 }
 
-const spawnOptions = (cwd) => ({ cwd, env: process.env, encoding: "utf8", timeout: FORK_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
+const spawnOptions = (cwd, env = process.env) => ({ cwd, env, encoding: "utf8", timeout: FORK_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
 
 /**
  * The fork's own settings. verbose turns `--output-format json` into an array of events. Hooks
@@ -168,16 +169,21 @@ function forkClaude(sid, cwd) {
 /**
  * Codex: `codex exec fork` in a read-only sandbox. Exec options go before `fork` (after it they are
  * refused); --ephemeral keeps the fork out of the session list; -o writes the last reply to a file.
- * lib/codex-fork.js gives its settings, or { unusable } with the reason why the session is not sent.
+ * lib/codex-fork.js gives its settings, or { unusable } with the reason why the session is not sent. It runs in the
+ * session's own environment, never in that of the hook.
  */
 function forkCodex({ sid, transcript, cwd, marker, launch }) {
-  const settings = forkSettings({ env: process.env, home: hostPaths.homeDir(), transcript, launch });
+  const { env, unread } = launch?.pid ? sessionEnvironment(launch) : {};
+  // It could be read when the session started, so its Codex has ended: the session's next hook tries again.
+  if (unread && launch.start?.address) return { reason: unread };
+  // Without an environment forkSettings() always finds a reason: no address was noted.
+  const settings = forkSettings({ env: env ?? {}, home: hostPaths.homeDir(env), transcript, launch });
   if (settings.unusable) return settings;
   const lastMessage = `${marker}.codex-reply-${process.pid}.txt`;
   const run = spawnSync(
     process.env.SUPER_COMPACT_CODEX || "codex",
     ["exec", "--ephemeral", "-s", "read-only", "--skip-git-repo-check", "--json", ...settings.args, "-o", lastMessage, "fork", sid, SUMMARY_PROMPT],
-    { ...spawnOptions(cwd), input: "" },
+    { ...spawnOptions(cwd, env), input: "" },
   );
   let text;
   try { text = fs.readFileSync(lastMessage, "utf8"); } catch { /* reported below */ }
@@ -185,7 +191,7 @@ function forkCodex({ sid, transcript, cwd, marker, launch }) {
   const usage = codexUsage(run.stdout);
   if (text === undefined || run.status !== 0) {
     const said = `${run.stderr ?? ""}\n${codexError(run.stdout) ?? ""}`;
-    const unusable = PROVIDER_UNUSABLE.exec(said)?.[0];
+    const unusable = REFUSED_BY_CODEX.exec(said)?.[0];
     return unusable ? { unusable } : { reason: run.error?.message || said.trim().slice(-500) || `exit ${run.status}` };
   }
   return { text, extra: { cacheReadTokens: usage?.cached_input_tokens, inputTokens: usage?.input_tokens } };

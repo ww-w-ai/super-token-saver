@@ -20,9 +20,16 @@
  * every other state. A state it does not know is a reason, never a pass. Codex itself refuses a provider id it
  * cannot find and one whose key is not in the environment (precompact-prepare.js).
  *
- * What cannot be seen here: an edit of the address between the start of the session and the person's first message;
- * another login during the session, which the run takes; and that another program's server goes on with a session
- * begun by one of READABLE_CLIENTS, because the rollout names the first.
+ * Known from, and without it nothing is sent:
+ *   address  the config files and `.env`, by a digest that codex-session-start.js notes when the session starts; the
+ *            run reads the same files, so the digest must still be the same
+ *   login    the environment of the session's Codex and its command (codex-launch.js), else the saved login
+ *   client   the rollout, and it must be one of READABLE_CLIENTS
+ *
+ * What cannot be seen here: an edit of the address between the start of Codex and the person's first message, because
+ * Codex runs the hooks of the start with that message; another saved login during the session, which the run takes;
+ * a provider that an organization's cloud config changes meanwhile, which lies in no file; and that another program
+ * goes on with a session begun by one of READABLE_CLIENTS, because the rollout names the first.
  */
 
 const { createHash } = require("crypto");
@@ -39,13 +46,19 @@ const { isUnderstood, statements } = require("./toml.js");
 const LOCAL_PROVIDERS = new Set(["ollama", "lmstudio"]);
 
 /**
- * The programs that use a Codex server and leave an address readable, by the name the rollout gives them. The
- * terminal hands on a fixed list of settings without an address (tui launch_overrides.rs). The desktop app and the
- * editor extension put an address on the server's command line, or under a provider id of their own that Codex does
- * not find in the config (read in the desktop app, which holds the code of both). Any other program could set one
- * for a known id, and no file would say so.
+ * The programs that leave an address readable, by the name the rollout gives them. `codex exec` and the terminal take
+ * it from the config and the command line; to a server the terminal hands a fixed list of settings without an address
+ * (tui launch_overrides.rs). The desktop app and the editor extension put an address on the server's command line, or
+ * under a provider id of their own that Codex does not find in the config (seen in the texts inside the desktop app,
+ * which holds the code of both; neither is open source). Any other program could set one for a known id, and no file
+ * would say so.
  */
-const READABLE_CLIENTS = new Set(["codex-tui", "Codex Desktop", "codex_vscode"]);
+const READABLE_CLIENTS = new Set(["codex_exec", "codex-tui", "Codex Desktop", "codex_vscode"]);
+
+const NOT_NOTED = "no address was noted when the session started: start Codex again, and allow the plugin's hooks if Codex asks";
+
+/** The settings that say the address of the built-in provider, and which login is used and where it is read. */
+const ADDRESS_AND_LOGIN = new Set(["openai_base_url", "chatgpt_base_url", "forced_login_method", "forced_chatgpt_workspace_id", "cli_auth_credentials_store"]);
 
 /** What an administrator's config sets above the options of the run. */
 const ABOVE_THE_RUN = new Set([...COMPACTION_KEYS, "model_provider", "model_context_window", "model_catalog_json"]);
@@ -98,17 +111,20 @@ function settingsText(file) {
 }
 
 /**
- * Where the config files put the provider: { address }, a digest of every setting that says it, or { unread }, the
- * file that could not be read. The run reads the same files, so a session goes where its run goes as long as the
- * digest is that of its start.
+ * Where the config files put the provider: { address }, a digest of its id and of every setting that says its address
+ * or the login, or { unread }, the file that could not be read. The run reads the same files, so it goes where the
+ * session goes as long as the digest is that of the start. `.env` counts as a whole: Codex loads it into its
+ * environment, and a proxy, an organization or the provider's key can stand there.
  */
 function providerAddress({ env, home, profile, provider }) {
-  const { below, managed, requirements } = configFiles({ env, codexHome: hostPaths.codexHome(env, home), profile });
-  const said = [];
+  const codexHome = hostPaths.codexHome(env, home);
+  const { below, managed, requirements } = configFiles({ env, codexHome, profile });
+  const said = [provider];
+  try { said.push(fs.readFileSync(path.join(codexHome, ".env"), "utf8")); } catch (err) { if (err.code !== "ENOENT") return { unread: ".env" }; }
   for (const file of [...below, managed, requirements]) {
     const toml = settingsText(file);
     if (toml === undefined) return { unread: path.basename(file) };
-    const isAddress = ([first, id]) => /^(openai|chatgpt)_base_url$/.test(first) || (first === "model_providers" && (id === undefined || id === provider));
+    const isAddress = ([first, id]) => ADDRESS_AND_LOGIN.has(first) || (first === "model_providers" && (id === undefined || id === provider));
     said.push(statements(toml).filter((s) => isAddress(s.path)).map((s) => [s.path, s.value]));
   }
   if (profile && !fs.existsSync(below[below.length - 1])) return { unread: path.basename(below[below.length - 1]) };
@@ -135,20 +151,22 @@ function reasonNotToSend({ env, home, transcript, launch, run }) {
   if (!run.provider || !run.model || !run.window) return "the rollout does not name the provider, the model and the window of the session";
   if (LOCAL_PROVIDERS.has(run.provider)) return `the session runs on the local provider ${run.provider}`;
   if (launch?.isRead !== true) return launch?.unread ?? NOT_FOUND;
-  if (launch.isServer && !READABLE_CLIENTS.has(run.client)) return `the program that runs Codex (${run.client ?? "without a name"}) can set an address that no file names`;
+  if (!READABLE_CLIENTS.has(run.client)) return `the program that runs Codex (${run.client ?? "without a name"}) can set an address that no file names`;
+  if (!launch.start) return NOT_NOTED;
+  if (launch.start.unread) return launch.start.unread;
   const lies = hostPaths.codexHomeOf(transcript);
   if (!lies || real(lies) !== real(hostPaths.codexHome(env, home))) return "the session does not lie in the Codex home its settings come from";
   const { address, unread } = providerAddress({ env, home, profile: launch.profile, provider: run.provider });
   if (unread) return `${unread} could not be read`;
-  if (address !== launch.address) return "the config does not give the provider the address it had when the session started";
+  if (address !== launch.start.address) return "what the config files or .env say of the provider's address or the login changed since the session started";
   if (isManaged({ env, home })) return "an administrator's settings for Codex can make it shorten the conversation first";
   return undefined;
 }
 
 /**
  * The one answer to whether the session is sent: { args }, the options that stand before `fork`, or { unusable }, the
- * reason why it gets no summary. `launch` is what the command line of its Codex said (codex-launch.js), with the
- * `address` providerAddress() gave when the session was first seen.
+ * reason why it gets no summary. `launch` is what the command line of its Codex said (codex-launch.js), with `start`,
+ * what codex-session-start.js noted under this Codex; `env` is sessionEnvironment()'s.
  */
 function forkSettings({ env, home, transcript, launch }) {
   const run = sessionRun(transcript);
