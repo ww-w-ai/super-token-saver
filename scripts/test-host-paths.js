@@ -109,7 +109,10 @@ fs.writeFileSync(path.join(CHOME, "config.toml"), "model_auto_compact_token_limi
 const rollout = path.join(CHOME, "sessions", "r.jsonl");
 fs.mkdirSync(path.dirname(rollout));
 fs.writeFileSync(rollout, [row({ type: "session_meta", payload: { id: "s-codex" } }), row({ type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { input_tokens: 80000, output_tokens: 0 }, model_context_window: 400000 } } })].join("\n") + "\n");
-check("CODEX_HOME: its config decides", watch("s-codex", rollout, { CODEX_HOME: CHOME }).said === "armed" && watch("s-codex2", rollout, {}).said === "below");
+check("the home a rollout lies in decides, whatever CODEX_HOME says", ["s-codex", "s-codex2"].every((sid, i) => watch(sid, rollout, i ? { CODEX_HOME: path.join(ROOT, "other") } : {}).said === "armed"));
+const loose = path.join(ROOT, "loose.jsonl");
+fs.copyFileSync(rollout, loose);
+check("a rollout outside every home: the config of CODEX_HOME decides", watch("s-codex3", loose, { CODEX_HOME: CHOME }).said === "armed" && watch("s-codex4", loose, {}).said === "below");
 
 fs.rmSync(ROOT, { recursive: true, force: true });
 console.log(failures ? `\n${failures} failed` : "\nall passed");
