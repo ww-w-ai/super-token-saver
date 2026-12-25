@@ -181,8 +181,9 @@ module. Read from Codex 0.177.1 and local rollouts:
   33,000 is no part of it. No window reported means no point, and nothing starts.
 - **The size** counts from the `token_usage_record` of the last response. `token_count` is written only after
   the results of that response's calls and does not hold them (median error 1,175 tokens, now 74, over 898
-  requests). The rows behind it count by their JSON, but a picture by `IMAGE_TOKENS`, as on Claude Code: its
-  base64 counted as up to 925,000 tokens and started the summary far too early.
+  requests). The rows behind it count by their JSON, but a picture by `IMAGE_TOKENS`: its base64 counted as up
+  to 925,000 tokens and started the summary far too early. On both hosts all that is counted by its JSON goes
+  through `jsonTokens`; a new shape that holds base64 is added to `isPicture`, nowhere else.
 - **What cannot be the same without a module:** Codex's own summary stays beside ours and cannot be read; our
   parts are one developer message of text, not messages; with no summary ready none is written, Codex's stands
   and the last 5% comes back.

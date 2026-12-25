@@ -83,14 +83,16 @@ const observedPath = (home) => path.join(dataDir(home), "observed-thresholds.jso
 const rough = (text) => Math.round(String(text ?? "").length / 4);
 
 /**
- * What holds a picture or a file as base64: Claude Code's blocks and those of tool results over MCP, then
- * Codex's. Its length says nothing of what the model pays, so each counts as IMAGE_TOKENS; Codex's own
- * estimate of a picture is 1,843 (RESIZED_IMAGE_BYTES_ESTIMATE, 7,373 bytes at 4 a token).
+ * What holds a picture or a file as base64: Claude Code's blocks and those of tool results over MCP, the PDF
+ * its Read hands to a hook, then Codex's. Its length says nothing of what the model pays, so each counts as
+ * IMAGE_TOKENS; Codex's own estimate of a picture is 1,843 (RESIZED_IMAGE_BYTES_ESTIMATE, 7,373 bytes at 4 a token).
  */
-const PICTURE_TYPES = new Set(["image", "document", "input_image", "image_generation_call"]);
-const isPicture = (value) => PICTURE_TYPES.has(value?.type);
+const PICTURE_TYPES = new Set(["image", "document", "pdf", "input_image", "image_generation_call"]);
 
-/** A value by the length of its JSON, the pictures anywhere in it by IMAGE_TOKENS each. */
+/** Two results of Claude Code's tools say it without a type: Bash that printed a picture, and a plot in a notebook's cell. */
+const isPicture = (value) => PICTURE_TYPES.has(value?.type) || value?.isImage === true || typeof value?.image_data === "string";
+
+/** A value by the length of its JSON, the pictures anywhere in it by IMAGE_TOKENS each. All that is counted by its JSON goes through here. */
 function jsonTokens(value) {
   let pictures = 0;
   const json = JSON.stringify(value, (_, v) => {
@@ -111,7 +113,7 @@ function blockTokens(block) {
     case "tool_use": return rough((block.name ?? "") + JSON.stringify(block.input ?? {}));
     case "thinking": return rough(block.thinking);
     case "redacted_thinking": return rough(block.data);
-    default: return rough(JSON.stringify(block));
+    default: return jsonTokens(block);
   }
 }
 
@@ -136,7 +138,7 @@ function attachmentTokens(a) {
     if (!CONTEXT_HOOK_EVENTS.has(a.hookEvent) || !a.content) return 0;
     return rough(`<system-reminder>\n${a.hookName} hook success: ${a.content}\n</system-reminder>`);
   }
-  return rough(JSON.stringify(a));
+  return jsonTokens(a);
 }
 
 /** One transcript row's share of the API request, by the engine's rough rules; 0 for non-API rows. */
@@ -312,8 +314,8 @@ function measureTranscript(transcript, measure = contextTokens) {
   }
 }
 
-/** The PostToolUse result is not in the transcript yet; `sizeOf` estimates it unless a row already carries it. */
-function pendingToolTokens(input, rowsAfterAnchor, sizeOf = (value) => rough(JSON.stringify(value))) {
+/** The size of the PostToolUse result, which is not in the transcript yet; 0 when a row already carries it. */
+function pendingToolTokens(input, rowsAfterAnchor) {
   if (input.hook_event_name !== "PostToolUse" || input.tool_response === undefined) return 0;
   const id = input.tool_use_id;
   const written = id && rowsAfterAnchor.some((r) =>
@@ -321,7 +323,7 @@ function pendingToolTokens(input, rowsAfterAnchor, sizeOf = (value) => rough(JSO
     (r.payload?.call_id === id && /_output$/.test(r.payload.type ?? "")));
   if (written) return 0;
   const resp = input.tool_response;
-  return typeof resp === "string" ? rough(resp) : sizeOf(resp);
+  return typeof resp === "string" ? rough(resp) : jsonTokens(resp);
 }
 
 // ───────────────────────────── threshold ─────────────────────────────
@@ -546,7 +548,7 @@ function measureClaude({ input, transcript, env, home, sid, now, compaction }) {
 function measureCodex({ input, transcript, env, home, sid, now, compaction, prev }) {
   const measured = measureTranscript(transcript, codexContextTokens);
   const model = input.model ?? measured.model ?? prev?.model ?? undefined;
-  const tokens = measured.tokens + Math.min(CODEX_RESULT_TOKENS, pendingToolTokens(input, measured.rows, jsonTokens));
+  const tokens = measured.tokens + Math.min(CODEX_RESULT_TOKENS, pendingToolTokens(input, measured.rows));
   const kept = prev?.codex;
   const launch = kept?.launch && input.turn_id && kept.turn === input.turn_id ? kept.launch : runningLaunch();
   let prefix = compaction ? undefined : kept?.prefix;

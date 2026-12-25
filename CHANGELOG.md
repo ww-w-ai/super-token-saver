@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A compaction of a subagent no longer uses the summary prepared for its parent.
 - Codex still writes its own summary, which stands beside this one: a plugin cannot replace it there.
 
+### Fixed
+
+- In Claude Code a picture, a PDF or a plot in a notebook that a tool has just read, and a picture you send
+  while Claude works, no longer start the summary too early. Each was counted by the length of its file data;
+  it counts as 2,000 tokens now.
+
 ## [3.10.2] - 2026-12-26
 
 ### Changed: more room after a compaction in Claude Code
