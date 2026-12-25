@@ -51,6 +51,9 @@ const MAX_EXCHANGES = 5;
 /** The spans between compactions that are searched for them before the whole file is. */
 const RECENT_SPANS = 4;
 
+/** A question a compaction put back after its reply had come (hooks/super-compact.ts, HANDLED). */
+const REPLIED_MARK = /^(?:\[L\d+\] )?\(already handled\) /;
+
 const collapse = (text) => text.replace(/\s+/g, " ").trim();
 
 const onlyToolResults = (content) =>
@@ -117,6 +120,8 @@ function exchangesIn(feed, isMidFile) {
   const exchanges = [];
   /** The response whose text answered last: a tool call that follows in it takes the answer back. */
   let answeredBy = null;
+  /** Whether the last message of the person is a built one that carries REPLIED_MARK. */
+  let isReplied = false;
   feed((json, line) => {
     if (!json.includes(BOUNDARY_MARK) && !isTalkLine(json)) return;
     const obj = parseRow(json);
@@ -125,6 +130,7 @@ function exchangesIn(feed, isMidFile) {
     const last = exchanges[exchanges.length - 1];
     const typed = typedText(record);
     if (typed) {
+      isReplied = record !== obj && REPLIED_MARK.test(textBlocks(obj.message.content).trim());
       if (last && !last.answer) last.person.push({ line, text: typed });
       else exchanges.push({ person: [{ line, text: typed }] });
       if (exchanges.length > MAX_EXCHANGES) exchanges.shift();
@@ -137,8 +143,9 @@ function exchangesIn(feed, isMidFile) {
       return;
     }
     const text = textBlocks(content).trim();
-    // The host writes its own lines (an API error) as <synthetic>; a rebuilt answer is one too, freed of its marks.
-    if (!text || (model === "<synthetic>" && record === obj)) return;
+    // The host writes its own lines (an API error) as <synthetic>; a rebuilt answer is one too. Freed of its marks
+    // it is another record. One built without marks counts only below a question marked as replied to.
+    if (!text || (model === "<synthetic>" && record === obj && !(isCopy.isPlainReply && isReplied))) return;
     if (!last.answer) {
       last.answer = { line, text };
       answeredBy = id;

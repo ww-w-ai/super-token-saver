@@ -176,7 +176,8 @@ beside it.
    across earlier compactions, so a rebuild never has to be read back.
 3. Everything behind the boundary, verbatim, tool results included.
 
-The boundary is the first message past `coveredLine`. It moves back only to the call of a tool result that
+The boundary is behind the last message known to be covered (`coveredLine`): one whose transcript row is not
+found counts as not covered. It moves back only to the call of a tool result that
 arrived behind it (`verbatimStart`). Replayed on 12 compactions of one autonomous session: 100K tokens put
 back before, 42K now, of which 26K are the tool traffic behind the boundary.
 With no prepared summary the boundary is the start of the last 5% of the conversation and the module
@@ -185,9 +186,11 @@ the older half carried as a continuation summary). When that fails too it return
 untouched and writes no handled marker.
 
 - **A restored past user message must never read as a new request.** The exchanges of point 2 are real
-  `user` messages, so an answered one carries `(already handled)`; one without an answer has no mark and is
-  the request being worked on, as the summary message says. The hook restore and `restore.js` open with the
-  same statement. A restore path without it made the model re-run old user turns after an auto-compact.
+  `user` messages, so one that got a reply carries `(already handled)`. The mark cannot know whether the work is
+  finished ("started" is a reply too), so the summary message says that the summary's open requests go on and
+  the rest is history. One without a reply has no mark and is the request being worked on. The hook restore
+  and `restore.js` open with the same statement. A restore path without it made the model re-run old user
+  turns after an auto-compact.
 - **Messages sent while the assistant works are attachments, which the engine leaves out of what it hands
   the mod.** It writes one again by itself only behind the first verbatim message. So a summary written at
   the compaction gets them in its request (`withQueued`), and one that stands between `coveredLine` and the

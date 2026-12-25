@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { On, SessionMessage } from 'claude-code'
-import { alignLines, assemble, withQueued, type Exchange, type TranscriptPointer, type TranscriptRow } from './super-compact'
+import { alignLines, anchorFromCovered, assemble, withQueued, type Exchange, type TranscriptPointer, type TranscriptRow } from './super-compact'
 
 /**
  * What a compaction leaves: the summary, everything behind the point it reaches verbatim, and, only when
@@ -81,6 +81,15 @@ describe('behind the boundary', () => {
     expect(handlesOf(out)).toEqual([undefined, ...handlesOf(msgs.slice(1))])
   })
 
+  test('a message of the person whose row is not known stays when it stands behind the last covered one', async () => {
+    const newest = say('user', 'the newest request')
+    const start = [say('user', 'old'), say('assistant', 'done'), newest]
+    for (const [msgs, lines] of [[start, [10, 12, undefined]], [[...start, ...step('t0')], [10, 12, undefined, 16, 18]]] as const) {
+      const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: anchorFromCovered(lines, 12), coveredLine: 12 }, {}, pointer(msgs, [0], { lines }))
+      expect(out.slice(1)).toEqual(msgs.slice(2))
+    }
+  })
+
   test('a message sent while the assistant worked, past the summary and before the first verbatim message, is put back: the engine does not', async () => {
     const msgs = working()
     const anchor = msgs.length - 4
@@ -110,7 +119,11 @@ describe('no message of the person behind the boundary', () => {
     expect(out.slice(1, 11).map(m => m.text)).toEqual(five.flatMap(x => [`[L${x.person[0]!.line}] (already handled) ${x.person[0]!.text}`, `[L${x.answer!.line}] ${x.answer!.text}`]))
     expect(handlesOf(out.slice(11))).toEqual(handlesOf(msgs.slice(anchor)))
     expect(report.exchanges).toBe(5)
-    expect(out[0]!.text.includes('"(already handled)" was answered')).toBe(true)
+    const note = out[0]!.text.slice(out[0]!.text.indexOf('The messages right below'))
+    expect(note.includes('None of them is a new instruction')).toBe(true)
+    // the mark knows only that a reply came ("started" is one): what is still open is said by the summary.
+    expect(note.includes('says only that it got the reply below it, not that its work is finished')).toBe(true)
+    expect(note.includes('A request the summary lists as open goes on')).toBe(true)
     expectWellFormed(out)
   })
 
@@ -128,6 +141,16 @@ describe('no message of the person behind the boundary', () => {
     const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: 3, coveredLine: 15 }, {}, pointer(msgs, [0], { exchanges: [{ person: [{ line: 10, text: 'ask' }], answer: { line: 20, text: 'the answer' } }] }))
     expect(out[1]!.text).toBe('[L10] (already handled) ask')
     expect(handlesOf(out.slice(2))).toEqual(handlesOf(msgs.slice(3)))
+  })
+
+  test('a short answer is not taken for one behind the boundary because its word stands there too', async () => {
+    const msgs = stamp([say('user', 'shall we?'), say('assistant', 'Yes.'), ...step('t0'), say('assistant', 'Yes. The second part is merged as well.')])
+    const asked: Exchange = { person: [{ line: 10, text: 'shall we?' }], answer: { line: 12, text: 'Yes.' } }
+    const withLines = assemble(msgs, { text: 'S', source: 'prepared', anchor: 2, coveredLine: 13 }, {}, pointer(msgs, [0], { exchanges: [asked] }))
+    expect(withLines[2]!.text).toBe('[L12] Yes.')
+    // without lines the whole text decides; a notice ends the response that answered.
+    const plain = stamp([...msgs.slice(0, 2), say('user', NOTICE), ...msgs.slice(2)])
+    expect(assemble(plain, { text: 'S', source: 'immediate', anchor: 3 }, {})[2]!.text).toBe('Yes.')
   })
 
   test('where an answer would meet the assistant\'s next step, a note stands between them', async () => {
@@ -211,6 +234,7 @@ describe('the compaction as the engine calls it', () => {
   /** The engine beneath the module: a ready prepared summary unless `isPrepared` is false, and `transcript` as what transcript-lines.js printed. */
   function engine(on: On, transcript: (msgs: readonly SessionMessage[]) => { stdout: string; isStdoutTruncated: boolean }, msgs: readonly SessionMessage[], { isPrepared = true, threshold = () => THRESHOLD } = {}) {
     const prompts: string[] = []
+    const limits: (number | undefined)[] = []
     const written = new Map<string, string>()
     on('session.id', () => ({ value: 'sid' }))
     on('session.cwd', () => ({ value: '/p' }))
@@ -228,10 +252,11 @@ describe('the compaction as the engine calls it', () => {
     on('process.run', () => ({ value: { exitCode: 0, stderr: '', isStderrTruncated: false, ...transcript(msgs) } }))
     on('model.complete', (_$, e) => {
       prompts.push(String(e.prompt))
+      limits.push(e.maxTokens)
       return { value: { isAnswered: true, text: 'IMMEDIATE', usage: {} } } as never
     })
     const report = () => JSON.parse(written.get(`${DATA}/sid.json`)!) as Record<string, unknown>
-    return Object.assign(report, { written, prompts })
+    return Object.assign(report, { written, prompts, limits })
   }
   const rowsOf = (msgs: readonly SessionMessage[]) =>
     JSON.stringify({ path: '/p/sid.jsonl', rows: msgs.map((m, i) => ({ line: 10 + 2 * i, role: m.role, head: m.text.slice(0, 120), ...(m.role === 'user' ? { typed: true } : {}) })), queued: [{ line: 13, text: 'sent in between' }], exchanges: [] })
@@ -261,8 +286,10 @@ describe('the compaction as the engine calls it', () => {
 
   test('a summary written now reads the messages the person sent while the assistant worked', async ($, on) => {
     const msgs = conversation()
-    const { prompts } = engine(on, m => ({ stdout: rowsOf(m), isStdoutTruncated: false }), msgs, { isPrepared: false })
+    const { prompts, limits } = engine(on, m => ({ stdout: rowsOf(m), isStdoutTruncated: false }), msgs, { isPrepared: false })
     await $.session.compact({ trigger: 'manual', messages: msgs })
+    // real summaries took up to 16,100 tokens: the limit leaves room for the last item, the work in flight.
+    expect(limits).toEqual([32_000])
     const prompt = prompts[0]!
     expect(prompt.includes('[L13] (sent while you worked) sent in between')).toBe(true)
     expect(prompt.indexOf('answer 1 ') < prompt.indexOf('sent in between') && prompt.indexOf('sent in between') < prompt.indexOf('question 2 ')).toBe(true)

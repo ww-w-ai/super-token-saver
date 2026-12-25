@@ -1,7 +1,7 @@
 /**
  * What the person saw in a transcript, and how a restore fits it into its room. Shared by
  * preprocess.js, restore.js, restore-ledger.js and transcript-lines.js; the limits themselves are in
- * visible-limits.js. The super-compact module applies the same rule to the engine's own messages.
+ * visible-limits.js. The super-compact module has its own rule: it puts back only what its summary does not cover.
  */
 
 const LIMITS = require("./visible-limits.js");
@@ -93,6 +93,9 @@ const headKey = (role, text) => `${role}\u0000${text.replace(/\s+/g, " ").trim()
  *     without marks, `<synthetic>`, its start).
  * Anything else stays. In a session forked after a compaction the originals are in the other file, and
  * the built message is all there is: `filter.record` is then the record with its text freed of the marks.
+ * `filter.isPlainReply` tells a reply built without marks from the host's own `<synthetic>` lines, by the row
+ * alone: it stands among the copies, and has neither the flag of an API error nor the `msg_` id of a turn
+ * the host closed without a reply.
  *
  * `isMidFile`: the reading starts at a boundary with originals before it, which this filter has not seen.
  * Every built or older row behind that boundary is then a copy.
@@ -105,6 +108,7 @@ function copyFilter({ isMidFile = false } = {}) {
   let boundaries = 0;
   const filter = (obj) => {
     filter.record = obj;
+    filter.isPlainReply = false;
     if (isBoundary(obj)) {
       boundaries++;
       boundaryTs = obj.timestamp || "";
@@ -121,12 +125,14 @@ function copyFilter({ isMidFile = false } = {}) {
     const head = headKey(role, built === null ? text : built);
     const older = Boolean(boundaryTs && obj.timestamp && obj.timestamp < boundaryTs);
     const isUnseenCopy = isMidFile && boundaries === 1 && behind;
+    const isSynthetic = role === "assistant" && message.model === "<synthetic>";
     let copy = false;
     if (built !== null) {
       copy = built === "" || heads.has(head) || isUnseenCopy;
       if (!copy) filter.record = { ...obj, type: role, message: { ...message, content: built } };
     } else if (behind && older) {
-      copy = isUnseenCopy || seen.has(key) || (role === "assistant" && message.model === "<synthetic>" && heads.has(head));
+      copy = isUnseenCopy || seen.has(key) || (isSynthetic && heads.has(head));
+      filter.isPlainReply = isSynthetic && !obj.isApiErrorMessage && !String(message.id).startsWith("msg_");
     } else if (behind && !obj.isMeta && !text.startsWith(SUMMARY_HEAD)) {
       behind = false;
     }

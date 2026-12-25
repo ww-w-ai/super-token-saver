@@ -48,10 +48,15 @@ function longTurn(steps: number, resultChars: number, quiet = false): SessionMes
   return msgs
 }
 
-test('anchorFromCovered is the first message whose line is past coveredLine', async () => {
-  expect(anchorFromCovered([10, 12, undefined, 16], 12)).toBe(3)
+test('anchorFromCovered is behind the last message known to be covered: one without a line is not dropped', async () => {
+  // was 3: the third message is neither in the summary nor behind it, and nothing else would bring it back.
+  expect(anchorFromCovered([10, 12, undefined, 16], 12)).toBe(2)
+  expect(anchorFromCovered([10, 12, undefined], 12)).toBe(2)
+  expect(anchorFromCovered([10, undefined, 12, 16], 12)).toBe(3)
   expect(anchorFromCovered([10, 12, 14], 20)).toBe(3)
-  expect(anchorFromCovered([undefined, 50], 10)).toBe(1)
+  expect(anchorFromCovered([undefined, 50], 10)).toBe(0)
+  // a tool row out of order: the message on line 30 is past the summary, whatever stands behind it.
+  expect(anchorFromCovered([10, 26, 30, 28, 32], 28)).toBe(2)
   expect(anchorFromCovered([], 10)).toBe(0)
 })
 
@@ -103,6 +108,15 @@ test('the immediate summary drops the LAST SEEN line the instruction asks for', 
 
   expect(await summarizeMessages(exchanges(3), 'INSTRUCTION', complete, report)).toBe('## A\nold\n## B\nnew')
   expect(report.immediateRequests).toBe(1)
+  expect(report.immediateCut).toBe(undefined)
+})
+
+test('a summary without its closing line was cut, and the report says so', async () => {
+  const report: Record<string, unknown> = {}
+  const complete: Complete = async () => answered('## A\nold\n## B\n- work in fli')
+
+  expect(await summarizeMessages(exchanges(3), 'INSTRUCTION', complete, report)).toBe('## A\nold\n## B\n- work in fli')
+  expect(report.immediateCut).toBe(true)
 })
 
 test('a request refused as too long is split, the older half carried as a continuation summary', async () => {

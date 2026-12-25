@@ -115,6 +115,11 @@ check("the newest five are taken, from the newest spans alone", late.length === 
 same("in a session forked after a compaction the built messages are the originals", [...compaction([person("[L90] (already handled) q1"), text("s", "[L91] to q1", "<synthetic>")]), person("new")], ["3:q1=>4:to q1", "5:new=>open"]);
 // A rebuild that could not read the transcript has no [L{n}]: the replies stand plain, as <synthetic>.
 same("in a fork of a session whose rebuild had no pointers, an answered question stays answered", [...compaction([person("(already handled) q1"), text("s", "to q1", "<synthetic>"), person("(already handled) q2"), text("s", "to q2", "<synthetic>")])], ["3:q1=>4:to q1", "5:q2=>6:to q2"]);
+const apiError = { ...text("s", "API Error", "<synthetic>"), isApiErrorMessage: true };
+same("there a host's line is no answer, and texts below a question without the mark do not answer it", [
+  ...compaction([person("(already handled) q1"), apiError, text("msg_1", "No response requested.", "<synthetic>"), text("s", "to q1", "<synthetic>"), person("q2"), text("s", "line 1", "<synthetic>")]),
+], ["3:q1=>6:to q1", "7:q2=>open"]);
+same("nor is a host's line written after the compaction", [...compaction([person("(already handled) q1")]), text("s", "a host line", "<synthetic>"), text("w", "working")], ["3:q1=>5:working"]);
 
 const elsewhere = run([SID, "/some/other/cwd"]);
 check("session under another project dir is found by id", elsewhere.code === 0 && JSON.parse(elsewhere.out).path === parsed.path, elsewhere.err);

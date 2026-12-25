@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A message you sent while Claude worked is known to a summary written at the compaction, and one sent just
   after a prepared summary began is no longer lost.
 - The result of a tool that was still running when the summary began comes back with its call.
+- A message whose place in the transcript is not found is kept, and a summary written at the compaction has
+  room for 32,000 tokens instead of 16,000, so its last part, the work in flight, is not cut off.
 
 ## [3.10.1] - 2026-12-26
 

@@ -14,7 +14,7 @@ The plugin automatically reduces token waste and keeps session context bounded. 
 
 | Feature | What happens | Impact |
 | ------- | ------------ | ------ |
-| 🗜️ super-compact | Prepares a continuation summary in the background and brings back what you and Claude said, word for word | Bounded sessions and preserved context without waiting for auto-compact |
+| 🗜️ super-compact | Prepares a continuation summary in the background that keeps your open requests and decisions in your own words | Bounded sessions and preserved context without waiting for auto-compact |
 | 🧠 Session Architect | Hands heavy work to SubTasks (37.5% cheaper cache) and bundles tool calls to cut round-trips | Smaller context, fewer round-trips, lower bills |
 | 🪶 Concise Mode | Trims the padding from responses and keeps the substance | Fewer output tokens per reply |
 | 🔄 /s-continue | Replaces /compact. Zero LLM calls, zero cost, zero information loss. Restores **Codex** sessions too | Free context restoration in both tools |
@@ -73,9 +73,9 @@ To remove the 2,200 hidden tokens in CC's built-in git instructions ([details](#
 
 **New in v3.8.0.** Keep working while your next continuation is prepared.
 
-When 10% of Claude Code's auto-compact threshold is left (at least 30,000 tokens), a background fork pre-writes a continuation summary while you work. When compaction fires, the prepared summary, bounded near 10,000 tokens, replaces the engine's lossy summary. Everything said and done after the point it reaches stays word for word, tool traffic included. What the summary covers is not repeated beside it, so the session starts with more room. During an autonomous run, when you typed nothing after that point, your last five exchanges come back whole as well, each with an `[L{n}]` pointer to its line in the transcript.
+When 10% of Claude Code's auto-compact threshold is left (at least 30,000 tokens), a background fork pre-writes a continuation summary while you work. When compaction fires, the prepared summary, about 13,000 to 16,000 tokens in a long session, replaces the engine's lossy summary. Everything said and done after the point it reaches stays word for word, tool traffic included. What the summary covers is not repeated beside it, so the session starts with more room. During an autonomous run, when you typed nothing after that point, your last five exchanges come back whole as well, each with an `[L{n}]` pointer to its line in the transcript.
 
-The session restarts small instead of ballooning: about 96,000 tokens in the median, simulated over 88 compactions of one very long session with a 367,000-token threshold. The summary is ready ahead of time, so you don't wait for auto-compact. Bounding the session while retaining context saves tokens and makes long sessions convenient.
+The session restarts small instead of ballooning: the plugin puts back about 42,000 tokens, replayed on 12 compactions of one long autonomous session. The summary is ready ahead of time, so you don't wait for auto-compact. Bounding the session while retaining context saves tokens and makes long sessions convenient.
 
 The summary carries into the next session through `/s-continue`. Codex sessions are handled the same way through after-compact restore. It's automatic, needs zero configuration, and falls back to Claude Code's own compaction if anything goes wrong.
 

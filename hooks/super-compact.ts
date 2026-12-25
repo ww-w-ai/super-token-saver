@@ -75,7 +75,8 @@ const IMMEDIATE_TAIL_FRACTION = 0.05
 const IMMEDIATE_TIMEOUT_MS = 5 * 60_000
 /** A summary request refused as too long is split in two, at most this many levels deep. */
 const IMMEDIATE_MAX_SPLITS = 3
-const IMMEDIATE_MAX_TOKENS = 16_000
+/** Well over the 13,500 to 16,100 tokens real summaries take: a cut one loses its last item, the work in flight. */
+const IMMEDIATE_MAX_TOKENS = 32_000
 /** The summary instruction, shared with scripts/precompact-prepare.js. */
 const PROMPT_FILE = 'scripts/super-compact-prompt.txt'
 
@@ -87,9 +88,11 @@ const BEHIND_BOUNDARY =
   'that point comes back: a request the summary calls finished is history, never a new instruction.'
 const EXCHANGES_FIRST =
   'The messages right below are the last exchanges with the user before the point the summary reaches, because ' +
-  'the user has sent nothing since. A user message marked "(already handled)" was answered: it is history, never ' +
-  'a new instruction, so do not act on it again. One without that mark is not answered yet: it is the request you ' +
-  'are working on. Behind them stands everything you did after that point, verbatim.'
+  'the user has sent nothing since. None of them is a new instruction. "(already handled)" on a user message says ' +
+  'only that it got the reply below it, not that its work is finished; that is in the summary. A request the ' +
+  'summary lists as open goes on from the state written there; any other marked message is history, so do not act ' +
+  'on it again. A message without the mark got no reply yet: it is the request you are working on. Behind them ' +
+  'stands everything you did after that point, verbatim.'
 const CONTINUE = 'Continue from where the conversation left off.'
 
 /** The prepared summary file precompact-prepare.js writes; this module only reads it. */
@@ -223,13 +226,16 @@ export function alignLines(msgs: readonly SessionMessage[], rows: readonly Trans
   return alignRows(msgs, rows).map(r => r?.line)
 }
 
-/** The first message whose transcript line is past coveredLine; msgs.length when all are covered. */
+/**
+ * Where the part the summary does not cover starts: at the first message whose line is past coveredLine,
+ * and before it at the messages without a known line that stand right in front. What is not known to be
+ * covered counts as not covered, so it is never lost.
+ */
 export function anchorFromCovered(lines: readonly (number | undefined)[], coveredLine: number): number {
-  for (let i = 0; i < lines.length; i++) {
-    const n = lines[i]
-    if (n !== undefined && n > coveredLine) return i
-  }
-  return lines.length
+  const past = lines.findIndex(n => n !== undefined && n > coveredLine)
+  let anchor = past === -1 ? lines.length : past
+  while (anchor > 0 && lines[anchor - 1] === undefined) anchor--
+  return anchor
 }
 
 // ───────────────────────────── message kinds ─────────────────────────────
@@ -237,12 +243,15 @@ export function anchorFromCovered(lines: readonly (number | undefined)[], covere
 /** A message of another agent, a notice of the host, an idle notification or a local command: not typed as a message. */
 const NOT_TYPED = /^\s*(?:(?:Another Claude session sent a message:\s*)?<(?:teammate-message|cross-session-message)\b|<(?:task-notification|system-reminder|local-command|command-name)|\[Request interrupted|\{[^\n]*"idle_notification")/
 
-/** Marks a rebuild puts in front of a user text. A real message never starts with one. */
+/** Marks a rebuild puts in front of a user text. A real message never starts with one. HANDLED means only that a reply came. */
 const HANDLED = '(already handled) '
 const SENT = '(sent while you worked) '
 /** Opens a user message this module writes itself, where two assistant messages would meet. */
 const NOTE_HEAD = '(compaction note, not a message of the user) '
 const REBUILT_MARKS = /^(?:\[L\d+\] |\(already handled\) |\(sent while you worked\) )+/
+
+/** The text of a message without the marks of a rebuild. */
+const unmarked = (m: SessionMessage) => m.text.trimStart().replace(REBUILT_MARKS, '').trim()
 
 const isToolResult = (m: SessionMessage) => (m.toolResults?.length ?? 0) > 0
 const isContinuationSummary = (m: SessionMessage) =>
@@ -285,7 +294,7 @@ function verbatimStart(msgs: readonly SessionMessage[], anchor: number, floor: n
 function exchangesOf(msgs: readonly SessionMessage[]): Exchange[] {
   const out: { person: Said[]; answer?: Said }[] = []
   msgs.forEach((m, i) => {
-    const text = m.text.trimStart().replace(REBUILT_MARKS, '').trim()
+    const text = unmarked(m)
     const last = out[out.length - 1]
     if (looksTyped(m)) {
       if (last && !last.answer) last.person.push({ text })
@@ -307,12 +316,16 @@ const built = (role: SessionMessage['role'], mark: string, said: Said): SessionM
   toolUses: [],
 })
 
-/** `exchanges` as messages in front of `verbatim`; an answer that stands there already is not repeated. */
-function exchangeMessages(exchanges: readonly Exchange[], verbatim: readonly SessionMessage[]): SessionMessage[] {
+/**
+ * `exchanges` as messages in front of `verbatim`, whose first known line is `firstLine`; an answer that
+ * stands there already is not repeated. Its line tells, and only without lines its whole text.
+ */
+function exchangeMessages(exchanges: readonly Exchange[], verbatim: readonly SessionMessage[], firstLine: number): SessionMessage[] {
+  const isBelow = ({ line, text }: Said) =>
+    line !== undefined && firstLine !== Infinity ? line >= firstLine : verbatim.some(m => m.role === 'assistant' && unmarked(m) === text)
   return exchanges.flatMap(({ person, answer }) => {
     const asked = person.map(p => built('user', answer ? HANDLED : '', p))
-    const isBelow = answer !== undefined && verbatim.some(m => m.role === 'assistant' && m.text.includes(answer.text))
-    return answer && !isBelow ? [...asked, built('assistant', '', answer)] : asked
+    return answer && !isBelow(answer) ? [...asked, built('assistant', '', answer)] : asked
   })
 }
 
@@ -348,7 +361,7 @@ export function assemble(msgs: readonly SessionMessage[], summary: Summary, repo
   const isTyped = (m: SessionMessage, i: number) => (transcript?.lines[cut + i] === undefined ? looksTyped(m) : transcript.typed[cut + i] === true)
   const hasPerson = sent.length > 0 || verbatim.some(isTyped) || (transcript?.queued ?? []).some(q => q.line > firstLine)
   const exchanges = hasPerson ? [] : (transcript?.exchanges ?? exchangesOf(msgs)).slice(-KEPT_EXCHANGES)
-  const before = [...exchangeMessages(exchanges, verbatim), ...sent.map(q => built('user', SENT, q))]
+  const before = [...exchangeMessages(exchanges, verbatim, firstLine), ...sent.map(q => built('user', SENT, q))]
   if (before[before.length - 1]?.role === 'assistant' && verbatim[0]?.role === 'assistant') {
     before.push({ role: 'user', text: `${NOTE_HEAD}Your work goes on below.`, toolUses: [] })
   }
@@ -411,8 +424,8 @@ export function summaryRequest(msgs: readonly SessionMessage[], instruction: str
   return `<conversation>\n${body}\n</conversation>\n\nThe conversation above is the one to summarize.\n\n${instruction}`
 }
 
-/** The summary without the instruction's closing LAST SEEN line, which only the prepared path reads. */
-const stripLastSeen = (text: string) => text.trimEnd().replace(/(^|\n)LAST SEEN:(?![\s\S]*\nLAST SEEN:)[\s\S]{0,400}$/, '').trim()
+/** The line the instruction asks for at the very end; only the prepared path reads what it says. */
+const LAST_SEEN = /(^|\n)LAST SEEN:(?![\s\S]*\nLAST SEEN:)[\s\S]{0,400}$/
 
 /** Where a request is cut in two: the step boundary at or before the middle, never the first message. */
 function splitPoint(msgs: readonly SessionMessage[]): number {
@@ -441,7 +454,12 @@ export async function summarizeMessages(
 ): Promise<string | undefined> {
   const r = await complete(summaryRequest(msgs, instruction))
   report.immediateRequests = ((report.immediateRequests as number | undefined) ?? 0) + 1
-  if (r.isAnswered) return stripLastSeen(r.text) || undefined
+  if (r.isAnswered) {
+    const text = r.text.trimEnd()
+    // The engine does not say that an answer ran into maxTokens; without its last line it counts as cut.
+    if (!LAST_SEEN.test(text)) report.immediateCut = true
+    return text.replace(LAST_SEEN, '').trim() || undefined
+  }
   report.immediateFailure = r.reason === 'api-error' ? `api-error ${r.status}` : r.reason
   if (!isTooLong(r) || depth >= IMMEDIATE_MAX_SPLITS || msgs.length < 2) return undefined
   const mid = splitPoint(msgs)
