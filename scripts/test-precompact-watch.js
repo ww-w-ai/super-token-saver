@@ -219,6 +219,20 @@ check("a running marker is never cleared", decide() === "below" && fs.existsSync
   ready("s-guess");
   at("s-guess", 300000);
   check("1M window nobody named, no module: the summary made for the guessed 167,000 is made again before 967,000", guessed === "armed" && at("s-guess", 900000) === "armed");
+
+  // A 200K session nobody named compacts at 167,000; a 1M session of the same model and folder has the engine's figure.
+  const observed = () => JSON.parse(fs.readFileSync(W.observedPath(HOME), "utf8"));
+  const before = fs.existsSync(W.observedPath(HOME)) ? fs.readFileSync(W.observedPath(HOME)) : "{}";
+  const learned = path.join(ROOT, "s-learn.jsonl");
+  const call = (rows, now) => {
+    fs.writeFileSync(learned, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    return W.decide({ input: { ...stopInput, session_id: "s-learn", transcript_path: learned }, env: {}, home: HOME, now, launch: () => {} });
+  };
+  const start = [user("go"), asst("m1", [{ type: "text", text: "x" }], usage(100000, 0, 0, 0))];
+  call(start, Date.parse("2026-10-30T10:00:00Z"));
+  call([...start, { type: "system", subtype: "compact_boundary", timestamp: "2026-10-30T10:01:00Z", compactMetadata: { trigger: "auto", preTokens: 167000 } }, asst("m2", [{ type: "text", text: "x" }], usage(50000, 0, 0, 0))], Date.parse("2026-10-30T10:02:00Z"));
+  check("a point learned against a guess never caps the figure of the engine", observed()["|claude-opus-5-5"]?.preTokens === 167000 && at("s-1m", 200000, 967000) === "below" && at("s-1m", 900000, 967000) === "armed", JSON.stringify(observed()));
+  fs.writeFileSync(W.observedPath(HOME), before);
   if (kept) fs.writeFileSync(settings, kept);
 }
 

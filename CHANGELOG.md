@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   summary prepared in the background was thrown away: the transcript was looked for under `~/.claude`
   only. A second summary was then written while you waited. The transcript is now the one Claude Code
   names to the plugin's hooks.
-- The compaction point is the one Claude Code itself reports. Without that report it is worked out from
+- The compaction point is the one Claude Code itself reports, read again at every turn: when it moves
+  within a session, a summary made for the old point is made again. Without that report it is worked out from
   the settings of the running environment (its config dir, the project, managed settings), not from
   `~/.claude/settings.json` alone. A point learned from an earlier compaction counts only for the same
   config dir and model.

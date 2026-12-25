@@ -370,8 +370,12 @@ function learnFromCompaction({ home, sid, transcript, model, computed, compactio
   const { preTokens } = compaction.meta;
   const key = observedKey(transcript, model);
   const observed = readJson(observedPath(home)) ?? {};
-  if (preTokens < OBSERVED_FRACTION * computed.threshold || computed.source === "default") {
-    observed[key] = { preTokens: Math.min(preTokens, observed[key]?.preTokens ?? preTokens), at: now, sessionId: sid };
+  const isFromGuess = computed.source === "default";
+  const prior = observed[key];
+  if (isFromGuess && prior && !prior.isFromGuess) return;
+  if (preTokens < OBSERVED_FRACTION * computed.threshold || isFromGuess) {
+    const lowest = prior && !!prior.isFromGuess === isFromGuess ? Math.min(preTokens, prior.preTokens) : preTokens;
+    observed[key] = { preTokens: lowest, at: now, sessionId: sid, isFromGuess };
   } else delete observed[key];
   writeJson(observedPath(home), observed);
 }
@@ -388,9 +392,12 @@ function withEngine(computed, home, sid, env) {
  * conversation already past a guessed threshold shows a larger window: then that of a 1M model stands.
  */
 function withObserved(computed, home, transcript, model, tokens) {
-  const seen = positiveInt(model && readJson(observedPath(home))?.[observedKey(transcript, model)]?.preTokens);
-  if (seen && (seen < computed.threshold || computed.source === "default")) return { ...computed, threshold: seen, source: "observed" };
-  if (computed.source !== "default" || tokens <= computed.threshold) return computed;
+  const entry = model ? readJson(observedPath(home))?.[observedKey(transcript, model)] : undefined;
+  const isGuess = computed.source === "default";
+  const seen = positiveInt(entry?.preTokens);
+  // What was learned against a guess may stem from a smaller window: it replaces only another guess.
+  if (seen && (isGuess || (!entry.isFromGuess && seen < computed.threshold))) return { ...computed, threshold: seen, source: "observed" };
+  if (!isGuess || tokens <= computed.threshold) return computed;
   return { ...computed, threshold: ONE_M_WINDOW - MAX_OUTPUT_CAP - AUTOCOMPACT_BUFFER, window: ONE_M_WINDOW, source: "default" };
 }
 
@@ -484,7 +491,7 @@ function decide({ input, env, home, now, launch }) {
   recordSeen({ home, sid, transcript, tokens, model, now, prev });
 
   const file = markerPath(home, sid);
-  const isCleared = clearUsed(file, transcript, newest);
+  const isCleared = clearUsed({ file, transcript, newest, threshold, tokens });
   if (tokens < armPoint(threshold)) return isCleared ? "rearmed" : "below";
 
   // `failures` keeps why each earlier attempt failed: the marker is rewritten, and a reason written only
@@ -504,14 +511,17 @@ function decide({ input, env, home, now, launch }) {
 
 /**
  * Removes a marker that no longer stands for the next compaction: a used one, one older than the newest
- * compaction, and one made from another transcript (the session was resumed in another environment, and
- * its coveredLine counts the lines of a file this session does not write). True when one was removed.
+ * compaction, one made from another transcript (the session was resumed in another environment, and its
+ * coveredLine counts the lines of a file this session does not write), and one made for another
+ * threshold while the start point of the present one is not reached: its summary would miss all that comes until then.
+ * A preparation still running is left to end first, so that no two run at once. True when one was removed.
  */
-function clearUsed(file, transcript, newest) {
+function clearUsed({ file, transcript, newest, threshold, tokens }) {
   const m = readJson(file);
   if (!m) return false;
   const isOld = newest !== undefined && newest.at >= (m.armedAt ?? 0);
-  if (m.status !== "consumed" && !isOld && (m.transcript ?? transcript) === transcript) return false;
+  const isEarly = m.status !== "running" && positiveInt(m.threshold) !== undefined && m.threshold !== threshold && tokens < armPoint(threshold);
+  if (m.status !== "consumed" && !isOld && !isEarly && (m.transcript ?? transcript) === transcript) return false;
   fs.rmSync(file, { force: true });
   return true;
 }

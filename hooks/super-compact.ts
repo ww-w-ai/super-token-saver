@@ -750,21 +750,21 @@ async function readThreshold($: EngineInterface): Promise<number> {
   return context.breakdown?.autoCompactThreshold ?? 0
 }
 
-/** The session and model whose threshold is on disk. */
-let publishedFor = ''
+/** What the last write of publishThreshold said, with its session. */
+let published = ''
 
 /**
- * Writes the engine's threshold where precompact-watch.js reads it, once per session and model. The
- * watcher cannot work it out when the engine takes it from a server-side setting or another config dir.
+ * Writes the engine's threshold where precompact-watch.js reads it, whenever it differs from the last one
+ * written: it moves within a session with a setting, a command or the model. The watcher cannot work it
+ * out when the engine takes it from a server-side setting.
  */
 async function publishThreshold($: EngineInterface): Promise<void> {
   const sid = await $.session.id()
-  const key = `${sid} ${await $.session.model()}`
-  if (key === publishedFor) return
   const threshold = await readThreshold($)
   const home = await $.env.get('HOME')
-  if (home && threshold > 0) await $.fs.write(`${home}/${PREPARED_DIR}/${sid}.engine.json`, JSON.stringify({ threshold }))
-  publishedFor = key
+  if (!home || threshold <= 0 || published === `${sid} ${threshold}`) return
+  await $.fs.write(`${home}/${PREPARED_DIR}/${sid}.engine.json`, JSON.stringify({ threshold }))
+  published = `${sid} ${threshold}`
 }
 
 /** Runs scripts/transcript-lines.js and aligns its rows; a reason string when it cannot. */

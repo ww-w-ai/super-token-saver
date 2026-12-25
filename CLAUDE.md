@@ -119,7 +119,8 @@ the fork began — every later line is newer than the summary. **The summary ins
 `scripts/super-compact-prompt.txt`**, read by prepare and by the mod.
 
 - **The threshold comes from the engine.** The mod writes it to `.super-compact/<sid>.engine.json` at the
-  start of a turn. The settings files cannot give it for sure: the engine may take the window from a
+  start of a turn whenever it moved: it does within a session (`/autocompact`, a setting, the model), and
+  a summary made for the old point is then made again (`clearUsed`). The settings files cannot give it for sure: the engine may take the window from a
   server-side setting. The watcher's own calculation, from the settings of the running environment
   (`scripts/lib/host-paths.js`: `CLAUDE_CONFIG_DIR`, project, managed), is for hosts without the mod.
 - **The transcript path comes from the hook, never from `~/.claude/projects`.** The watcher records the
@@ -128,7 +129,7 @@ the fork began — every later line is newer than the summary. **The summary ins
   no line pointers, and without pointers the mod cannot place a prepared summary: one real session threw
   every one of them away and wrote a second one while the person waited.
 - **A marker is cleared by a compaction, never by the size of the context.** A used marker, one older than
-  the newest boundary and one made from another transcript are removed. The old rule, "under half of the
+  the newest boundary, one made from another transcript and one made for another threshold are removed. The old rule, "under half of the
   threshold", kept a used marker when much of the conversation came back, and nothing was prepared.
 - **The engine can compact under the threshold it reports** (auto covers "prompt too long"). The
   watcher records where such an auto-compaction ran, per config folder and model, in
