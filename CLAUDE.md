@@ -98,8 +98,9 @@ older segments, the project's `handoff.md` and earlier sessions folded; estimate
 goes to `restore.md` beside the ledger, sections newest-first. **The hook output stays under 9,000
 characters** (`--hook`): a Read-this-file-first instruction with the section index and the newest
 turns that fit. Claude Code caps additionalContext at 10,000 characters and shows the model only a
-2 KB preview past that, so an injected restore never reached the model. Codex gets the same output;
-whether Codex has the same cap is unverified. **An earlier session is included only when this
+2 KB preview past that, so an injected restore never reached the model. Codex spills hook text over 2,500
+tokens unless the entry sets `additionalContextLimit: 0`, which ours does, so there the text itself is
+injected (see super-compact on Codex below). **An earlier session is included only when this
 session's ledger names it** (full id, or `Session:` + 8-char prefix); "same project, newest five"
 once filled a restore with unrelated sessions. **Never anchor the hook's window on
 `compact_boundary`**: the hook runs before Claude Code writes that record (measured 112 ms before),
@@ -112,7 +113,8 @@ context and, the first time it crosses the arm point, starts `scripts/precompact
 exactly once (`O_EXCL` marker, up to 3 attempts; one whose process died is started again at once). The
 arm point (`armPoint`) leaves 10% of the threshold or 30,000 tokens, whichever is more, and never lies
 under half of the threshold: 330,300 for 367,000. Claude Code is measured the way the engine's
-auto-compact check does; Codex by its last `token_count` against `model_auto_compact_token_limit`.
+auto-compact check does; Codex by the usage its rollout reports against the point of
+`scripts/lib/codex-limit.js`.
 prepare forks the session (`claude -p --resume … --fork-session`; Codex `codex exec … fork <id>`,
 exec options BEFORE `fork` or they are refused) and writes
 `~/.claude/super-token-saver-data/.super-compact/<sid>.prepared.json`
@@ -135,8 +137,9 @@ the fork began — every later line is newer than the summary. **The summary ins
   threshold", kept a used marker when much of the conversation came back, and nothing was prepared.
 - **The engine can compact under the threshold it reports** (auto covers "prompt too long"). The
   watcher records where such an auto-compaction ran, per config folder and model, in
-  `.super-compact/observed-thresholds.json` and caps the threshold with it (Claude Code only; a Codex
-  `compacted` row carries no pre-compaction size).
+  `.super-compact/observed-thresholds.json` and caps the threshold with it. On Codex the size is that of
+  the request that wrote its summary; `codexCompactMetadata` leaves out a `/compact`, a compaction at the end
+  of a turn and one for a change of model.
 - **Idle compaction (Claude Code 2.1.299+) also arrives as `auto` and must not be learned.** A
   conversation over 200K tokens (`CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`) quiet for about 54 minutes is
   compacted before its one-hour cache expires; `"idleCompaction": false` turns it off. Every early
@@ -154,13 +157,37 @@ the fork began — every later line is newer than the summary. **The summary ins
   the mod a `PreCompact` hook runs it (`--hook`, timeout 330 s); measured on Codex, compaction was
   held 150 s and ran after.
 
-| | ① CC, mod on | ② CC before 2.1.287 / Codex |
-|---|---|---|
-| prepare at the arm point | fork → `prepared.json` | same |
-| preparation still running | the mod waits | the `PreCompact` hook waits |
-| compaction | the mod: prepared summary; else summarizes then and there; else core untouched | engine default |
-| after-compact shell hook | handled marker → pointer to `restore.md` only; no marker → full ledger restore | ready prepared summary leads the restore (`restore-ledger.js --prepared-json`), then is marked consumed; else the ledger as-is |
-| machine messages (teammate reports, subagent notices) | their content in the summary; behind its boundary verbatim | summary layer when prepared, else re-injected verbatim |
+| | ① CC, mod on | ② Codex | ③ CC before 2.1.287 |
+|---|---|---|---|
+| prepare at the arm point | fork → `prepared.json` | same | same |
+| preparation still running | the mod waits | the `PreCompact` hook waits | as Codex |
+| compaction | the mod: prepared summary; else summarizes then and there; else core untouched | Codex's own summary, encrypted; it keeps the person's newest messages | engine default |
+| after-compact shell hook | handled marker → pointer to `restore.md` only; no marker → full ledger restore | injects the three parts below, then marks the summary consumed | ready prepared summary leads the restore (`restore-ledger.js --prepared-json`), then is marked consumed; else the ledger as-is |
+| machine messages (teammate reports, subagent notices) | their content in the summary; behind its boundary verbatim | same | summary layer when prepared, else re-injected verbatim |
+
+**One set of rules, two adapters.** What stands after a compaction is decided in `scripts/lib/compact-rules.js`
+alone: the boundary, the last exchanges, the order, the notes to the reader. `hooks/super-compact.ts` hands it
+Claude Code's messages and returns the new conversation; `scripts/lib/codex-conversation.js` hands it a rollout's
+rows and writes text for the hook. Never write a rule into an adapter. Gate for Codex:
+`node scripts/test-codex-compaction.js`.
+
+**super-compact on Codex** (owner, 2026-12-26: "코덱스도 동일하게 맞춰. mod 가 없는 것 외에는 똑같이 해야지"). Read
+from Codex 0.177.1 and local rollouts:
+- **The point** (`scripts/lib/codex-limit.js`) is min(`model_auto_compact_token_limit`, 90% of the full
+  window). A rollout reports the usable window, 95% of the full one, so 90% of the reported number is 5% too
+  low. The setting comes from Codex's own layers: system, the home the rollout lies in, the profile's
+  `<name>.config.toml`, trusted projects, `-c` on the command line of the running Codex, managed. Claude Code's
+  33,000 is no part of it. No window reported means no point, and nothing starts.
+- **The size** counts from the `token_usage_record` of the last response. `token_count` is written only after
+  the results of that response's calls and does not hold them (median error 1,175 tokens, now 74, over 898
+  requests).
+- **What cannot be the same without a module:** Codex's own summary stays beside ours and cannot be read; our
+  parts are one developer message of text, not messages; with no summary ready none is written, Codex's stands
+  and the last 5% comes back.
+- **The person's newest messages stay in Codex's conversation** (`replacement_history` of the `compacted` row, on
+  disk before the hook runs), so one of them comes back by its start, marked `(whole above)`.
+- **A subagent shares its parent's session id** and `SessionStart` does not say so: the hook uses a summary only
+  for the rollout its marker names.
 
 **The mod is Claude Code-only** (2.1.287+). `hooks/hooks.json` lists `hooks/super-compact.ts` under
 `modules` beside the shell `hooks` (older Claude Code strips the unknown key; `claude plugin
@@ -208,7 +235,7 @@ untouched and writes no handled marker.
   `compact_end` after those hooks.
 - **How to read an original is not in the summary**: the after-compact hook injects it with the transcript
   path (`lookupGuide` in `scripts/restore-ledger.js`, gate `test-restore-ledger.js`).
-- **Sizes are counted with a measured estimate.** `estimateTokens` in `hooks/super-compact.ts` is ~2.1
+- **Sizes are counted with a measured estimate.** `estimateTokens` in `scripts/lib/compact-rules.js` is ~2.1
   ASCII chars per token and ~1.35 tokens per other char (`count_tokens` on 3,975 texts of a real
   session; the earlier 4 and 1.5 counted every kind 1.8–2.0× too few). `scripts/restore-ledger.js` still has the old ratios for its 60K restore budget.
 - **PreCompact hooks do not run when the mod replaces the summary** (the engine runs them inside its
@@ -220,7 +247,7 @@ after-compact hook consumes it if under 300 s old → pointer only) and persists
 summary to `<session cache>/super-compact/<n>.md`, which the next session's `/s-continue` loads
 (the latest one with text; section A carries the rest). Gates: `claude plugin test .` (module),
 `node scripts/test-precompact-watch.js` (watch, prepare, wait, Codex), `node scripts/test-host-paths.js` (isolated environments), and the handled-marker and
-path-② checks in `scripts/test-restore-ledger.js`.
+path-③ checks in `scripts/test-restore-ledger.js`.
 
 Codex agent dispatches and incoming agent envelopes use ledger-only normalized records. They do
 not become user turns in manual restoration or usage reports. Earlier Codex sessions are discovered
@@ -229,7 +256,7 @@ Normalized-file creation times must never determine session order. Old Codex led
 before rebuilding to recover previously skipped messages. A truncated source cannot replace an old
 ledger. Both hosts read the same project handoff path. Gate: `node scripts/test-codex-restore-parity.js`.
 
-The Codex compact command sets `additionalContextLimit: 0`: the ledger owns its token budget, so
+The Codex compact command sets `additionalContextLimit: 0`: the plugin decides what comes back, so
 the host must not replace its output with a shorter spill preview. Both compact commands allow
 35 seconds for the 30-second restore subprocess and its fallback. A failed automatic restore retries
 the automatic ledger command against the exact transcript, without switching to manual restoration.

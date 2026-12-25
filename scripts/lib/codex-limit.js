@@ -145,4 +145,4 @@ function codexPoint({ env, home, cwd, transcript, model, window, prefix, launch 
   return { threshold, window, source: configured !== undefined && limit < share ? "codex-config" : "codex-window" };
 }
 
-module.exports = { codexPoint, launchOptions };
+module.exports = { codexPoint, launchOptions, runningLaunch };

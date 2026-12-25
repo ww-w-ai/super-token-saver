@@ -37,7 +37,7 @@
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
-const { codexPoint } = require("./lib/codex-limit.js");
+const { codexPoint, runningLaunch } = require("./lib/codex-limit.js");
 const { forEachLine } = require("./lib/codex-transcript.js");
 const hostPaths = require("./lib/host-paths.js");
 
@@ -403,8 +403,8 @@ function writeJson(file, value) {
 }
 
 /** Records this measurement and the transcript the hook named. */
-function recordSeen({ home, sid, transcript, tokens, model, prefix, now, prev }) {
-  writeJson(seenPath(home, sid), { tokens, model: model ?? prev?.model ?? null, at: now, transcript, scanned: fs.statSync(transcript).size, prefix });
+function recordSeen({ home, sid, transcript, tokens, model, codex, now, prev }) {
+  writeJson(seenPath(home, sid), { tokens, model: model ?? prev?.model ?? null, at: now, transcript, scanned: fs.statSync(transcript).size, codex });
 }
 
 /** A learned value belongs to its environment and model: accounts can have different windows. */
@@ -515,15 +515,21 @@ function measureClaude({ input, transcript, env, home, sid, now, compaction }) {
   return { tokens, model: measured.model, ...withObserved(computed, home, transcript, measured.model, tokens) };
 }
 
-/** Codex: the size its rollout reports against its own limit (lib/codex-limit.js), capped by the observed one. */
+/**
+ * Codex: the size its rollout reports against its own limit (lib/codex-limit.js), capped by the observed one.
+ * `codex` is what is kept for the next call: the options Codex was started with, looked up once per turn, and
+ * the size of the first request of the span.
+ */
 function measureCodex({ input, transcript, env, home, sid, now, compaction, prev }) {
   const measured = measureTranscript(transcript, codexContextTokens);
   const model = input.model ?? measured.model ?? prev?.model ?? undefined;
   const tokens = measured.tokens + Math.min(CODEX_RESULT_TOKENS, pendingToolTokens(input, measured.rows));
-  let prefix = compaction ? undefined : prev?.prefix;
-  const computed = codexPoint({ env, home, cwd: input.cwd, transcript, model, window: measured.window, prefix: () => (prefix ??= codexPrefix(transcript)) });
+  const kept = prev?.codex;
+  const launch = kept?.launch && input.turn_id && kept.turn === input.turn_id ? kept.launch : runningLaunch();
+  let prefix = compaction ? undefined : kept?.prefix;
+  const computed = codexPoint({ env, home, cwd: input.cwd, transcript, model, window: measured.window, launch, prefix: () => (prefix ??= codexPrefix(transcript)) });
   if (compaction && computed.threshold) learnFromCompaction({ home, sid, transcript, model, computed, compaction, now });
-  return { tokens, model, prefix, ...withObserved(computed, home, transcript, model, tokens) };
+  return { tokens, model, codex: { turn: input.turn_id, launch, prefix }, ...withObserved(computed, home, transcript, model, tokens) };
 }
 
 /**
@@ -542,10 +548,10 @@ function decide({ input, env, home, now, launch }) {
   const prev = readJson(seenPath(home, sid));
   const newest = compactionSince(transcript, prev?.transcript === transcript ? prev.scanned ?? Infinity : Infinity);
   const compaction = newest && prev && newest.at > prev.at ? newest : undefined;
-  const { tokens, model, prefix, threshold, source } = host === "codex"
+  const { tokens, model, codex, threshold, source } = host === "codex"
     ? measureCodex({ input, transcript, env, home, sid, now, compaction, prev })
     : measureClaude({ input, transcript, env, home, sid, now, compaction });
-  recordSeen({ home, sid, transcript, tokens, model, prefix, now, prev });
+  recordSeen({ home, sid, transcript, tokens, model, codex, now, prev });
 
   const file = markerPath(home, sid);
   const isCleared = clearUsed({ file, transcript, newest, threshold, tokens });

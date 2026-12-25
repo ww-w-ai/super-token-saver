@@ -153,6 +153,12 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   hook(early([says("x"), usage(50000), count(50000)], "gpt-6-astra", "gpt-6-sol"));
   check("nor does one because the model changed", hook(early([says("x"), usage(275000), count(275000)], "gpt-6-astra", "gpt-6-sol")) === "below");
   reset();
+
+  config('model_auto_compact_token_limit = 200000\nmodel_auto_compact_token_limit_scope = "body_after_prefix"\n');
+  const scoped = (tokens) => [...first, compacted([], "c"), says("x"), usage(60000), count(60000), says("y"), usage(tokens), count(tokens)];
+  check("a limit without its prefix, off the rollout: the first request behind the compaction counts", hook(scoped(229000)) === "below" && hook(scoped(230500)) === "armed");
+  config("model_auto_compact_token_limit = 479600\n");
+  reset();
 }
 
 // ── what stands after a compaction ──

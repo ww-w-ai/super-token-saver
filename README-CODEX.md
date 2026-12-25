@@ -68,11 +68,14 @@ codex plugin marketplace upgrade ww-w-ai
 
 ## Restored after compaction, without being asked
 
-When the host compacts on its own, the plugin's after-compact hook puts the dropped turns back
-before you type anything: your turns, the model's replies, teammate messages and subagent notices,
-verbatim, with only tool calls left out. It keeps a per-session ledger, so a run that spans several
-compactions — or several sessions of the same project — carries its earlier turns forward, folded,
-within a token budget. Every line keeps its `L{n}` marker into the original rollout.
+The plugin writes a summary in the background shortly before Codex compacts, at the point set for your
+session: your config, profile, project and model. After the compaction the model goes on with that summary
+and everything that came after it, word for word, tool results included. When you typed nothing after it, as
+in an autonomous run, your last five exchanges stand before the work. If Codex compacts while the summary is
+still being written, it waits for it.
+
+Codex's own summary stays beside it, and Codex itself keeps your newest messages; those are not put back a
+second time. The full record of the session is kept on disk, and the model is told where to look things up.
 
 `/s-continue` brings back your messages and the model's replies word for word, without the tool calls.
 One restore holds about 100K tokens: in a longer conversation the oldest messages keep only their

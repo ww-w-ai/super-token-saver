@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed: super-compact on Codex works as on Claude Code
+
+- After a compaction Codex gets the prepared summary and everything that came after it, word for word, tool
+  results included. When you typed nothing after it, your last five exchanges stand before the work. Before,
+  Codex was told to read a file with the whole earlier conversation, and tool results were missing. On one
+  real session of 479,000 tokens that file held 92,000 tokens; 54,000 are put back now, and the summary.
+- A message of yours that Codex keeps itself is not put back a second time.
+- The summary is prepared for the point at which Codex really compacts: the limit from the config of the
+  running session (its home, profile, trusted project, command line), the model's own limit, and 90% of the
+  whole window. Without a limit that point was taken 5% too low.
+- The size of the conversation includes the results of the last tool calls. Over 898 requests of real sessions
+  the median error fell from 1,175 tokens to 74.
+- A compaction of a subagent no longer uses the summary prepared for its parent.
+- Codex still writes its own summary, which stands beside this one: a plugin cannot replace it there.
+
 ## [3.10.2] - 2026-12-26
 
 ### Changed: more room after a compaction in Claude Code
