@@ -195,6 +195,33 @@ fs.writeFileSync(marker, JSON.stringify({ status: "running", attempts: 1, armedA
 writeTranscript(Math.floor(0.3 * THRESHOLD));
 check("a running marker is never cleared", decide() === "below" && fs.existsSync(marker));
 
+// ── the compaction point moves within a session: the summary made for the old point does not stand for the new one ──
+{
+  const at = (sid, tokens, engine) => {
+    const file = path.join(ROOT, `${sid}.jsonl`);
+    fs.writeFileSync(file, [user("go"), asst("m1", [{ type: "text", text: "x" }], usage(tokens, 0, 0, 0))].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    if (engine) fs.writeFileSync(W.enginePath(HOME, sid), JSON.stringify({ threshold: engine }));
+    return W.decide({ input: { ...stopInput, session_id: sid, transcript_path: file }, env: {}, home: HOME, now: Date.now(), launch: () => {} });
+  };
+  const ready = (sid) => {
+    const file = W.markerPath(HOME, sid);
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), status: "ready", summary: "S", coveredLine: 2 }));
+  };
+  const first = at("s-raised", 340000, 367000);
+  ready("s-raised");
+  at("s-raised", 345000, 967000);
+  check("window raised 400K to 1M: the summary of 340,000 is made again before 967,000", first === "armed" && at("s-raised", 900000, 967000) === "armed");
+
+  const settings = path.join(HOME, ".claude", "settings.json");
+  const kept = fs.existsSync(settings) ? fs.readFileSync(settings) : undefined;
+  fs.rmSync(settings, { force: true });
+  const guessed = at("s-guess", 140000);
+  ready("s-guess");
+  at("s-guess", 300000);
+  check("1M window nobody named, no module: the summary made for the guessed 167,000 is made again before 967,000", guessed === "armed" && at("s-guess", 900000) === "armed");
+  if (kept) fs.writeFileSync(settings, kept);
+}
+
 // ── observed thresholds: an auto-compaction under the computed threshold caps it per model ──
 {
   let clock = Date.parse("2026-10-30T10:00:00.000Z");

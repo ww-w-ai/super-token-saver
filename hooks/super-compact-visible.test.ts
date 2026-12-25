@@ -314,12 +314,12 @@ describe('the compaction as the engine calls it', () => {
   const conversation = () => stamp(Array.from({ length: ROWS }, (_, i) => say(i % 2 ? 'assistant' : 'user', `${i % 2 ? 'answer' : 'question'} ${i} ${'x'.repeat(900)}`)))
 
   /** The engine beneath the module: a ready prepared summary, and `transcript` as what transcript-lines.js printed. */
-  function engine(on: On, transcript: (msgs: readonly SessionMessage[]) => { stdout: string; isStdoutTruncated: boolean }, msgs: readonly SessionMessage[]) {
+  function engine(on: On, transcript: (msgs: readonly SessionMessage[]) => { stdout: string; isStdoutTruncated: boolean }, msgs: readonly SessionMessage[], threshold = () => THRESHOLD) {
     const written = new Map<string, string>()
     on('session.id', () => ({ value: 'sid' }))
     on('session.cwd', () => ({ value: '/p' }))
     on('session.model', () => ({ value: 'some-model' }))
-    on('session.usage', () => ({ value: { context: { breakdown: { autoCompactThreshold: THRESHOLD } } } }) as never)
+    on('session.usage', () => ({ value: { context: { breakdown: { autoCompactThreshold: threshold() } } } }) as never)
     on('clock.now', () => ({ value: 0 }))
     on('env.get', () => ({ value: '/home/u' }))
     on('ui.log', () => ({ value: undefined }))
@@ -376,5 +376,15 @@ describe('the compaction as the engine calls it', () => {
     on('turn.start', (_$, e) => ({ turnId: e.turnId }) as never)
     await $.turn.start({ turnId: 't1' } as never)
     expect(JSON.parse(written.get(`${DATA}/sid.engine.json`)!)).toEqual({ threshold: THRESHOLD })
+  })
+
+  test('a window changed within the session (/autocompact, or raised by the engine) reaches the watcher at the next turn', async ($, on) => {
+    let threshold = 367_000
+    const { written } = engine(on, m => ({ stdout: rowsOf(m), isStdoutTruncated: false }), [], () => threshold)
+    on('turn.start', (_$, e) => ({ turnId: e.turnId }) as never)
+    await $.turn.start({ turnId: 't1' } as never)
+    threshold = 967_000
+    await $.turn.start({ turnId: 't2' } as never)
+    expect(JSON.parse(written.get(`${DATA}/sid.engine.json`)!)).toEqual({ threshold: 967_000 })
   })
 })
