@@ -107,7 +107,7 @@ Bir kez kurun, her yerde uygulanır.
 
 `/compact`, tüm context'inizi (~1M token) LLM'ye göndererek %3,3'lük bir özette sıkıştırır. Cache sona ermişse, bu tek başına tam bir yeniden önbelleklemeyi tetikler. Bilgi kaybı kaçınılmazdır.
 
-`/s-continue` tamamen farklı bir yaklaşım benimsemektedir. Önceki oturum transkriptini ön işler ve doğrudan yükler. LLM çağrısı yok. Maliyet yok. Orijinal konuşma olduğu gibi geri yüklenir.
+`/s-continue` tamamen farklı bir yaklaşım benimsemektedir. Önceki oturum transkriptini ön işler ve doğrudan yükler. LLM çağrısı yok. Maliyet yok. Mesajlarınız ve Claude'un yanıtları kelimesi kelimesine geri gelir; araç çağrıları ve sonuçları dışarıda kalır. Bir geri yükleme yaklaşık 100K token alır: konuşma daha uzunsa en eski mesajların yalnızca başı kalır, onlardan da eskiler çıkarılır. Geri yüklenen her mesaj, orijinal transkriptteki satır numarasını gösteren `L{n}` işaretini taşır.
 
 |                         | /compact                          | /s-continue                        |
 | ----------------------- | --------------------------------- | -------------------------------- |

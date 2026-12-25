@@ -74,8 +74,9 @@ codex plugin marketplace upgrade ww-w-ai
 여러 개 이어져도 그 전 턴들이 접힌 형태로 토큰 예산 안에서 따라온다. 모든 줄에 원본 rollout 을
 가리키는 `L{n}` 표시가 남는다.
 
-`/s-continue` 는 고른 세션의 모든 턴을 복원한다. 긴 턴은 앞뒤 24개 답변을 저장된 그대로 두고
-가운데는 50자로 줄이며, 버리는 것은 없다.
+`/s-continue` 는 사용자의 메시지와 모델의 답변을 글자 하나 바꾸지 않고 되살리고, 도구 호출은 뺀다.
+한 번에 복원하는 양은 약 100K 토큰이다. 대화가 그보다 길면 오래된 메시지는 앞부분만 남고, 더
+오래된 메시지는 빠진다. 각 메시지의 원문은 `L{n}` 으로 찾을 수 있다.
 
 `~/.codex` 가 아닌 다른 곳에 Codex 상태를 두었다면 `CODEX_HOME` 이 반영된다.
 
@@ -89,8 +90,8 @@ codex plugin marketplace upgrade ww-w-ai
 
 Apache-2.0. [LICENSE](./LICENSE)를 참고.
 
-## Antigravity · 3.9.7
+## Antigravity · 3.10.0
 
 공개 예시는 가상 데이터입니다. Claude Code와 Codex의 기록을 다루는 4개 스킬을 제공합니다. Antigravity 자체 전사나 자동 훅은 지원하지 않습니다.
 
-[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.9.7/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)
+[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.10.0/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)

@@ -1,13 +1,47 @@
-## 3.9.7
-
-Replace session-derived examples with synthetic fixtures and portable paths. Preserve the single-process startup hook already shipped in the marketplace. Antigravity can use the portable subset of session tools.
-
 # Changelog
 
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [3.10.0] - 2026-12-25
+
+### Changed: what you and Claude said comes back whole after a compaction and with /s-continue
+
+- Your messages and every reply of Claude to you come back letter for letter, with their line breaks,
+  code, tables and lists. Before, a long reply came back as its first and last 100 characters, and the
+  reports Claude wrote in the middle of a long autonomous turn came back as one line or not at all. On
+  the largest transcript tested (344 MB, 90 compactions), `/s-continue` brings back 26 of 26 reports of
+  the last three spans whole (3.9.7: 0 of 26).
+- Tool calls and their results are left out. A single message over 16,000 characters keeps its first
+  11,000 and last 4,000.
+- One `/s-continue` restore holds about 100,000 tokens. In a longer conversation the oldest messages
+  keep only their start, then are left out, and the restore says how many. That transcript used to give
+  4.5 million tokens; it gives 102,000 now.
+- After a compaction the conversation may fill a bounded share of the auto-compact threshold; past it the
+  oldest messages give way first, and the summary says how many. The session restarts larger than with
+  3.9.7: in a simulation over 88 compactions of one long session, 96,000 tokens in the median with a
+  threshold of 367,000.
+- `/s-continue <numbers> : <topic>` brings the older turns that match the topic back whole.
+
+### Fixed
+
+- Messages you sent while Claude was working were lost in a compaction. They come back now.
+- On a very long session the compaction lost its line pointers and the prepared summary, because the list
+  of lines passed the 4 MiB a hook may read. The list now starts at the last compaction.
+- `/s-continue` no longer shows the copies a compaction writes into the transcript as further messages.
+- The restore after a compaction takes time linear in the transcript: 2.1 s instead of 6.4 s on the
+  largest one tested.
+- Codex: an answer to a question of Codex, or a prompt built from tags, no longer counts as a machine
+  note in older segments.
+
+## [3.9.7] - 2026-12-15
+
+### Changed: synthetic examples, and an Antigravity package
+
+- Session-derived examples are replaced with synthetic fixtures and portable paths.
+- Antigravity can use the portable subset of the session tools.
 
 ## [3.9.6] - 2026-11-04
 

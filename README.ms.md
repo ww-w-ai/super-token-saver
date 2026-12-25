@@ -107,7 +107,7 @@ Pasang sekali, terpakai di mana-mana.
 
 `/compact` menghantar keseluruhan konteks anda (~1M token) ke LLM untuk dimampatkan menjadi ringkasan 3.3%. Jika cache telah tamat tempoh, itu sahaja sudah mencetuskan cache semula penuh. Kehilangan maklumat tidak dapat dielakkan.
 
-`/s-continue` mengambil pendekatan yang sama sekali berbeza. Ia memproses transkrip sesi sebelumnya dan memuatnya terus. Tiada panggilan LLM. Tiada kos. Perbualan asal dipulihkan seadanya.
+`/s-continue` mengambil pendekatan yang sama sekali berbeza. Ia memproses transkrip sesi sebelumnya dan memuatnya terus. Tiada panggilan LLM. Tiada kos. Mesej anda dan jawapan Claude kembali perkataan demi perkataan; panggilan tool dan hasilnya tidak disertakan. Satu pemulihan memuatkan kira-kira 100K token: jika perbualan lebih panjang, mesej paling lama hanya tinggal bahagian awalnya, dan yang lebih lama lagi ditinggalkan. Setiap mesej yang dipulihkan membawa `L{n}`, nombor barisnya dalam transkrip asal.
 
 |                         | /compact                                    | /s-continue                                   |
 | ----------------------- | ------------------------------------------- | ------------------------------------------- |

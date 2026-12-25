@@ -109,7 +109,7 @@ SessionStart 훅이 응답 스타일 규칙을 **모든 세션, 모든 모델**�
 
 `/compact`는 컨텍스트 전체(~1M 토큰)를 LLM에 보내서 3.3% 크기의 요약본으로 줄입니다. 캐시가 만료된 상태라면 이것만으로 전체 재캐시가 일어납니다. 정보 손실은 피할 수 없습니다.
 
-`/s-continue`는 방식이 전혀 다릅니다. 이전 세션의 트랜스크립트를 전처리해서 그대로 불러옵니다. LLM 호출이 없으니 비용도 없습니다. 원래 대화가 그대로 돌아옵니다.
+`/s-continue`는 방식이 전혀 다릅니다. 이전 세션의 트랜스크립트를 전처리해서 그대로 불러옵니다. LLM 호출이 없으니 비용도 없습니다. 내가 쓴 메시지와 Claude의 답변은 글자 하나 바뀌지 않고 돌아오고, 도구 호출과 그 결과는 빠집니다. 한 번에 복원하는 양은 약 100K 토큰입니다. 대화가 그보다 길면 오래된 메시지는 앞부분만 남고, 더 오래된 메시지는 빠집니다. 복원된 메시지마다 원본 트랜스크립트의 줄 번호 `L{n}`이 붙습니다.
 
 |                         | /compact                          | /s-continue                        |
 | ----------------------- | --------------------------------- | -------------------------------- |
@@ -594,8 +594,8 @@ git-lite를 켰다면 플러그인이 세션당 ~1,920 토큰을 오히려 **아
 
 Apache-2.0
 
-## Antigravity · 3.9.7
+## Antigravity · 3.10.0
 
 공개 예시는 가상 데이터입니다. Claude Code와 Codex의 기록을 다루는 4개 스킬을 제공합니다. Antigravity 자체 전사나 자동 훅은 지원하지 않습니다.
 
-[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.9.7/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)
+[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.10.0/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)

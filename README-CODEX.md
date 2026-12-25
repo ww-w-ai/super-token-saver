@@ -74,8 +74,9 @@ verbatim, with only tool calls left out. It keeps a per-session ledger, so a run
 compactions — or several sessions of the same project — carries its earlier turns forward, folded,
 within a token budget. Every line keeps its `L{n}` marker into the original rollout.
 
-`/s-continue` restores every turn of the sessions you select; long turns keep their first and last
-24 replies as stored and shorten the rest to 50 characters, and nothing is dropped.
+`/s-continue` brings back your messages and the model's replies word for word, without the tool calls.
+One restore holds about 100K tokens: in a longer conversation the oldest messages keep only their
+start, and still older ones are left out. `L{n}` leads to the original of each.
 
 `CODEX_HOME` is honoured if you keep Codex state somewhere other than `~/.codex`.
 
@@ -89,10 +90,8 @@ The skill names are the same on both hosts, so a command you learn in one works 
 
 Apache-2.0. See [LICENSE](./LICENSE).
 
-## Antigravity · 3.9.7
-
-Replace session-derived examples with synthetic fixtures and portable paths. Preserve the single-process startup hook already shipped in the marketplace.
+## Antigravity · 3.10.0
 
 Includes s-compact, s-continue, usage-view and report-limit for Claude Code and Codex data. No native Antigravity transcript parser, hooks or status-line installer.
 
-[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.9.7/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)
+[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.10.0/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)

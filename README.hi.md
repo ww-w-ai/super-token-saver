@@ -107,7 +107,7 @@ Hard limit: कभी भी content drop नहीं करना, verificatio
 
 `/compact` आपका पूरा context (~1M tokens) को LLM को भेजता है इसे 3.3% summary में compress करने के लिए। अगर cache expire हो गया है, तो यह अकेले full re-cache trigger करता है। Information loss inevitable है।
 
-`/s-continue` बिल्कुल अलग approach लेता है। यह पिछले session transcript को preprocess करता है और directly load करता है। कोई LLM call नहीं। कोई cost नहीं। Original conversation as-is restore होती है।
+`/s-continue` बिल्कुल अलग approach लेता है। यह पिछले session transcript को preprocess करता है और directly load करता है। कोई LLM call नहीं। कोई cost नहीं। आपके messages और Claude के जवाब शब्दशः वापस आते हैं; tool calls और उनके results छोड़ दिए जाते हैं। एक restore में करीब 100K tokens आते हैं: conversation इससे लंबी हो तो सबसे पुराने messages की सिर्फ शुरुआत रहती है, और उनसे भी पुराने छूट जाते हैं। हर restored message पर `L{n}` होता है, यानी original transcript में उसका line number।
 
 |                         | /compact                                    | /s-continue                                   |
 | ----------------------- | ------------------------------------------- | ------------------------------------------- |

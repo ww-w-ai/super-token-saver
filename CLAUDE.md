@@ -76,9 +76,17 @@ is the only event that carries injected context on both hosts — Codex's `PostC
 outcome with no context field, Claude Code's is absent from the union — so neither host may be
 moved to `PostCompact`.
 
+**One rule for what comes back.** What the person saw (their messages, the assistant's texts to them)
+comes back whole; tool steps are left out; over the room the oldest messages keep their start, then are
+left out, and the restore says so. The limits live ONLY in `scripts/lib/visible-limits.js`, which the
+scripts and the super-compact module both read; the rule for the scripts is in
+`scripts/lib/visible-text.js`. A compaction writes the conversation again behind its boundary:
+`copyFilter` there decides which rows are such copies, and no script may have a second rule for it.
+Gate: `node scripts/test-visible-text.js`.
+
 **Two restore paths, two implementations, on purpose.** The user-invoked `/s-continue` is asked for
-and renders every turn of the selected sessions from `compact.txt`: `scripts/restore.js` owns that
-rendering and nothing else may copy it. There are no restore levels any more; a `--level N` from an
+and renders the selected sessions from `compact.txt`, about 100,000 tokens at most: `scripts/restore.js`
+owns that rendering and nothing else may copy it. There are no restore levels any more; a `--level N` from an
 older habit is accepted and ignored. The after-compact hook is not asked for and must not lose the thread of an autonomous run,
 so it spends tokens: `scripts/restore-ledger.js` keeps a per-session ledger
 (`restore-ledger.md` + `restore-cursor` in the session cache dir) and each compaction appends
@@ -134,35 +142,34 @@ the fork began — every later line is newer than the summary. **The summary ins
 | preparation still running | the mod waits | the `PreCompact` hook waits |
 | compaction | the mod: prepared summary; else summarizes then and there; else core untouched | engine default |
 | after-compact shell hook | handled marker → pointer to `restore.md` only; no marker → full ledger restore | ready prepared summary leads the restore (`restore-ledger.js --prepared-json`), then is marked consumed; else the ledger as-is |
-| machine messages (teammate reports, subagent notices) | summary layer verbatim, out of the abbreviated dialogue | summary layer when prepared, else re-injected verbatim |
+| machine messages (teammate reports, subagent notices) | their start in the dialogue, their content in the summary | summary layer when prepared, else re-injected verbatim |
 
-**Two words, two things.** *Abbreviation* (축약) is mechanical: the middle of a message is cut out with
-`...` and its start and end are kept verbatim; turns of earlier spans keep only their start. A *summary*
-(요약) is text the LLM writes. The dialogue is abbreviated; section A and B are the summary.
+**Two words, two things.** *Abbreviation* (축약) is mechanical: a message keeps its start (or, when it is
+far too long, its start and end) verbatim, with a note of what is cut. A *summary* (요약) is text the LLM
+writes. The dialogue comes back whole and is abbreviated only for room; section A and B are the summary.
 
 **The mod is Claude Code-only** (2.1.287+). `hooks/hooks.json` lists `hooks/super-compact.ts` under
 `modules` beside the shell `hooks` (older Claude Code strips the unknown key; `claude plugin
 validate` reads both). It handles `/compact` and auto-compaction alike and rebuilds the conversation
-as: a summary message (section A = before the last compaction, section B = the context the shortened
-messages cannot give: the tool process and all communication with agents and delegated work (subagent,
-teammate, headless or Codex run; messages sent and received) at summary level, the parts cut from messages, turns that no longer come back, work in
-flight; tool results and the instructions given to agents are not in the dialogue at all); this span's
-dialogue, with `[L{n}]` pointers from `scripts/transcript-lines.js` (a user turn
-over 500 chars cut to 300 + 200, a reply over 200 to 100 + 100, a teammate/subagent message to its first
-100; idle notifications left out); then the verbatim tail from the anchor (the last two full exchanges
-always inside it; a turn over `LONG_TURN_CAP`, the smaller of 8% of the threshold and 40K tokens, keeps
-its opening + an omission note + the steps past the anchor). The dialogue has no size cap, but at least
-`MIN_TURNS` (5) human turns: with fewer in this span it reaches back into earlier spans, whose turns
-keep only their start (user 200, reply and teammate/subagent message 100). The limits are English
-characters; text with ≥20% of its non-space characters in `DENSE_SCRIPT` (Hangul, Han, Kana, Thai, the
-Indic scripts ...) gets 2/3 of them (only Korean is measured; the rest of the list is from how
-tokenizers treat those scripts).
+as: a summary message (section A = before the last compaction, section B = the context the dialogue
+cannot give: the tool process and all communication with agents and delegated work (subagent, teammate,
+headless or Codex run; messages sent and received) at summary level, the parts cut from messages, work in
+flight; tool results and the instructions given to agents are not in the dialogue at all); the dialogue,
+what the person saw, whole, each message with its `[L{n}]` pointer from `scripts/transcript-lines.js`,
+the messages sent while the assistant worked included (a teammate or subagent message keeps its start;
+idle notifications left out); then the live turn. The last two full exchanges are always in the live
+turn; when its tool traffic is over `LONG_TURN_CAP`, the smaller of 8% of the threshold and 40K tokens,
+it keeps its opening, every text the person saw with the count of tool steps between them, and the steps
+past the anchor verbatim. Room, as a share of the threshold: this span's dialogue up to `SPAN_ROOM`
+(40%), earlier spans while the whole dialogue is within `DIALOGUE_ROOM` (16%, at most 80K tokens); past
+that the oldest messages keep their start within `STARTS_ROOM` (3%), older ones are left out, and the
+summary message says how many.
 With no prepared summary the anchor is the last 5% of the conversation and the module summarizes the
 rest itself (`$.model.complete` on the session's model; a 400/413 refusal splits the request in two,
 the older half carried as a continuation summary). When that fails too it returns `next(e)`
 untouched and writes no handled marker.
 
-- **A restored past user message must never read as a new request.** The mod's abbreviated dialogue
+- **A restored past user message must never read as a new request.** The mod's rebuilt dialogue
   is real `user` messages, so each carries `(already handled)` and the summary names the last user
   message as the only live one; the hook restore and `restore.js` open with the same statement. A
   restore path without it made the model re-run old user turns after an auto-compact.
@@ -177,16 +184,16 @@ untouched and writes no handled marker.
   (`STALE_HOOKS_LABEL`); only the drawing changes. Do not "fix" it from a hook's registration or
   output: the text is set before any hook is looked up. Drop the hook once the client sends
   `compact_end` after those hooks.
-- **The dialogue is this compaction's own, not a growing archive.** A rebuild puts its abbreviated
-  dialogue right behind its summary, so the next compaction meets it again. The span therefore starts
-  behind that block (`currentSpanStart`; the new summary covers it), and a message an earlier rebuild
-  already abbreviated is not folded again; it keeps one `[L{n}]`, the innermost pointer, the transcript
-  line of the original (the transcript only grows, so one read reaches it), cut to its start when it
-  comes from an earlier span. How to read an original from its marker is not in the summary: the
-  after-compact hook injects it with the transcript path (`lookupGuide` in `scripts/restore-ledger.js`,
-  gate `test-restore-ledger.js`). Before this, every compaction
-  folded the previous dialogue again: one real session carried it through 4 compactions, and `[L]`
-  chains up to 26 deep were 47% of the dialogue's characters (468 messages, measured).
+- **Any number of compactions gives the same text.** A rebuild puts its dialogue right behind its
+  summary, so the next compaction meets it again. The covered part is read into pieces
+  (`coveredPieces`) and written from them, and a message an earlier rebuild wrote reads back into the
+  same pieces (`rebuiltPieces`): it is not folded again and keeps one `[L{n}]`, the line of the original.
+  This span starts behind that block (`currentSpanStart`), so earlier spans give way for room first.
+  How to read an original from its marker is not in the summary: the after-compact hook injects it with
+  the transcript path (`lookupGuide` in `scripts/restore-ledger.js`, gate `test-restore-ledger.js`).
+  Before pieces, every compaction folded the previous dialogue again: one real session carried it through
+  4 compactions, and `[L]` chains up to 26 deep were 47% of the dialogue's characters (468 messages,
+  measured).
 - **Sizes are counted with a measured estimate.** `estimateTokens` in `hooks/super-compact.ts` is ~2.1
   ASCII chars per token and ~1.35 tokens per other char (`count_tokens` on 3,975 texts of a real
   session; the earlier 4 and 1.5 counted every kind 1.8–2.0× too few, so `LONG_TURN_CAP` held twice
@@ -321,6 +328,11 @@ skills/s-continue/SKILL.md
   → calls scripts/list-sessions.js   (enumerate sessions, both sources)
     → calls scripts/lib/codex-transcript.js (Codex rollout → CC-shaped JSONL)
   → calls scripts/preprocess.js      (JSONL → compact.txt)
+  → calls scripts/restore.js         (compact.txt → the restore)
+
+scripts/lib/visible-limits.js        (the limits of every restore)
+  → read by scripts/lib/visible-text.js ← preprocess.js, restore.js, restore-ledger.js, transcript-lines.js
+  → imported by hooks/super-compact.ts
 
 scripts/test_product_parity.py
   → gates the three manifests + Codex READMEs + the dual-host skill rules

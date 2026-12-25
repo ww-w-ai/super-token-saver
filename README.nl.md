@@ -108,7 +108,7 @@ Eén keer installeren, overal van toepassing.
 
 `/compact` stuurt je volledige context (~1M tokens) naar de LLM om het te comprimeren tot een samenvatting van 3,3%. Als de cache is verlopen, activeert dat alleen al een volledige herrecaching. Informatieverlies is onvermijdelijk.
 
-`/s-continue` neemt een compleet andere aanpak. Het verwerkt het vorige sessietranscript vooraf en laadt het direct. Geen LLM-aanroep. Geen kosten. Het originele gesprek wordt hersteld zoals het was.
+`/s-continue` neemt een compleet andere aanpak. Het verwerkt het vorige sessietranscript vooraf en laadt het direct. Geen LLM-aanroep. Geen kosten. Je berichten en de antwoorden van Claude komen woord voor woord terug; tool-aanroepen en hun resultaten blijven weg. Eén herstel bevat ongeveer 100K tokens: is het gesprek langer, dan blijft van de oudste berichten alleen het begin over en vallen nog oudere weg. Elk hersteld bericht draagt `L{n}`, het regelnummer in het originele transcript.
 
 |                         | /compact                          | /s-continue                        |
 | ----------------------- | --------------------------------- | -------------------------------- |

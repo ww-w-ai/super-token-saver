@@ -107,7 +107,7 @@ Cài một lần, áp dụng ở khắp nơi.
 
 `/compact` gửi toàn bộ ngữ cảnh của bạn (~1M token) đến LLM để nén thành bản tóm tắt 3,3%. Nếu cache đã hết hạn, điều đó một mình kích hoạt full re-cache. Mất thông tin là không thể tránh khỏi.
 
-`/s-continue` tiếp cận hoàn toàn khác. Nó xử lý trước bản ghi phiên trước đó và tải trực tiếp. Không LLM call. Không chi phí. Cuộc trò chuyện gốc được khôi phục như cũ.
+`/s-continue` tiếp cận hoàn toàn khác. Nó xử lý trước bản ghi phiên trước đó và tải trực tiếp. Không LLM call. Không chi phí. Tin nhắn của bạn và câu trả lời của Claude trở lại nguyên văn từng chữ; các lệnh gọi công cụ và kết quả của chúng được bỏ qua. Một lần khôi phục chứa khoảng 100K token: nếu cuộc trò chuyện dài hơn, những tin nhắn cũ nhất chỉ giữ lại phần đầu, còn những tin cũ hơn nữa bị lược bỏ. Mỗi tin nhắn được khôi phục đều có `L{n}`, số dòng của nó trong bản ghi gốc.
 
 |                         | /compact                          | /s-continue                        |
 | ----------------------- | --------------------------------- | -------------------------------- |

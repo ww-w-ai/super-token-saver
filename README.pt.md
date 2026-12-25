@@ -107,7 +107,7 @@ Instale uma vez, aplica-se em todos os lugares.
 
 `/compact` envia todo o seu contexto (~1M de tokens) para o LLM para compactá-lo em um resumo de 3,3%. Se o cache expirou, isso sozinho dispara um re-cache completo. A perda de informação é inevitável.
 
-`/s-continue` adota uma abordagem completamente diferente. Ele pré-processa a transcrição da sessão anterior e a carrega diretamente. Sem chamada LLM. Sem custo. A conversa original é restaurada como estava.
+`/s-continue` adota uma abordagem completamente diferente. Ele pré-processa a transcrição da sessão anterior e a carrega diretamente. Sem chamada LLM. Sem custo. Suas mensagens e as respostas do Claude voltam palavra por palavra; as chamadas de ferramentas e seus resultados ficam de fora. Uma restauração comporta cerca de 100K tokens: se a conversa for mais longa, das mensagens mais antigas fica só o começo, e as anteriores a elas são omitidas. Cada mensagem restaurada traz `L{n}`, o número da sua linha na transcrição original.
 
 |                         | /compact                          | /s-continue                        |
 | ----------------------- | --------------------------------- | -------------------------------- |
