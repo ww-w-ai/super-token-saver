@@ -433,7 +433,8 @@ process.stdout.write(JSON.stringify(out));`);
   const CHOME = path.join(ROOT, "codex-home");
   fs.mkdirSync(CHOME, { recursive: true });
   const sid = "01a188af-0000-7000-8000-000000000001";
-  const rollout = path.join(ROOT, "rollout.jsonl");
+  const rollout = path.join(CHOME, "sessions", "rollout.jsonl");
+  fs.mkdirSync(path.dirname(rollout), { recursive: true });
   const tokenCount = (input, output) => ({ type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { input_tokens: input, output_tokens: output }, model_context_window: 828400 } } });
   const writeRollout = (input) => fs.writeFileSync(rollout, [
     { timestamp: "t", ordinal: 0, type: "session_meta", payload: { id: sid, session_id: sid, model_provider: "openai" } },
@@ -472,8 +473,9 @@ if (process.env.FAKE_FAIL === "1") { process.stderr.write("boom"); process.exit(
 require("fs").writeFileSync(args[args.indexOf("-o") + 1], "## A\\nold\\n## B\\nnew\\nLAST SEEN: the last line\\n");
 process.stdout.write(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 61820, cached_input_tokens: 60000 } }) + "\\n");`);
   fs.chmodSync(fake, 0o755);
-  fs.writeFileSync(codexMarker, JSON.stringify({ version, status: "running", attempts: 1, armedAt: 1 }));
-  spawnSync(process.execPath, [PREPARE, sid, rollout, CWD, codexMarker, "codex"], { env: { ...process.env, SUPER_COMPACT_CODEX: fake } });
+  const { address } = require("./lib/codex-fork.js").providerAddress({ env: { CODEX_HOME: CHOME }, home: HOME, provider: "openai" });
+  fs.writeFileSync(codexMarker, JSON.stringify({ version, status: "running", attempts: 1, armedAt: 1, launch: { isRead: true, address } }));
+  spawnSync(process.execPath, [PREPARE, sid, rollout, CWD, codexMarker, "codex"], { env: { ...process.env, CODEX_HOME: CHOME, SUPER_COMPACT_CODEX: fake } });
   const ready = JSON.parse(fs.readFileSync(codexMarker, "utf8"));
   const args = JSON.parse(fs.readFileSync(argsLog, "utf8"));
   const forkAt = args.indexOf("fork");
@@ -484,7 +486,7 @@ process.stdout.write(JSON.stringify({ type: "turn.completed", usage: { input_tok
     ready.status === "ready" && ready.summary === "## A\nold\n## B\nnew" && ready.host === "codex" && ready.cacheReadTokens === 60000 && Number.isInteger(ready.pid),
     JSON.stringify(ready));
   check("the reply file is removed", !fs.readdirSync(path.dirname(codexMarker)).some((f) => f.includes("codex-reply")));
-  spawnSync(process.execPath, [PREPARE, sid, rollout, CWD, codexMarker, "codex"], { env: { ...process.env, SUPER_COMPACT_CODEX: fake, FAKE_FAIL: "1" } });
+  spawnSync(process.execPath, [PREPARE, sid, rollout, CWD, codexMarker, "codex"], { env: { ...process.env, CODEX_HOME: CHOME, SUPER_COMPACT_CODEX: fake, FAKE_FAIL: "1" } });
   const failed = JSON.parse(fs.readFileSync(codexMarker, "utf8"));
   check("a failed codex fork writes failed with its reason", failed.status === "failed" && failed.reason === "boom", JSON.stringify(failed));
 }

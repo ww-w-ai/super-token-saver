@@ -20,12 +20,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The size of the conversation includes the results of the last tool calls. Over 898 requests of real sessions
   the median error fell from 1,175 tokens to 74. A picture or a sound counts as 2,000 tokens, as in Claude Code.
 - The summary is written by the provider and the model your session runs with, whatever set them: the config, the
-  command line, `/model` or the desktop app. The run that writes it has the session's window and no lower limit, so
-  Codex does not shorten the conversation before it is summarized.
-- Your conversation goes to no other provider. No summary is prepared for a session on a local provider
-  (`codex --oss`), for one whose command line sets a provider's address (`model_providers`, `openai_base_url`), and
-  when the provider or its key is not found. Codex's own summary stands then, and
-  `~/.claude/super-token-saver-data/.super-compact/no-summary.log` names the reason once per session.
+  command line, `/model` or the desktop app. The run that writes it has the session's window and no lower limit.
+  Codex still shortens a conversation first that is already larger than the model's window.
+- Your conversation is sent for a summary only when the plugin could read where the session sends it. The plain
+  command, `codex exec`, a profile (`-p`), the desktop app and the editor extension are read. No summary is prepared
+  - on a local provider (`codex --oss`), or when the provider or its key is not found;
+  - when the command line of Codex cannot be read, or holds an option or a `-c` key the plugin does not know or that
+    can change the address, the login or the model catalog: `openai_base_url`, `chatgpt_base_url`, `model_providers`,
+    `model_catalog_json`, `--ignore-user-config` and others. An option that a later Codex adds counts as unknown until
+    the plugin knows it;
+  - when another program than those above runs Codex as a server;
+  - when a config file cannot be read, or gives the provider another address than at the start of the session;
+  - when an administrator's settings for Codex could make it shorten the conversation first.
+
+  Codex's own summary stands then, and `~/.claude/super-token-saver-data/.super-compact/no-summary.log` names the
+  reason once per session.
+- Three things are not noticed. An address you edit in the config after starting Codex and before your first message,
+  and another login while a session runs: the summary is then asked for with the new one. And another program that
+  goes on with a session you began in the terminal, the desktop app or the editor, and sets an address of its own: the
+  summary is then asked for at the address of your config.
 - One thing stays different by choice: with no summary ready, Codex's own stands with the last 5% of the
   conversation, while Claude Code writes one then.
 - Codex still writes its own summary, which stands beside this one: a plugin cannot replace it there.

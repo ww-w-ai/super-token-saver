@@ -11,8 +11,8 @@
  * was then, so every line after it is newer than the summary. The version the watcher stamped stays in the
  * marker; a summary without this version's stamp is not used (lib/plugin-version.js).
  *
- * A Codex session whose provider the fork cannot use gets no summary: the marker fails without a retry, and
- * NO_SUMMARY_LOG beside it names the session and the reason once.
+ * A Codex session is sent only when it is certain where it goes (lib/codex-fork.js). Otherwise it gets no summary:
+ * the marker fails without a retry, and NO_SUMMARY_LOG beside it names the session and the reason once.
  *
  * Usage: node precompact-prepare.js <sessionId> <transcriptPath> <cwd> <markerPath> [claude|codex]
  * Runs with SUPER_COMPACT_FORK=1 (set by the watcher) so the fork's own hooks never arm again.
@@ -168,7 +168,7 @@ function forkClaude(sid, cwd) {
 /**
  * Codex: `codex exec fork` in a read-only sandbox. Exec options go before `fork` (after it they are
  * refused); --ephemeral keeps the fork out of the session list; -o writes the last reply to a file.
- * Its provider, model and window are the session's own (lib/codex-fork.js); { unusable } when it cannot have them.
+ * lib/codex-fork.js gives its settings, or { unusable } with the reason why the session is not sent.
  */
 function forkCodex({ sid, transcript, cwd, marker, launch }) {
   const settings = forkSettings({ env: process.env, home: hostPaths.homeDir(), transcript, launch });

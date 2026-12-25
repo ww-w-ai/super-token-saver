@@ -15,13 +15,12 @@
  * row of it, so these three alone are put together from Codex's config layers, lowest first: system, user, the
  * selected profile's file, trusted projects from the repository down to the cwd, the command line, managed. A
  * hook is told none of them. The home is the one the rollout lies in, and the profile and `-c` settings are read
- * off the command line of the Codex that runs the hook. What the desktop app sets over its own protocol no file
- * holds. Where this reading is wrong, the size an earlier compaction ran at lowers the point (observed thresholds
- * in precompact-watch.js), and the summary comes too early or too late, never from another provider or model:
- * the run that writes it does not depend on it (codex-fork.js).
+ * off the command line of the Codex that runs the hook (codex-launch.js). What the desktop app sets over its own
+ * protocol no file holds. Where this reading is wrong, the summary comes too early or too late, and the size an
+ * earlier compaction ran at lowers the point (observed thresholds in precompact-watch.js). Whether the
+ * conversation may be sent at all is not decided here but in codex-fork.js.
  */
 
-const { spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const hostPaths = require("./host-paths.js");
@@ -35,10 +34,7 @@ const DEFAULT_EFFECTIVE_PERCENT = 95;
 const LIMIT = "model_auto_compact_token_limit";
 const SCOPE = "model_auto_compact_token_limit_scope";
 const TURN_END = "model_post_turn_compact_threshold_percent";
-const KEYS = [LIMIT, SCOPE, TURN_END];
-
-/** Hook process, its shell, Codex; one more for a wrapper. */
-const MAX_ANCESTORS = 4;
+const COMPACTION_KEYS = [LIMIT, SCOPE, TURN_END];
 
 function read(file) {
   try { return fs.readFileSync(file, "utf8"); } catch { return ""; }
@@ -46,7 +42,7 @@ function read(file) {
 
 /** The compaction keys of a config.toml; they stand at its top level. */
 const settingsOf = (toml) =>
-  Object.fromEntries(statements(toml).filter((s) => s.path.length === 1 && KEYS.includes(s.path[0])).map((s) => [s.path[0], s.value]));
+  Object.fromEntries(statements(toml).filter((s) => s.path.length === 1 && COMPACTION_KEYS.includes(s.path[0])).map((s) => [s.path[0], s.value]));
 
 const integer = (v) => {
   const n = parseInt(String(v ?? "").replace(/_/g, ""), 10);
@@ -101,21 +97,30 @@ function projectSettings({ cwd, codexHome, tomls }) {
     .map((dir) => settingsOf(read(path.join(dir, ".codex", "config.toml"))));
 }
 
+/**
+ * The config files that hold wherever the session runs: `below` the command line from the lowest to the highest,
+ * `managed` above it, and the `requirements` an administrator sets.
+ */
+function configFiles({ env, codexHome, profile }) {
+  const system = env.SUPER_TOKEN_SAVER_CODEX_SYSTEM || "/etc/codex";
+  return {
+    below: [path.join(system, "config.toml"), path.join(codexHome, "config.toml"), ...(profile ? [path.join(codexHome, `${profile}.config.toml`)] : [])],
+    managed: path.join(system, "managed_config.toml"),
+    requirements: path.join(system, "requirements.toml"),
+  };
+}
+
 /** The compaction settings that hold for the session, merged in Codex's order. */
 function sessionSettings({ env, home, cwd, transcript, launch }) {
   const codexHome = hostPaths.codexHomeOf(transcript) ?? hostPaths.codexHome(env, home);
-  const system = env.SUPER_TOKEN_SAVER_CODEX_SYSTEM || "/etc/codex";
-  const tomls = [
-    path.join(system, "config.toml"),
-    path.join(codexHome, "config.toml"),
-    ...(launch.profile ? [path.join(codexHome, `${launch.profile}.config.toml`)] : []),
-  ].map(read);
+  const files = configFiles({ env, codexHome, profile: launch.profile });
+  const tomls = files.below.map(read);
   return Object.assign(
     {},
     ...tomls.map(settingsOf),
     ...projectSettings({ cwd, codexHome, tomls }),
     launch.overrides ?? {},
-    settingsOf(read(path.join(system, "managed_config.toml"))),
+    settingsOf(read(files.managed)),
   );
 }
 
@@ -134,97 +139,13 @@ function fullWindow({ window, ...session }) {
   return Math.ceil((window * 100) / (catalogEntry(session).effective_context_window_percent || DEFAULT_EFFECTIVE_PERCENT));
 }
 
-/** The subcommands that run a session, and the options that take no value (Codex 0.177.1). */
-const COMMANDS = new Set(["exec", "e", "resume", "fork", "review", "app-server"]);
-const FLAGS = new Set([
-  "--all", "--approve-for-me", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust",
-  "--ephemeral", "--experimental-json", "--full-auto", "--ignore-rules", "--ignore-user-config", "--json", "--last",
-  "--no-alt-screen", "--no-daemon", "--oss", "--search", "--skip-git-repo-check", "--strict-config", "--trust",
-  "--uncommitted", "--worktree", "--yolo",
-]);
-const OVERRIDE = new RegExp(`^["']?(${KEYS.join("|")})=["']?(\\w+)`);
-/**
- * A word of a command line; ps drops the shell's quotes, those inside a value, its brackets and its braces remain.
- * Braces are followed one table deep within another.
- */
-const WORD = /(?:"[^"]*"|\[[^\]]*\]|\{(?:[^{}]|\{[^{}]*\})*\}|\S)+/g;
-
-/**
- * The options in front of the prompt, as [name, value]. ps joins the arguments with blanks, so behind the first
- * word of the prompt nothing tells an option from what the person wrote, and reading ends there. A value with
- * blanks that carries no quotes of its own ends it too. The first word behind `resume` or `fork` is the session,
- * by its id or its name, unless `--last` stands before it.
- */
-function optionsOf(words) {
-  const options = [];
-  let isExec = false;
-  let isReopened = false;
-  let isSessionNext = false;
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i];
-    if (!isReopened && COMMANDS.has(word)) {
-      isExec ||= word === "exec" || word === "e";
-      isReopened = isSessionNext = word === "resume" || word === "fork";
-      continue;
-    }
-    if (isSessionNext && !word.startsWith("-")) {
-      isSessionNext = false;
-      continue;
-    }
-    const [, name, joined] = /^(--[\w-]+|-\w)=?([\s\S]*)$/.exec(word) ?? [];
-    if (!name) break;
-    if (name === "--last") isSessionNext = false;
-    const hasOwnWord = !joined && !FLAGS.has(name) && words[i + 1] !== undefined && !words[i + 1].startsWith("-");
-    options.push([name, hasOwnWord ? words[++i] : joined]);
-    // The one option that takes several values; behind `exec resume` and `exec fork`, or joined to its value, it takes one.
-    const takesSeveral = (name === "-i" || name === "--image") && hasOwnWord && !(isExec && isReopened);
-    if (takesSeveral) while (words[i + 1] && !words[i + 1].startsWith("-")) i++;
-  }
-  return options;
-}
-
-/**
- * What says where a provider lies, or that the config that says it was not read. Looked for in the whole line, the
- * prompt too: a word too many costs a summary, one overlooked could send the conversation to another address.
- */
-const PROVIDER_ADDRESS = /\bmodel_providers\b|\b(?:openai|chatgpt)_base_url\b|--ignore-user-config\b/;
-
-/**
- * The profile and the compaction settings in a Codex command line, and whether it sets a provider's address;
- * undefined for another program's.
- */
-function launchOptions(commandLine) {
-  const [program = "", ...words] = commandLine.replace(/\s*=\s*/g, "=").match(WORD) ?? [];
-  if (!/^codex\b/.test(path.basename(program))) return undefined;
-  const options = optionsOf(words);
-  const profile = options.filter(([name]) => name === "-p" || name === "--profile").pop()?.[1];
-  const set = options.filter(([name]) => name === "-c" || name === "--config").map(([, value]) => OVERRIDE.exec(value)).filter(Boolean);
-  return {
-    ...(profile && { profile }),
-    overrides: Object.fromEntries(set.map((m) => [m[1], m[2]])),
-    ...(PROVIDER_ADDRESS.test(commandLine) && { setsAddress: true }),
-  };
-}
-
-/** The options of the Codex this hook runs under, off the command lines of its ancestors; {} when none is found. */
-function runningLaunch() {
-  for (let pid = process.ppid, i = 0; pid > 1 && i < MAX_ANCESTORS; i++) {
-    const line = /^\s*(\d+)\s+(.*)/.exec(spawnSync("ps", ["-ww", "-o", "ppid=,args=", "-p", String(pid)], { encoding: "utf8", timeout: 1_000 }).stdout ?? "");
-    if (!line) return {};
-    const options = launchOptions(line[2]);
-    if (options) return options;
-    pid = Number(line[1]);
-  }
-  return {};
-}
-
 /**
  * The point for this session: { threshold, window, source }. `window` is the usable window the rollout
  * reports, `prefix` gives the size of the first request since the last compaction, asked for only when it
  * counts. Without a reported window no request has been counted yet: there is no threshold, and nothing is
  * started.
  */
-function codexPoint({ env, home, cwd, transcript, model, window, prefix, launch = runningLaunch() }) {
+function codexPoint({ env, home, cwd, transcript, model, window, prefix, launch }) {
   if (!integer(window)) return { threshold: undefined, window: undefined, source: "unknown" };
   const settings = sessionSettings({ env, home, cwd, transcript, launch });
   const catalog = catalogEntry({ env, home, transcript, model });
@@ -242,4 +163,4 @@ function codexPoint({ env, home, cwd, transcript, model, window, prefix, launch 
   return { threshold, window, source: configured !== undefined && limit < share ? "codex-config" : "codex-window" };
 }
 
-module.exports = { codexPoint, fullWindow, launchOptions, runningLaunch };
+module.exports = { COMPACTION_KEYS, codexPoint, configFiles, fullWindow, real };

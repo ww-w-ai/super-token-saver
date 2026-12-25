@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
  * fake-codex.js — `codex exec … fork <id>` as far as it decides whom it asks and whether it compacts itself, by the
- * rules of openai/codex rust-v0.177.1: the config layers (user, profile, `-c`), built_in_model_providers,
+ * rules of openai/codex rust-v0.177.1: the config layers (user, profile, `-c`, managed), built_in_model_providers,
  * with_config_overrides, ModelInfo::auto_compact_token_limit, context_window_token_status,
  * maybe_run_previous_model_inline_compact and async_compaction::maybe_start.
  *
- * Reads CODEX_HOME and the rollout FAKE_ROLLOUT. Adds one line to FAKE_ASKED for each conversation it sends:
+ * Reads CODEX_HOME, managed_config.toml in SUPER_TOKEN_SAVER_CODEX_SYSTEM and the rollout FAKE_ROLLOUT. Adds one line to FAKE_ASKED for each conversation it sends:
  * { address, model, compacts: ["before" | "after" | "background"] }. A run that Codex refuses adds none.
  */
 
@@ -19,12 +19,13 @@ const BACKGROUND_PERCENT = 65;
 const args = process.argv.slice(2);
 const options = args.slice(0, args.indexOf("fork"));
 const values = (name) => options.flatMap((o, i) => (o === name ? [options[i + 1]] : []));
-const read = (name) => { try { return fs.readFileSync(path.join(process.env.CODEX_HOME, name), "utf8"); } catch { return ""; } };
+const read = (name, folder = process.env.CODEX_HOME) => { try { return fs.readFileSync(path.resolve(folder, name), "utf8"); } catch { return ""; } };
 const layer = (toml) => statements(toml).map((s) => [s.path.join("."), s.value]);
 const config = new Map([
   ...layer(read("config.toml")),
   ...values("-p").flatMap((name) => layer(read(`${name}.config.toml`))),
   ...layer(values("-c").join("\n")),
+  ...layer(read("managed_config.toml", process.env.SUPER_TOKEN_SAVER_CODEX_SYSTEM ?? "/etc/codex")),
 ]);
 const number = (key) => (config.has(key) ? Number(config.get(key)) : undefined);
 
@@ -41,7 +42,7 @@ if (key && !process.env[key]) {
   process.exit(1);
 }
 
-const catalog = JSON.parse(read("models_cache.json") || '{"models":[]}').models;
+const catalog = JSON.parse(read(config.get("model_catalog_json") ?? "models_cache.json") || '{"models":[]}').models;
 /** A model of the catalog with the settings applied: { slug, window, usable, limit }. */
 function modelInfo(slug) {
   const entry = catalog.find((m) => m.slug === slug) ?? FALLBACK;

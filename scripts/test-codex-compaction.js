@@ -11,8 +11,8 @@
  * after it with tool results; an answer in two parts comes back whole; a message Codex itself kept comes back by its start only; a summary made from
  * another rollout is not used; a summary another version of the plugin prepared is neither shown nor kept; the
  * run that writes the summary asks the provider and the model of the session and never compacts itself, whatever
- * set them (fixtures/fake-codex.js decides both as Codex does), and where it cannot, nothing is sent and the log says
- * so once; both hosts load one file of rules, and an answer an earlier compaction put back stands once.
+ * set them (fixtures/fake-codex.js decides both as Codex does), and for every state in which the address of the provider
+ * or a compaction of the run is not certain, nothing is sent and the log says why, once; both hosts load one file of rules, and an answer an earlier compaction put back stands once.
  *
  * Usage: node scripts/test-codex-compaction.js
  */
@@ -23,7 +23,9 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 
 const W = require("./precompact-watch.js");
-const { codexPoint, launchOptions } = require("./lib/codex-limit.js");
+const { providerAddress, sessionRun } = require("./lib/codex-fork.js");
+const { NOT_FOUND, launchOptions } = require("./lib/codex-launch.js");
+const { codexPoint } = require("./lib/codex-limit.js");
 const rules = require("./lib/compact-rules.js");
 const { version } = require("../.claude-plugin/plugin.json");
 
@@ -130,26 +132,72 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   config("");
   check("no window known: no point, and nothing is started for a guess", point({ window: undefined }).threshold === undefined && W.armPoint(undefined) === Infinity);
 
-  check("the command line of the running Codex", JSON.stringify(launchOptions("/opt/bin/codex -p deep -c model_auto_compact_token_limit=250_000 -c model=\"x\"")) === JSON.stringify({ profile: "deep", overrides: { model_auto_compact_token_limit: "250_000" } }), launchOptions("/opt/bin/codex -p deep -c model_auto_compact_token_limit=250_000 -c model=\"x\""));
-  const started = (line) => JSON.stringify(launchOptions(line));
-  const nothing = JSON.stringify({ overrides: {} });
+}
+
+// ── the command line of the running Codex ──
+{
   const L = "model_auto_compact_token_limit";
-  check("what the prompt says of options is none", [`codex exec explain the option -c ${L}=1000 to me`, "codex exec what does -p other do", "codex exec --json explain -p other", "codex exec -- fix --profile deep handling", "codex exec - -p other"].every((line) => started(line) === nothing));
-  check("an option before the prompt counts, one named in the prompt does not", started("codex -p deep exec what does -p other do") === JSON.stringify({ profile: "deep", overrides: {} }), started("codex -p deep exec what does -p other do"));
-  check("options behind a subcommand, a session id, a switch, pictures and a value with blanks",
-    started(`codex -c notify=["a b", "c"] --search exec --json -i a.png b.png resume 01a188af-0000-7000-8000-000000000001 --profile=deep -c ${L} = 5 go on`) === JSON.stringify({ profile: "deep", overrides: { [L]: "5" } }),
-    started(`codex -c notify=["a b", "c"] --search exec --json -i a.png b.png resume 01a188af-0000-7000-8000-000000000001 --profile=deep -c ${L} = 5 go on`));
-  check("the last of two holds, and a short option may touch its value", started(`codex -pdeep -c ${L}=1 -c ${L}=2`) === JSON.stringify({ profile: "deep", overrides: { [L]: "2" } }), started(`codex -pdeep -c ${L}=1 -c ${L}=2`));
-  const work = JSON.stringify({ profile: "work", overrides: {} });
-  check("a session named by its thread name is no prompt", ["codex resume my-thread -p work", "codex exec fork my-thread -p work", "codex exec resume -i a.png my-thread -p work"].every((line) => started(line) === work), started("codex resume my-thread -p work"));
-  check("the word behind it is one, and so is the first word behind --last", ["codex resume my-thread review -p other", "codex exec fork my-thread explain -p other", "codex resume --last explain -p other"].every((line) => started(line) === nothing), started("codex resume my-thread review -p other"));
-  const onePicture = `codex exec resume --last -i a.png explain the option -c ${L}=1000 to me`;
-  check("behind exec resume a picture is one word, the next one the prompt", started(onePicture) === nothing && started(onePicture.replace("resume --last", "fork my-thread")) === nothing, started(onePicture));
-  check("so is one joined to its option", started("codex -i=a.png explain -p other") === nothing, started("codex -i=a.png explain -p other"));
-  const table = `codex -c mcp_servers.x={ command = "npx" } -c ${L}=300000`;
-  check("a value in braces is one word, a table within it too", [table, table.replace('"npx"', '"npx", env = { A = "b" }')].every((line) => started(line) === JSON.stringify({ overrides: { [L]: "300000" } })), started(table));
-  check("the address of a provider is seen anywhere in the line", ["codex -C /a b -c model_providers.x.base_url=y", "codex -c openai_base_url=y", "codex -c chatgpt_base_url=y", "codex exec --ignore-user-config go"].every((line) => launchOptions(line).setsAddress === true));
-  check("another program's command line says nothing", launchOptions("/bin/sh -c node x.js") === undefined);
+  const isSaid = (argv, said) => JSON.stringify(launchOptions(argv)) === JSON.stringify({ isRead: true, ...said, overrides: said.overrides ?? {} });
+  const shown = (argv) => launchOptions(argv);
+  const all = ["/opt/bin/codex", "-p", "deep", "-c", `${L}=250_000`, "-c", 'model="x"'];
+  check("profile and compaction settings; what else -c sets is not kept", isSaid(all, { profile: "deep", overrides: { [L]: "250_000" } }), shown(all));
+  const prompts = [["codex", "exec", `explain -c ${L}=1000 and -p other to me`], ["codex", "exec", "--json", "--", "-p", "other"], ["codex", "resume", "--last", "", "what is --profile other?"], ["codex", "exec", "-"]];
+  check("what the prompt says of options is none", prompts.every((argv) => isSaid(argv, {})), prompts.map(shown));
+  const work = [["codex", "-C", "/Users/me/My Project", "-p", "work"], ["codex", "fix it", "-p", "work"], ["codex", "resume", "my thread", "--profile=work"], ["codex", "exec", "-i", "a.png", "b.png", "--json", "-pwork", "go on"], ["codex", "-p", "other", "exec", "fork", "my-thread", "-p=work"]];
+  check("an option counts behind a value with blanks, a prompt, a thread name and pictures", work.every((argv) => isSaid(argv, { profile: "work" })), work.map(shown));
+  const twice = ["codex", "-c", `${L}=1`, "exec", `-c${L} = "2"`];
+  check("the last of two holds", isSaid(twice, { overrides: { [L]: "2" } }), shown(twice));
+  const server = ["codex", "app-server", "--listen", "unix://", "--analytics-default-enabled", "-c", "features.code_mode_host=true", "--plugin-mcp-launch-cwd", "a", "b", "/c", "--managed-daemon"];
+  check("a server is told from a session", isSaid(server, { isServer: true }), shown(server));
+  const strange = [["codex", "--new-option", "x"], ["codex", "-z"], ["codex", "--json=x"], ["codex", "-p"], ["codex", "-c", "no-sign"], ["codex", "exec", "--ignore-user-config", "go"], ["codex", "-c", 'projects."/a".trust_level="trusted"']];
+  check("an option or a key that is not known is named, not passed over", strange.every((argv) => launchOptions(argv).isRead === false && launchOptions(argv).unread.includes(argv.find((w) => /^-/.test(w)).split("=")[0])), strange.map(shown));
+  check("another program's command line is not that of a Codex", [["/bin/sh", "-c", "codex -p x"], ["node", "codex.js"], ["codex-acp"], ["codex-code-mode-host", "--listen"]].every((argv) => launchOptions(argv) === undefined));
+
+  // A real process: the arguments come from the system, with blanks and empty ones, through the shell of the hook.
+  const ask = path.join(ROOT, "ask.js");
+  const host = path.join(ROOT, "host.js");
+  fs.writeFileSync(ask, `const { runningLaunch } = require(${JSON.stringify(path.join(__dirname, "lib", "codex-launch.js"))}); console.log(JSON.stringify(runningLaunch()));`);
+  fs.writeFileSync(host, `
+const { spawnSync } = require("child_process");
+const inner = process.env.INNER;
+if (inner) spawnSync(process.execPath, [__filename], { argv0: inner, stdio: "inherit", env: { ...process.env, INNER: "" } });
+else spawnSync("/bin/sh", ["-c", '"$1" "$2"; true', "sh", process.execPath, ${JSON.stringify(ask)}], { stdio: "inherit" });`);
+  const running = (argv0, args, INNER = "") => {
+    const run = spawnSync(process.execPath, [host, ...args], { argv0, encoding: "utf8", env: { ...process.env, INNER } });
+    try { return JSON.parse(run.stdout); } catch { return { stdout: run.stdout, stderr: run.stderr }; }
+  };
+  const found = running("codex", ["-C", "/Users/me/My Project", "", "-p", "wörk", "-c", `${L}=5`, "a prompt\n-p other"]);
+  check("the hook reads the exact arguments of the Codex it runs under", Number.isInteger(found.pid) && found.isRead === true && found.profile === "wörk" && found.overrides?.[L] === "5", found);
+  const behind = running("codex", ["-p", "work"], "my-agent");
+  check("a Codex behind another program is not the session's", behind.isRead === false && behind.unread === NOT_FOUND, behind);
+
+  // Two turns of one Codex, the config edited between them, then the next Codex with the same session.
+  const turns = path.join(ROOT, "turns.js");
+  fs.writeFileSync(turns, `
+const fs = require("fs");
+const { spawnSync } = require("child_process");
+const [seen, config, ...edits] = JSON.parse(process.env.TURNS);
+const said = edits.map((toml, i) => {
+  fs.writeFileSync(config, toml);
+  spawnSync("/bin/sh", ["-c", '"$1" "$2"; true', "sh", process.execPath, ${JSON.stringify(path.join(__dirname, "precompact-watch.js"))}], { input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: ${JSON.stringify(SID)}, transcript_path: ${JSON.stringify(ROLLOUT)}, cwd: ${JSON.stringify(CWD)}, turn_id: "t" + i }) });
+  return JSON.parse(fs.readFileSync(seen, "utf8")).codex;
+});
+console.log(JSON.stringify(said));`);
+  write([meta({ model_provider: "openai" }), turn(), usage(1000), count(1000)]);
+  const plain = "";
+  const moved = 'openai_base_url = "https://corp.example"\n';
+  const codex = (...edits) => {
+    const run = spawnSync(process.execPath, [turns], { argv0: "codex", encoding: "utf8", env: { ...process.env, HOME, CODEX_HOME: CHOME, SUPER_COMPACT_FORK: "", SUPER_TOKEN_SAVER_CODEX_SYSTEM: path.join(ROOT, "etc"), TURNS: JSON.stringify([W.seenPath(HOME, SID), path.join(CHOME, "config.toml"), ...edits]) } });
+    try { return JSON.parse(run.stdout).map((c) => `${c.turn} ${c.launch.isRead} ${c.launch.address}`.split(" ")); } catch { return [[run.stderr]]; }
+  };
+  const address = (toml) => { config(toml); return providerAddress({ env: { CODEX_HOME: CHOME, SUPER_TOKEN_SAVER_CODEX_SYSTEM: path.join(ROOT, "etc") }, home: HOME, provider: "openai" }).address; };
+  const [atStart, afterEdit] = [address(plain), address(moved)];
+  const one = codex(plain, moved);
+  check("a session keeps the address of its start when the config is edited", atStart !== afterEdit && one[1]?.[0] === "t1" && one.every(([, isRead, at]) => isRead === "true" && at === atStart), { one, atStart, afterEdit });
+  const two = codex(moved);
+  check("the next Codex with this session has read the config anew", two[0][2] === afterEdit, { two, afterEdit });
+  config("");
+  fs.rmSync(W.seenPath(HOME, SID), { force: true });
 }
 
 // ── the size of the context ──
@@ -354,25 +402,37 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   const corp = `[model_providers.corp]\n${CORP}`;
   const OPENAI = "https://api.openai.com";
   /** The rollout of a session at `tokens`: what it was started with, and what it says of itself. */
-  const session = ({ provider = "openai", model = "gpt-6-sol", window = 258400, first = provider, before = [], earlier = [] }) => (tokens) =>
-    [meta({ model_provider: first }), ...before, begins(window), turn(model), settled(provider, model), ...earlier, usage(tokens), count(tokens, 0, window)];
+  const session = ({ provider = "openai", model = "gpt-6-sol", window = 258400, first = provider, client = "codex-tui", before = [], earlier = [] }) => (tokens) =>
+    [meta({ model_provider: first, originator: client }), ...before, begins(window), turn(model), settled(provider, model), ...earlier, usage(tokens), count(tokens, 0, window)];
+  const SYSTEM = { SUPER_TOKEN_SAVER_CODEX_SYSTEM: path.join(ROOT, "etc"), SUPER_TOKEN_SAVER_CODEX_PREFERENCES: path.join(ROOT, "preferences") };
   const spawnFork = (a, env = {}) => spawnSync(process.execPath, [path.join(__dirname, "precompact-prepare.js"), a.sid, a.transcript, a.cwd, a.marker, a.host], {
-    env: { ...process.env, HOME, CODEX_HOME: CHOME, SUPER_COMPACT_CODEX: fake, FAKE_ROLLOUT: ROLLOUT, FAKE_ASKED: asked, ...env },
+    env: { ...process.env, HOME, CODEX_HOME: CHOME, SUPER_COMPACT_CODEX: fake, FAKE_ROLLOUT: ROLLOUT, FAKE_ASKED: asked, ...SYSTEM, ...env },
   });
-  /** One hook call in a session started by the command `line`, at `tokens`; the preparation runs to its end. */
-  const hook = ({ line = "codex", rows, tokens, env }) => {
+  /**
+   * One hook call in a session started by the command `argv`, at `tokens`; the preparation runs to its end. `edited` is
+   * what config.toml becomes after the start.
+   */
+  const hook = ({ argv = ["codex"], launch = launchOptions(argv), edited, rows, tokens, env, config: user = "" }) => {
     for (const f of [marker, W.observedPath(HOME)]) fs.rmSync(f, { force: true });
     const all = rows(tokens);
     write(all);
-    fs.writeFileSync(W.seenPath(HOME, SID), JSON.stringify({ tokens, at: clock, transcript: ROLLOUT, codex: { turn: "t", launch: launchOptions(line) } }));
+    config(user);
+    const { address } = providerAddress({ env: { CODEX_HOME: CHOME, ...SYSTEM }, home: HOME, profile: launch.profile, provider: sessionRun(ROLLOUT).provider });
+    fs.writeFileSync(W.seenPath(HOME, SID), JSON.stringify({ tokens, at: clock, transcript: ROLLOUT, codex: { turn: "t", launch: { ...launch, address } } }));
+    if (edited !== undefined) config(edited);
     const model = all.findLast((r) => r.type === "turn_context").payload.model;
     return W.decide({
       input: { hook_event_name: "PostToolUse", session_id: SID, transcript_path: ROLLOUT, cwd: CWD, turn_id: "t", model },
-      env: { SUPER_TOKEN_SAVER_CODEX_SYSTEM: path.join(ROOT, "etc") }, home: HOME, now: (clock += 1000), launch: (a) => spawnFork(a, env),
+      env: { CODEX_HOME: CHOME, ...SYSTEM }, home: HOME, now: (clock += 1000), launch: (a) => spawnFork(a, env),
     });
   };
-  const setUp = ({ config: user = "", profiles = {} }) => {
+  const setUp = ({ config: user = "", profiles = {}, managed, preferences }) => {
     config(user);
+    for (const f of fs.readdirSync(CHOME)) if (f.endsWith(".config.toml")) fs.rmSync(path.join(CHOME, f));
+    for (const dir of Object.values(SYSTEM)) fs.rmSync(dir, { recursive: true, force: true });
+    const put = (dir, name, text) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, name), text); };
+    if (managed) put(SYSTEM.SUPER_TOKEN_SAVER_CODEX_SYSTEM, "managed_config.toml", managed);
+    if (preferences) put(SYSTEM.SUPER_TOKEN_SAVER_CODEX_PREFERENCES, "com.openai.codex.plist", preferences);
     for (const [file, toml] of Object.entries(profiles)) config(toml, `${file}.config.toml`);
     fs.rmSync(asked, { force: true });
   };
@@ -380,21 +440,29 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   const runs = [
     { name: "nothing set", point: 244800 },
     { name: "a limit in config.toml", config: `${L} = 200000\n`, point: 200000 },
-    { name: "window and limit in a profile", line: "codex -p big", config: `${L} = 100000\n`, profiles: { big: `${L} = 700000\nmodel_context_window = 872000\n` }, window: 828400, point: 700000 },
-    { name: "the window in config.toml, the limit with -c", line: `codex -c ${L}=700000`, config: "model_context_window = 872000\n", window: 828400, point: 700000 },
-    { name: "window and limit with -c", line: `codex -c model_context_window=872000 -c ${L}=700000`, window: 828400, point: 700000 },
-    { name: "a window set over the app's own protocol", line: "/opt/app/codex app-server", window: 828400, point: 784800 },
+    { name: "window and limit in a profile", argv: ["codex", "-p", "big"], config: `${L} = 100000\n`, profiles: { big: `${L} = 700000\nmodel_context_window = 872000\n` }, window: 828400, point: 700000 },
+    { name: "the window in config.toml, the limit with -c", argv: ["codex", "-c", `${L}=700000`], config: "model_context_window = 872000\n", window: 828400, point: 700000 },
+    { name: "window and limit with -c", argv: ["codex", "-c", "model_context_window=872000", "-c", `${L}=700000`], window: 828400, point: 700000 },
+    { name: "a window set over the app's own protocol", argv: ["/opt/app/codex", "-c", "features.code_mode_host=true", "app-server", "--analytics-default-enabled"], client: "Codex Desktop", window: 828400, point: 784800 },
     { name: "a limit that counts behind the first request", config: `${L} = 200000\n${L}_scope = "body_after_prefix"\n`, earlier: [count(40000, 0, 258400)], point: 240000 },
     { name: "a result that carried the session past its limit", config: `${L} = 200000\n`, earlier: [count(40000, 0, 258400)], point: 200000, at: 250000 },
     { name: "a compaction at the end of a turn", config: "model_post_turn_compact_threshold_percent = 50\n", point: 129200, at: 130000 },
     { name: "a compaction in the background", config: "[features]\nasync_compaction = true\n", point: 244800 },
     { name: "a model chosen within the session", config: 'model = "gpt-6-astra"\n', before: [begins(475000), turn("gpt-6-astra"), count(90000, 0, 475000)], point: 244800 },
-    { name: "a model the catalog does not know", line: "codex -m new-model", model: "new-model", point: 244800 },
-    { name: "a provider set with -c", line: "codex -c model_provider=corp -m corp-model", config: corp, provider: "corp", model: "corp-model", point: 244800, address: "https://corp.example" },
-    { name: "a provider the profile defines", line: "codex -p work", profiles: { work: `model_provider = "corp"\n${corp}` }, provider: "corp", point: 244800, address: "https://corp.example" },
+    { name: "a model the catalog does not know", argv: ["codex", "-m", "new-model"], model: "new-model", point: 244800 },
+    { name: "a provider set with -c", argv: ["codex", "-c", "model_provider=corp", "-m", "corp-model"], config: corp, provider: "corp", model: "corp-model", point: 244800, address: "https://corp.example" },
+    { name: "a provider the profile defines", argv: ["codex", "-p", "work"], profiles: { work: `model_provider = "corp"\n${corp}` }, provider: "corp", point: 244800, address: "https://corp.example" },
     { name: "a provider whose key is in the environment", config: `model_provider = "corp"\n${corp}env_key = "CORP_TEST_KEY"\n`, provider: "corp", env: { CORP_TEST_KEY: "k" }, point: 244800, address: "https://corp.example" },
     { name: "a session resumed under another provider", config: `model_provider = "corp"\n${corp}`, first: "openai", provider: "corp", point: 244800, address: "https://corp.example" },
     { name: "a fork that holds the settings of the thread it came from", config: corp, first: "corp", provider: "corp", before: [meta({ id: "parent", model_provider: "openai" })], earlier: [settled("openai", "gpt-6-sol", "parent")], point: 244800, address: "https://corp.example" },
+    { name: "an address in a profile that stands behind a value with blanks", argv: ["codex", "-C", "/Users/me/My Project", "-p", "work"], profiles: { work: 'openai_base_url = "https://corp.example"\n' }, point: 244800, address: "https://corp.example" },
+    { name: "a profile behind the prompt", argv: ["codex", "fix it", "-p", "work"], profiles: { work: 'openai_base_url = "https://corp.example"\n' }, point: 244800, address: "https://corp.example" },
+    { name: "a prompt that speaks of addresses", argv: ["codex", "exec", "explain -c openai_base_url=x, model_providers and --ignore-user-config"], point: 244800 },
+    { name: "a terminal that sets hooks and looks", argv: ["codex", "-c", "tui.theme=\"x\"", "-c", "hooks.Stop=[{hooks=[]}]", "-c", "check_for_update_on_startup=false", "--dangerously-bypass-hook-trust"], point: 244800 },
+    { name: "the terminal with the shared server", argv: ["codex", "app-server", "--listen", "unix://", "--managed-daemon"], point: 244800 },
+    { name: "the editor", argv: ["/opt/editor/codex", "app-server", "--analytics-default-enabled"], client: "codex_vscode", point: 244800 },
+    { name: "a config that changed in something else meanwhile", config: corp, edited: `[projects."/x"]\ntrust_level = "trusted"\n${corp}[model_providers.other]\n${CORP}`, provider: "corp", point: 244800, address: "https://corp.example" },
+    { name: "an administrator who sets nothing of the compaction", managed: 'approval_policy = "on-request"\n[features]\nweb_search = true\n', point: 244800 },
   ];
   for (const r of runs) {
     setUp(r);
@@ -410,16 +478,34 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
       { early, now, sent, status: made.status, reason: made.reason });
   }
 
+  const notKnown = (what) => `the command line of the session has ${what}, and what that changes is not known here`;
   const refusals = [
-    { name: "codex --oss", line: "codex --oss -m gpt-oss:20b", provider: "ollama", model: "gpt-oss:20b", reason: "local provider ollama" },
-    { name: "a local provider set with -c", line: "codex -c model_provider=lmstudio", provider: "lmstudio", reason: "local provider lmstudio" },
-    { name: "a provider defined with -c", line: "codex -c model_provider=corp -c model_providers.corp={ base_url = \"https://other.example\" }", config: corp, provider: "corp", reason: "sets the address" },
-    { name: "the address of OpenAI set with -c", line: "codex -c openai_base_url=http://localhost:4000/v1", reason: "sets the address" },
-    { name: "a config that was not read", line: "codex exec --ignore-user-config go", config: 'openai_base_url = "https://corp.example"\n', reason: "sets the address" },
-    { name: "a profile behind a value with blanks, which defines the provider", line: "codex -C /Users/me/My Project -p work", profiles: { work: corp }, provider: "corp", reason: "Model provider `corp` not found" },
-    { name: "a provider defined over the app's own protocol", line: "/opt/app/codex app-server", provider: "app", reason: "Model provider `app` not found" },
-    { name: "a provider whose key is not in the environment", config: `${corp}env_key = "CORP_TEST_KEY"\n`, provider: "corp", reason: "Missing environment variable: `CORP_TEST_KEY`" },
+    // The rollout.
     { name: "a rollout that names no provider", rows: (tokens) => [meta(), turn("gpt-6-sol"), usage(tokens), count(tokens, 0, 258400)], reason: "does not name the provider" },
+    { name: "codex --oss", argv: ["codex", "--oss", "-m", "gpt-oss:20b"], provider: "ollama", model: "gpt-oss:20b", reason: "local provider ollama" },
+    { name: "a local provider set with -c", argv: ["codex", "-c", "model_provider=lmstudio"], provider: "lmstudio", reason: "local provider lmstudio" },
+    // The command line.
+    { name: "a command line that was not found", launch: { isRead: false, unread: NOT_FOUND }, reason: NOT_FOUND },
+    { name: "a session nothing was noted of", launch: {}, reason: NOT_FOUND },
+    { name: "an option that is not known", argv: ["codex", "--new-option"], reason: notKnown("--new-option") },
+    { name: "a config that is not read", argv: ["codex", "exec", "--ignore-user-config", "go"], config: 'openai_base_url = "https://corp.example"\n', reason: notKnown("--ignore-user-config") },
+    ...["openai_base_url", "chatgpt_base_url", "model_catalog_json", "forced_login_method", "a_new_key"].map((key) => ({ name: `${key} set with -c`, argv: ["codex", "-c", `${key}="x"`], reason: notKnown(`-c ${key}`) })),
+    { name: "a provider defined with -c", argv: ["codex", "-c", "model_provider=corp", "-c", 'model_providers.corp={ base_url = "https://other.example" }'], config: corp, provider: "corp", reason: notKnown("-c model_providers") },
+    // The program that uses the server.
+    ...["another-editor", undefined].map((client) => ({ name: `a server used by ${client ?? "a program without a name"}`, argv: ["codex", "app-server"], client: client ?? null, reason: `(${client ?? "without a name"}) can set an address that no file names` })),
+    // The config files.
+    { name: "a session of another home", env: { CODEX_HOME: path.join(ROOT, "account-c") }, reason: "does not lie in the Codex home" },
+    { name: "a config.toml that cannot be split", config: "model = [\n", reason: "config.toml could not be read" },
+    { name: "a profile without its file", argv: ["codex", "-p", "gone"], reason: "gone.config.toml could not be read" },
+    { name: "an address that changed during the session", edited: 'openai_base_url = "https://corp.example"\n', reason: "the address it had when the session started" },
+    { name: "a provider that was defined anew during the session", config: corp, edited: '[model_providers.corp]\nbase_url = "https://other.example"\n', provider: "corp", reason: "the address it had when the session started" },
+    // An administrator's settings, above those of the run.
+    ...[`${L} = 200000`, `${L}_scope = "total"`, "model_post_turn_compact_threshold_percent = 50", "model_context_window = 100000", 'model_catalog_json = "/x.json"', 'model_provider = "corp"', "features = { async_compaction = true }", "[features]\nasync_compaction = true"]
+      .map((managed) => ({ name: `managed: ${managed.replace("\n", " ")}`, managed: `${managed}\n`, reason: "an administrator's settings" })),
+    { name: "settings managed by the system", preferences: "x", reason: "an administrator's settings" },
+    // Codex refuses these itself, before it sends anything.
+    { name: "a provider defined over the app's own protocol", argv: ["/opt/app/codex", "app-server"], client: "Codex Desktop", provider: "app", reason: "Model provider `app` not found" },
+    { name: "a provider whose key is not in the environment", config: `${corp}env_key = "CORP_TEST_KEY"\n`, provider: "corp", reason: "Missing environment variable: `CORP_TEST_KEY`" },
   ];
   for (const r of refusals) {
     setUp(r);
@@ -439,11 +525,15 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   const fakeRun = (options, rows, tokens) => {
     setUp({});
     write(rows(tokens));
-    spawnSync(process.execPath, [fake, "exec", ...options, "-o", path.join(ROOT, "reply.txt"), "fork", SID, "prompt"], { env: { ...process.env, CODEX_HOME: CHOME, FAKE_ROLLOUT: ROLLOUT, FAKE_ASKED: asked } });
+    spawnSync(process.execPath, [fake, "exec", ...options, "-o", path.join(ROOT, "reply.txt"), "fork", SID, "prompt"], { env: { ...process.env, CODEX_HOME: CHOME, FAKE_ROLLOUT: ROLLOUT, FAKE_ASKED: asked, ...SYSTEM } });
     return JSON.parse(linesOf(asked)[0] ?? "{}");
   };
   const wide = fakeRun(["-c", `${L}=700000`, "-m", "gpt-6-sol"], session({ window: 828400 }), 630000);
   const local = fakeRun(["-m", "gpt-oss:20b"], session({ provider: "ollama", model: "gpt-oss:20b" }), 200000);
+  const catalog = path.join(CHOME, "big.json");
+  fs.writeFileSync(catalog, JSON.stringify({ models: [{ slug: "big", context_window: 1000000, max_context_window: 1000000 }] }));
+  const big = (...own) => fakeRun([...own, "-c", "model_context_window=1000000", "-c", `${L}=1000000`, "-c", `${L}_scope="body_after_prefix"`, "-m", "big"], session({ model: "big", window: 950000 }), 810000);
+  check("without the catalog of the session the fake compacts first", big().compacts?.[0] === "before" && big("-c", `model_catalog_json="${catalog}"`).compacts?.length === 0, { without: big() });
   check("without the window the fake compacts first, without the provider it asks another one", wide.compacts?.[0] === "before" && local.address === OPENAI, { wide, local });
   fs.rmSync(path.join(CHOME, "models_cache.json"));
 }

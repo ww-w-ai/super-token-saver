@@ -8,6 +8,7 @@
 
 const PIECE = /"""(?:\\[\s\S]|[^\\])*?"""+|'''[\s\S]*?'''+|"(?:\\.|[^"\\\n])*"|'[^'\n]*'|#[^\n]*|[[\]{}\n]|[^"'#[\]{}\n]+|["']/g;
 const KEY_PART = /"(?:\\.|[^"\\])*"|'[^']*'|[^\s."']+/g;
+const HEADER = /^\s*\[\[?(.*?)\]?\]\s*$/;
 const KEY_VALUE = /^((?:"(?:\\.|[^"\\])*"|'[^']*'|[^"'=])+)=([\s\S]*)$/;
 
 /** A one-line string without its quotes; any other value as it stands. */
@@ -19,7 +20,10 @@ function unquote(text) {
 
 const keyPath = (text) => (text.match(KEY_PART) ?? []).map(unquote);
 
-/** The lines a statement may start on: comments left out, strings and brackets kept on the line they open on. */
+/**
+ * The lines a statement may start on: comments left out, strings and brackets kept on the line they open on. A
+ * bracket that is never closed gives one more line, which is no statement.
+ */
 function logicalLines(toml) {
   const lines = [""];
   let depth = 0;
@@ -32,14 +36,14 @@ function logicalLines(toml) {
     if (piece === "]" || piece === "}") depth = Math.max(0, depth - 1);
     if (piece[0] !== "#") lines[lines.length - 1] += piece;
   }
-  return lines;
+  return depth === 0 ? lines : [...lines, "["];
 }
 
 /** Every `key = value` of the file in its order, as { path, value }; `path` starts with the names of its table. */
 function statements(toml) {
   let table = [];
   return logicalLines(toml).flatMap((line) => {
-    const header = /^\s*\[\[?(.*?)\]?\]\s*$/.exec(line);
+    const header = HEADER.exec(line);
     if (header) {
       table = keyPath(header[1]);
       return [];
@@ -49,4 +53,7 @@ function statements(toml) {
   });
 }
 
-module.exports = { statements };
+/** Whether every line of the file is one this module can split: a table, a key with its value, or nothing. */
+const isUnderstood = (toml) => logicalLines(toml).every((line) => !line.trim() || HEADER.test(line) || KEY_VALUE.test(line));
+
+module.exports = { isUnderstood, statements, unquote };

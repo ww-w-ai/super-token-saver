@@ -38,8 +38,9 @@
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
-const { reportedWindow } = require("./lib/codex-fork.js");
-const { codexPoint, runningLaunch } = require("./lib/codex-limit.js");
+const { providerAddress, reportedWindow, sessionRun } = require("./lib/codex-fork.js");
+const { runningLaunch } = require("./lib/codex-launch.js");
+const { codexPoint } = require("./lib/codex-limit.js");
 const { forEachLine } = require("./lib/codex-transcript.js");
 const hostPaths = require("./lib/host-paths.js");
 const { isOwn, version } = require("./lib/plugin-version.js");
@@ -558,16 +559,29 @@ function measureClaude({ input, transcript, env, home, sid, now, compaction }) {
 }
 
 /**
+ * The launch of the session's Codex, looked up once per turn. Its `address` is where the config files put the provider
+ * when this Codex was first seen with the session; a later one is another one than the session goes to.
+ */
+function launchOf({ input, transcript, env, home, kept }) {
+  const last = kept?.launch;
+  if (typeof last?.isRead === "boolean" && input.turn_id && kept.turn === input.turn_id) return last;
+  const launch = runningLaunch();
+  if (!launch.isRead) return launch;
+  const isSame = last?.pid === launch.pid && last.address;
+  return { ...launch, address: isSame ? last.address : providerAddress({ env, home, profile: launch.profile, provider: sessionRun(transcript).provider }).address ?? "not read" };
+}
+
+/**
  * Codex: the size its rollout reports against its own limit (lib/codex-limit.js), capped by the observed one.
- * `codex` is what is kept for the next call: the options Codex was started with, looked up once per turn, and
- * the size of the first request of the span.
+ * `codex` is what is kept for the next call: what Codex was started with, and the size of the first request of
+ * the span.
  */
 function measureCodex({ input, transcript, env, home, sid, now, compaction, prev }) {
   const measured = measureTranscript(transcript, codexContextTokens);
   const model = input.model ?? measured.model ?? prev?.model ?? undefined;
   const tokens = measured.tokens + Math.min(CODEX_RESULT_TOKENS, pendingToolTokens(input, measured.rows));
   const kept = prev?.codex;
-  const launch = kept?.launch && input.turn_id && kept.turn === input.turn_id ? kept.launch : runningLaunch();
+  const launch = launchOf({ input, transcript, env, home, kept });
   let prefix = compaction ? undefined : kept?.prefix;
   const point = (prefixOf) => codexPoint({ env, home, cwd: input.cwd, transcript, model, window: measured.window, launch, prefix: prefixOf });
   const computed = point(() => (prefix ??= codexPrefixes(transcript).current));
@@ -602,9 +616,9 @@ function decide({ input, env, home, now, launch }) {
   if (tokens < armPoint(threshold)) return isCleared ? "rearmed" : "below";
 
   // `failures` keeps why each earlier attempt failed: the marker is rewritten, and a reason written only
-  // there was gone when somebody asked why a summary came late. `launch` holds what the preparation cannot read
-  // in the rollout (lib/codex-fork.js).
-  const launched = codex && { launch: { profile: codex.launch.profile, setsAddress: codex.launch.setsAddress } };
+  // there was gone when somebody asked why a summary came late. `launch` tells the preparation whether the
+  // session may be sent (lib/codex-fork.js).
+  const launched = codex && { launch: codex.launch };
   const body = (counts) => ({ version, status: "running", ...counts, armedAt: now, transcript, tokens, threshold, thresholdSource: source, event: input.hook_event_name, ...launched });
   if (createMarker(file, body({ attempts: 1, failures: [] }))) {
     launch({ sid, transcript, cwd: input.cwd, marker: file, host });

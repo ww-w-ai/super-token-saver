@@ -177,10 +177,11 @@ module. Read from Codex 0.177.1 and local rollouts:
   window). A rollout reports the usable window, 95% of the full one, so 90% of the reported number is 5% too
   low. The window stands in the rollout; the limit, its scope and the compaction at the end of a turn stand in no
   row of it, so only these are read from Codex's own layers: system, the home the rollout lies in, the profile's
-  `<name>.config.toml`, trusted projects, `-c` on the command line of the running Codex, managed. `ps` drops the
-  quotes of that command line, so only what stands before the prompt's first word is read, and nothing behind a
-  value with blanks (`-C /Users/me/My Project -p work`). Claude Code's 33,000 is no part of it. No window
-  reported means no point, and nothing starts.
+  `<name>.config.toml`, trusted projects, `-c` on the command line of the running Codex, managed. Claude Code's
+  33,000 is no part of it. No window reported means no point, and nothing starts.
+- **The command line** (`scripts/lib/codex-launch.js`) is read from the system with its arguments apart
+  (`scripts/lib/command-line.js`: `/proc/<pid>/cmdline`, on macOS sysctl KERN_PROCARGS2 through `/usr/bin/perl`),
+  never from `ps`, which joins them with blanks. Only shells may stand between the hook and its Codex.
 - **The fork takes provider, model and window from the rollout** (`scripts/lib/codex-fork.js`), never from the
   config or the command line: `codex exec fork` asks the provider and model of its own config and checks the size
   it took over against its own limit, so with others it asked another provider, or compacted itself and wrote our summary
@@ -188,13 +189,20 @@ module. Read from Codex 0.177.1 and local rollouts:
   at the end of a turn and in the background are off. Never hand on a setting of the session key by key: three
   reviews each found the next one missing. Its reasoning effort and other settings are those of the config. A
   conversation already past the usable window is still compacted first.
-- **The conversation goes to the session's provider or nowhere.** Codex refuses an id it cannot find. Refused
-  here: `ollama` and `lmstudio`, a rollout that names no provider, and a command line that names
-  `model_providers`, `openai_base_url`, `chatgpt_base_url` or `--ignore-user-config` anywhere, because the rollout
-  holds a provider's id, not its address. The marker fails without a retry and `no-summary.log` beside it says why
-  once per session. From the command line the fork takes only the profile (`-p`), which can define the provider. An
-  address the desktop app sets for a known id over its own protocol cannot be seen. Gate: the rows of
-  `test-codex-compaction.js` against `scripts/fixtures/fake-codex.js`, which decides as Codex does.
+- **A conversation is sent only when it is certain where it goes.** The rollout holds a provider's id, not its
+  address, so `forkSettings` answers `{ args }` or `{ unusable: reason }`, and `reasonNotToSend` lists every reason. A
+  state nobody thought of is a reason, never a pass: do not turn this into a list of what to refuse, four reviews
+  each found a case missing from it. It needs a complete rollout, a provider that is not local, a command line
+  whose every option and `-c` key is on the lists of `codex-launch.js`, for a server a client whose code was read,
+  the session's own home, readable config files that give the provider the address of the session's start
+  (`providerAddress`, noted by the watcher when it first sees the session under this Codex), and no administrator's
+  setting above those of the run. Codex refuses an id it cannot find or a missing key. The marker fails without a
+  retry and `no-summary.log` beside it says why once per session. When Codex gets a new option, read its source,
+  then add it to a list: until then its sessions get no summary.
+- **What this cannot see:** an address edited between the start of Codex and the first message, another login during
+  the session, and a session begun in the terminal, the desktop app or the editor and then resumed by another
+  program's server, because the rollout names the first client. Gate: the rows of `test-codex-compaction.js` (one for each reason)
+  against `scripts/fixtures/fake-codex.js`, which decides as Codex does.
 - **The size** counts from the `token_usage_record` of the last response. `token_count` is written only after
   the results of that response's calls and does not hold them (median error 1,175 tokens, now 74, over 898
   requests). The rows behind it count by their JSON, but a picture or a sound by `IMAGE_TOKENS`: its base64 counted
