@@ -26,7 +26,8 @@
  * O_EXCL, so of several hooks firing at once (parallel tool calls) one wins. A failed preparation is
  * retried up to MAX_ATTEMPTS, the takeover claimed by an atomic rename. The marker is cleared when a
  * compaction used it or when the transcript holds a compaction boundary newer than it, never by the size
- * of the context: a rebuilt conversation can stand at 40 to 70% of the threshold.
+ * of the context: a rebuilt conversation can stand at 40 to 70% of the threshold. A marker of another
+ * version of the plugin (lib/plugin-version.js) is replaced at the arm point, whatever its state.
  *
  * Skips: subagent hooks (agent_id), the preparation fork itself (SUPER_COMPACT_FORK), and sessions
  * where auto-compact is off. Prints nothing; never fails the tool call (always exits 0).
@@ -36,6 +37,7 @@ const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
 const hostPaths = require("./lib/host-paths.js");
+const { isOwn, version } = require("./lib/plugin-version.js");
 
 /**
  * The summary is prepared when the tokens left to the threshold fall to 10% of it or to 30,000, whichever
@@ -450,9 +452,22 @@ function alive(pid) {
 /** A preparation that says "running" but whose process is gone will never finish. */
 const isDead = (m) => m.status === "running" && Number.isInteger(m.pid) && !alive(m.pid);
 
-const isRetryable = (m, now) =>
-  !!m && (m.status === "failed" || isDead(m) || (m.status === "running" && now - (m.armedAt ?? 0) > RUNNING_STALE_MS)) &&
+const isUnfinished = (m, now) =>
+  (m.status === "failed" || isDead(m) || (m.status === "running" && now - (m.armedAt ?? 0) > RUNNING_STALE_MS)) &&
   m.retry !== false && (m.attempts ?? 1) < MAX_ATTEMPTS;
+
+/**
+ * Whether a preparation may take the place of `m`. A marker of another version always gives way, up to
+ * MAX_ATTEMPTS times before one compaction: two versions working on the same session at once would
+ * otherwise replace each other's marker, a fork of the whole context each, at every tool call.
+ */
+const isRetryable = (m, now) => !!m && (isOwn(m) ? isUnfinished(m, now) : (m.remade ?? 0) < MAX_ATTEMPTS);
+
+/** The counts of the preparation that takes the place of `m`: a further attempt, or the first one of this version. */
+const countsAfter = (m) =>
+  isOwn(m)
+    ? { attempts: (m.attempts ?? 1) + 1, failures: [...(m.failures ?? []), failureOf(m)], remade: m.remade }
+    : { attempts: 1, failures: [], remade: (m.remade ?? 0) + 1 };
 
 /** Claude Code: tokenCountWithEstimation against the engine threshold, capped by the observed one. */
 function measureClaude({ input, transcript, env, home, sid, now, compaction }) {
@@ -496,17 +511,17 @@ function decide({ input, env, home, now, launch }) {
 
   // `failures` keeps why each earlier attempt failed: the marker is rewritten, and a reason written only
   // there was gone when somebody asked why a summary came late.
-  const body = (attempts, failures = []) => ({ status: "running", attempts, failures, armedAt: now, transcript, tokens, threshold, thresholdSource: source, event: input.hook_event_name });
-  if (createMarker(file, body(1))) {
+  const body = (counts) => ({ version, status: "running", ...counts, armedAt: now, transcript, tokens, threshold, thresholdSource: source, event: input.hook_event_name });
+  if (createMarker(file, body({ attempts: 1, failures: [] }))) {
     launch({ sid, transcript, cwd: input.cwd, marker: file, host });
     return "armed";
   }
   const current = readJson(file);
   if (!isRetryable(current, now)) return "held";
   const previous = claimRetry(file);
-  if (!isRetryable(previous, now) || !createMarker(file, body((previous.attempts ?? 1) + 1, [...(previous.failures ?? []), failureOf(previous)]))) return "held";
+  if (!isRetryable(previous, now) || !createMarker(file, body(countsAfter(previous)))) return "held";
   launch({ sid, transcript, cwd: input.cwd, marker: file, host });
-  return "retried";
+  return isOwn(previous) ? "retried" : "armed";
 }
 
 /**

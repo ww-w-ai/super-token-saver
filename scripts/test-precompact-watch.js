@@ -11,7 +11,8 @@
  * in the transcript is added once; 8 hooks crossing at the same moment start exactly one
  * preparation; a held marker is not re-armed until the context falls under half the threshold; a
  * failed preparation is retried up to 3 attempts; the fork and subagents never arm; the preparer
- * forks with --resume <sid> --fork-session --max-turns 1 and writes ready / failed.
+ * forks with --resume <sid> --fork-session --max-turns 1 and writes ready / failed; a marker of another
+ * version of the plugin is made again at the arm point and never waited for.
  *
  * Usage: node scripts/test-precompact-watch.js
  */
@@ -23,6 +24,7 @@ const { spawn, spawnSync } = require("child_process");
 
 const W = require("./precompact-watch.js");
 const P = require("./precompact-prepare.js");
+const { version } = require("../.claude-plugin/plugin.json");
 const WATCH = path.join(__dirname, "precompact-watch.js");
 const PREPARE = path.join(__dirname, "precompact-prepare.js");
 
@@ -129,7 +131,7 @@ check("a later call is held", decide() === "held" && launches === 1);
 check("the fork never arms", decide({}, { SUPER_COMPACT_FORK: "1" }) === "skip:fork");
 check("a subagent hook never arms", decide({ agent_id: "a1" }) === "skip:subagent");
 
-fs.writeFileSync(marker, JSON.stringify({ status: "ready", attempts: 1, armedAt: Date.now() }));
+fs.writeFileSync(marker, JSON.stringify({ version, status: "ready", attempts: 1, armedAt: Date.now() }));
 writeTranscript(Math.floor(0.7 * THRESHOLD));
 check("between half and 90% a ready marker is kept", decide() === "below" && fs.existsSync(marker));
 writeTranscript(Math.floor(0.3 * THRESHOLD));
@@ -141,21 +143,66 @@ check("a marker a compaction used clears however much came back", decide() === "
 writeTranscript(Math.ceil(0.96 * THRESHOLD));
 check("the next crossing arms again", decide() === "armed" && launches === 2);
 
-fs.writeFileSync(marker, JSON.stringify({ status: "failed", attempts: 1, armedAt: Date.now() }));
+fs.writeFileSync(marker, JSON.stringify({ version, status: "failed", attempts: 1, armedAt: Date.now() }));
 check("a failed preparation is retried", decide() === "retried" && launches === 3 && JSON.parse(fs.readFileSync(marker, "utf8")).attempts === 2);
-fs.writeFileSync(marker, JSON.stringify({ status: "failed", attempts: 2, armedAt: 5, durationMs: 7, reason: "second", failures: [{ reason: "first" }] }));
+fs.writeFileSync(marker, JSON.stringify({ version, status: "failed", attempts: 2, armedAt: 5, durationMs: 7, reason: "second", failures: [{ reason: "first" }] }));
 decide();
 check("the reasons of the failed attempts are kept", JSON.stringify(JSON.parse(fs.readFileSync(marker, "utf8")).failures) === JSON.stringify([{ reason: "first" }, { reason: "second", armedAt: 5, durationMs: 7 }]));
 launches--;
-fs.writeFileSync(marker, JSON.stringify({ status: "failed", attempts: 3, armedAt: Date.now() }));
+fs.writeFileSync(marker, JSON.stringify({ version, status: "failed", attempts: 3, armedAt: Date.now() }));
 check("no retry after 3 attempts", decide() === "held" && launches === 3);
-fs.writeFileSync(marker, JSON.stringify({ status: "failed", attempts: 1, armedAt: Date.now(), retry: false }));
+fs.writeFileSync(marker, JSON.stringify({ version, status: "failed", attempts: 1, armedAt: Date.now(), retry: false }));
 check("a failure marked retry:false is not retried", decide() === "held" && launches === 3);
-fs.writeFileSync(marker, JSON.stringify({ status: "running", attempts: 1, armedAt: Date.now() - 16 * 60_000 }));
+fs.writeFileSync(marker, JSON.stringify({ version, status: "running", attempts: 1, armedAt: Date.now() - 16 * 60_000 }));
 check("a running marker older than 15 minutes is retried", decide() === "retried" && launches === 4);
-fs.writeFileSync(marker, JSON.stringify({ status: "running", attempts: 1, armedAt: Date.now(), pid: Number(spawnSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8" }).stdout) }));
+fs.writeFileSync(marker, JSON.stringify({ version, status: "running", attempts: 1, armedAt: Date.now(), pid: Number(spawnSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8" }).stdout) }));
 check("a running marker whose process is gone is retried at once", decide() === "retried" && launches === 5);
 launches = 4;
+
+// ── a marker another version of the plugin left, or one from before the stamp ──
+{
+  const sid = "88888888-2222-3333-4444-555555555555";
+  const file = path.join(ROOT, "version.jsonl");
+  const own = W.markerPath(HOME, sid);
+  const read = () => JSON.parse(fs.readFileSync(own, "utf8"));
+  const started = [];
+  const at = (tokens) => {
+    fs.writeFileSync(file, [user("go"), asst("mv", [{ type: "text", text: "" }], usage(0, tokens, 0, 0))].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    return W.decide({ input: { ...stopInput, session_id: sid, transcript_path: file }, env: {}, home: HOME, now: Date.now(), launch: (a) => started.push(a) });
+  };
+  const start = Math.ceil(0.9 * THRESHOLD);
+  const left = { "one from before the stamp": undefined, "an older version": "3.9.7", "a newer version": "99.0.0" };
+  for (const [name, stamp] of Object.entries(left)) {
+    for (const marker of [
+      { status: "ready", summary: "OLD", coveredLine: 1 },
+      { status: "running", pid: process.pid },
+      { status: "failed", attempts: 3, failures: [{ reason: "x" }] },
+      { status: "failed", attempts: 1, retry: false },
+    ]) {
+      fs.writeFileSync(own, JSON.stringify({ version: stamp, attempts: 1, armedAt: Date.now(), transcript: file, ...marker }));
+      started.length = 0;
+      const early = at(start - 10_000);
+      check(`${name}, ${marker.status}: nothing starts before the start point`, early === "below" && started.length === 0, early);
+      const now = at(start);
+      const m = read();
+      check(`${name}, ${marker.status}: made again at the start point, once, with a count of its own`,
+        now === "armed" && started.length === 1 && m.status === "running" && m.version === version && m.attempts === 1 && m.summary === undefined && at(start) === "held" && started.length === 1,
+        `${now} ${JSON.stringify(m)}`);
+    }
+  }
+  // The preparation of the old version goes on beside the new one; what it writes in the end must not stand.
+  fs.writeFileSync(own, JSON.stringify({ version: "3.9.7", status: "ready", summary: "LATE", armedAt: Date.now(), transcript: file }));
+  check("a late summary of the old version is made again", at(start) === "armed" && read().summary === undefined);
+  // Two versions working on one session at the same time would replace each other's marker at every tool call.
+  fs.rmSync(own);
+  at(start);
+  started.length = 0;
+  for (let i = 0; i < 10; i++) {
+    fs.writeFileSync(own, JSON.stringify({ ...read(), version: "99.0.0" }));
+    at(start);
+  }
+  check("two versions at work on one session stop replacing each other's marker", started.length === W.MAX_ATTEMPTS, `${started.length} started`);
+}
 
 // ── the engine's own threshold, written by the module ──
 {
@@ -184,14 +231,14 @@ launches = 4;
   };
   fs.writeFileSync(W.markerPath(HOME, sid), JSON.stringify({ status: "consumed", consumedAt: Date.now() }));
   check("a used marker never holds the next summary back, however full the context is", big([]) === "armed");
-  fs.writeFileSync(W.markerPath(HOME, sid), JSON.stringify({ status: "ready", armedAt: 5, transcript: file }));
+  fs.writeFileSync(W.markerPath(HOME, sid), JSON.stringify({ version, status: "ready", armedAt: 5, transcript: file }));
   check("a summary older than the last compaction is not kept", big([{ type: "system", subtype: "compact_boundary", timestamp: new Date().toISOString(), compactMetadata: {} }]) === "armed");
-  fs.writeFileSync(W.markerPath(HOME, sid), JSON.stringify({ status: "ready", armedAt: Date.now() + 9e5, transcript: "/elsewhere/projects/p/s.jsonl" }));
+  fs.writeFileSync(W.markerPath(HOME, sid), JSON.stringify({ version, status: "ready", armedAt: Date.now() + 9e5, transcript: "/elsewhere/projects/p/s.jsonl" }));
   check("a summary made from another environment's transcript is not kept", big([]) === "armed");
   check("the transcript the hook named is recorded for the line lookup", JSON.parse(fs.readFileSync(W.seenPath(HOME, sid), "utf8")).transcript === file);
 }
 
-fs.writeFileSync(marker, JSON.stringify({ status: "running", attempts: 1, armedAt: Date.now() }));
+fs.writeFileSync(marker, JSON.stringify({ version, status: "running", attempts: 1, armedAt: Date.now() }));
 writeTranscript(Math.floor(0.3 * THRESHOLD));
 check("a running marker is never cleared", decide() === "below" && fs.existsSync(marker));
 
@@ -330,14 +377,14 @@ const out = { verbose: [...verbose, result], noresult: verbose }[process.env.FAK
 process.stdout.write(JSON.stringify(out));`);
   fs.chmodSync(fake, 0o755);
   writeTranscript(500000);
-  fs.writeFileSync(marker, JSON.stringify({ status: "running", attempts: 1, armedAt: 1 }));
+  fs.writeFileSync(marker, JSON.stringify({ version, status: "running", attempts: 1, armedAt: 1 }));
   spawnSync(process.execPath, [PREPARE, SID, TRANSCRIPT, CWD, marker], { env: { ...process.env, SUPER_COMPACT_CLAUDE: fake } });
   const ready = JSON.parse(fs.readFileSync(marker, "utf8"));
   const args = JSON.parse(fs.readFileSync(argsLog, "utf8"));
   check("fork args: --resume <sid> --fork-session, json, one turn",
     args[0] === "-p" && args.includes("--fork-session") && args[args.indexOf("--resume") + 1] === SID && args[args.indexOf("--max-turns") + 1] === "1" && args[args.indexOf("--output-format") + 1] === "json");
   check("ready marker carries summary, lastSeen, coveredLine and keeps attempts",
-    ready.status === "ready" && ready.summary === "## A\nold\n## B\nnew" && ready.lastSeen === "the last line" && ready.coveredLine === 2 && ready.attempts === 1 && ready.cacheReadTokens === 360000,
+    ready.status === "ready" && ready.version === version && ready.summary === "## A\nold\n## B\nnew" && ready.lastSeen === "the last line" && ready.coveredLine === 2 && ready.attempts === 1 && ready.cacheReadTokens === 360000,
     JSON.stringify(ready));
   spawnSync(process.execPath, [PREPARE, SID, TRANSCRIPT, CWD, marker], { env: { ...process.env, SUPER_COMPACT_CLAUDE: fake, FAKE_FAIL: "1" } });
   const failed = JSON.parse(fs.readFileSync(marker, "utf8"));
@@ -399,7 +446,7 @@ if (process.env.FAKE_FAIL === "1") { process.stderr.write("boom"); process.exit(
 require("fs").writeFileSync(args[args.indexOf("-o") + 1], "## A\\nold\\n## B\\nnew\\nLAST SEEN: the last line\\n");
 process.stdout.write(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 61820, cached_input_tokens: 60000 } }) + "\\n");`);
   fs.chmodSync(fake, 0o755);
-  fs.writeFileSync(codexMarker, JSON.stringify({ status: "running", attempts: 1, armedAt: 1 }));
+  fs.writeFileSync(codexMarker, JSON.stringify({ version, status: "running", attempts: 1, armedAt: 1 }));
   spawnSync(process.execPath, [PREPARE, sid, rollout, CWD, codexMarker, "codex"], { env: { ...process.env, SUPER_COMPACT_CODEX: fake } });
   const ready = JSON.parse(fs.readFileSync(codexMarker, "utf8"));
   const args = JSON.parse(fs.readFileSync(argsLog, "utf8"));
@@ -423,14 +470,20 @@ process.stdout.write(JSON.stringify({ type: "turn.completed", usage: { input_tok
   const waitMarker = path.join(ROOT, "wait.prepared.json");
   const gone = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" });
   const deadPid = Number(gone.stdout);
-  fs.writeFileSync(waitMarker, JSON.stringify({ status: "running", pid: process.pid }));
+  fs.writeFileSync(waitMarker, JSON.stringify({ version, status: "running", pid: process.pid }));
   check("a running marker whose process is alive is still running", Wt.state(waitMarker) === "running");
-  fs.writeFileSync(waitMarker, JSON.stringify({ status: "running", pid: deadPid }));
+  fs.writeFileSync(waitMarker, JSON.stringify({ version, status: "running", pid: deadPid }));
   check("a running marker whose process is gone is dead", Wt.state(waitMarker) === "dead");
   const t0 = Date.now();
-  fs.writeFileSync(waitMarker, JSON.stringify({ status: "running", pid: deadPid }));
+  fs.writeFileSync(waitMarker, JSON.stringify({ version, status: "running", pid: deadPid }));
   const out = spawnSync(process.execPath, [WAIT, waitMarker], { encoding: "utf8" }).stdout.trim();
   check("the wait ends at once on a dead preparation", out === "dead" && Date.now() - t0 < 5_000, `${out} after ${Date.now() - t0} ms`);
+  for (const stamp of [undefined, "3.9.7"]) {
+    fs.writeFileSync(waitMarker, JSON.stringify({ version: stamp, status: "running", pid: process.pid, armedAt: Date.now() }));
+    const t = Date.now();
+    const said = spawnSync(process.execPath, [WAIT, waitMarker], { encoding: "utf8", timeout: 4_000 }).stdout.trim();
+    check(`a preparation still running from another version (${stamp ?? "no stamp"}) is not waited for`, said === "other-version" && Date.now() - t < 3_000, `${said} after ${Date.now() - t} ms`);
+  }
   const now = 1_000_000_000;
   check("a running preparation is waited for up to 5 minutes", Wt.waitBudgetMs(now - 60_000, now) === 5 * 60_000 && Wt.waitBudgetMs(undefined, now) === 5 * 60_000);
   check("never past its fork's own timeout since arming", Wt.waitBudgetMs(now - 9 * 60_000, now) === 75_000 && Wt.waitBudgetMs(now - 20 * 60_000, now) === 0);

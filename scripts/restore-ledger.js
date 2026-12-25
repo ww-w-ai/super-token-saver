@@ -62,6 +62,7 @@ const path = require("path");
 const { deriveCachePath } = require("./preprocess.js");
 const { CACHE_BASE } = require("./lib/cache-paths.js");
 const codex = require("./lib/codex-transcript.js");
+const { isOwn } = require("./lib/plugin-version.js");
 const { AGENT_MESSAGE, LIMITS, TASK_NOTICE, copyFilter, fitNewestFirst, queuedText, startOf, textBlocks } = require("./lib/visible-text.js");
 
 /**
@@ -744,14 +745,14 @@ const PREPARED_SECTION_TITLE = "## Prepared summary (written shortly before this
 /**
  * The ready summary inside a prepared.json, for path 2 (CC, super-compact mod off): the shell fork
  * wrote the summary but no mod rebuilt the conversation, so it is prepended to the restore here.
- * Any other status, or a missing/unreadable file, yields "" and the restore is the ledger alone
+ * Any other status, a summary of another version, or a missing/unreadable file, yields "" and the restore is the ledger alone
  * (path 3, unchanged).
  */
 function preparedSummary(file) {
   if (!file) return "";
   try {
     const m = JSON.parse(fs.readFileSync(file, "utf8"));
-    return m && m.status === "ready" && typeof m.summary === "string" ? m.summary.trim() : "";
+    return isOwn(m) && m.status === "ready" && typeof m.summary === "string" ? m.summary.trim() : "";
   } catch {
     return "";
   }

@@ -8,7 +8,8 @@
  *   { status: "ready", summary, lastSeen, coveredLine, ... }   or   { status: "failed", reason, ... }
  *
  * coveredLine is the transcript's line count when the fork started: the fork read the file as it
- * was then, so every line after it is newer than the summary.
+ * was then, so every line after it is newer than the summary. The version the watcher stamped stays in the
+ * marker; a summary without this version's stamp is not used (lib/plugin-version.js).
  *
  * Usage: node precompact-prepare.js <sessionId> <transcriptPath> <cwd> <markerPath> [claude|codex]
  * Runs with SUPER_COMPACT_FORK=1 (set by the watcher) so the fork's own hooks never arm again.

@@ -240,7 +240,7 @@ describe('the compaction as the engine calls it', () => {
   const conversation = () => stamp(Array.from({ length: ROWS }, (_, i) => say(i % 2 ? 'assistant' : 'user', `${i % 2 ? 'answer' : 'question'} ${i} ${'x'.repeat(900)}`)))
 
   /** The engine beneath the module: a ready prepared summary unless `isPrepared` is false, and `transcript` as what transcript-lines.js printed. */
-  function engine(on: On, transcript: (msgs: readonly SessionMessage[]) => { stdout: string; isStdoutTruncated: boolean }, msgs: readonly SessionMessage[], { isPrepared = true, threshold = () => THRESHOLD } = {}) {
+  function engine(on: On, transcript: (msgs: readonly SessionMessage[]) => { stdout: string; isStdoutTruncated: boolean }, msgs: readonly SessionMessage[], { isPrepared = true, threshold = () => THRESHOLD, prepared = { version: '9.9.9', status: 'ready' } as Record<string, unknown> } = {}) {
     const prompts: string[] = []
     const limits: (number | undefined)[] = []
     const written = new Map<string, string>()
@@ -252,19 +252,26 @@ describe('the compaction as the engine calls it', () => {
     on('env.get', () => ({ value: '/home/u' }))
     on('ui.log', () => ({ value: undefined }))
     on('fs.exists', () => ({ value: isPrepared }))
-    on('fs.read', (_$, e) => ({ value: e.path.endsWith('.prepared.json') ? JSON.stringify({ status: 'ready', summary: 'PREPARED', coveredLine: 10 + 2 * (ROWS - 4) }) : 'INSTRUCTION' }))
+    on('fs.read', (_$, e) => ({
+      value: e.path.endsWith('.prepared.json') ? JSON.stringify({ summary: 'PREPARED', coveredLine: 10 + 2 * (ROWS - 4), ...prepared })
+        : e.path.endsWith('/.claude-plugin/plugin.json') ? JSON.stringify({ version: '9.9.9' }) : 'INSTRUCTION',
+    }))
     on('fs.write', (_$, e) => {
       written.set(e.path, e.text)
       return { value: undefined }
     })
-    on('process.run', () => ({ value: { exitCode: 0, stderr: '', isStderrTruncated: false, ...transcript(msgs) } }))
+    const scripts: string[] = []
+    on('process.run', (_$, e) => {
+      scripts.push(String(e.argv[1]).split('/').pop()!)
+      return { value: { exitCode: 0, stderr: '', isStderrTruncated: false, ...transcript(msgs) } }
+    })
     on('model.complete', (_$, e) => {
       prompts.push(String(e.prompt))
       limits.push(e.maxTokens)
       return { value: { isAnswered: true, text: 'IMMEDIATE', usage: {} } } as never
     })
     const report = () => JSON.parse(written.get(`${DATA}/sid.json`)!) as Record<string, unknown>
-    return Object.assign(report, { written, prompts, limits })
+    return Object.assign(report, { written, prompts, limits, scripts })
   }
   const rowsOf = (msgs: readonly SessionMessage[]) =>
     JSON.stringify({ path: '/p/sid.jsonl', rows: msgs.map((m, i) => ({ line: 10 + 2 * i, role: m.role, head: m.text.slice(0, 120), ...(m.role === 'user' ? { typed: true } : {}) })), queued: [{ line: 13, text: 'sent in between' }], exchanges: [] })
@@ -297,6 +304,29 @@ describe('the compaction as the engine calls it', () => {
     engine(on, () => ({ stdout: JSON.stringify({ path: '/p/sid.jsonl', rows: [], queued: [], exchanges: [] }), isStdoutTruncated: false }), msgs)
     const { messages = [] } = await $.session.compact({ trigger: 'auto', messages: msgs })
     expect(messages.filter(m => m.handle).length < ROWS / 2).toBe(true)
+  })
+
+  for (const [name, prepared] of [
+    ['made by another version', { version: '9.9.8', status: 'ready' }],
+    ['from before the stamp', { status: 'ready' }],
+    ['still being made by another version', { version: '9.9.8', status: 'running', pid: 1 }],
+    ['still being made from before the stamp', { status: 'running', pid: 1 }],
+  ] as const) {
+    test(`a prepared summary ${name} is neither used nor waited for`, async ($, on) => {
+      const msgs = conversation()
+      const report = engine(on, m => ({ stdout: rowsOf(m), isStdoutTruncated: false }), msgs, { prepared })
+      const { messages = [] } = await $.session.compact({ trigger: 'auto', messages: msgs })
+      expect(messages[0]!.text.includes('IMMEDIATE')).toBe(true)
+      expect(report.scripts).toEqual(['transcript-lines.js'])
+      expect(report().preparedStatus).toBe('other-version')
+    })
+  }
+
+  test('a preparation of this version that still runs is waited for', async ($, on) => {
+    const msgs = conversation()
+    const { scripts } = engine(on, m => ({ stdout: rowsOf(m), isStdoutTruncated: false }), msgs, { prepared: { version: '9.9.9', status: 'running', pid: 1 } })
+    await $.session.compact({ trigger: 'auto', messages: msgs })
+    expect(scripts).toEqual(['precompact-wait.js', 'transcript-lines.js'])
   })
 
   test('a summary written now reads the messages the person sent while the assistant worked', async ($, on) => {
