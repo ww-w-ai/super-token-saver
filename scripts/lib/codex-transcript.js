@@ -458,6 +458,9 @@ function normalizeCodexTranscript(srcPath, meta) {
 }
 
 module.exports = {
+  INCOMING_ENVELOPE,
+  isMetaUserText,
+  textFromBlocks,
   CODEX_ROOTS,
   NORMALIZED_ROOT,
   listCodexSessions,

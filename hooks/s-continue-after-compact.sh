@@ -1,11 +1,11 @@
 #!/bin/bash
 # SessionStart(source=compact) — put back what compaction dropped, without asking the model to.
 #
-# super-compact paths: ① (CC, mod on) the mod rebuilt the conversation and left a handled marker —
-# this hook consumes it and injects only a pointer to restore.md. ② (CC, mod off) the preparation fork left
-# a ready prepared.json but nothing rebuilt the conversation — this hook passes --prepared-json so
-# restore-ledger.js leads the restore with that summary. ③ (Codex / prepare failed) no marker, no
-# prepared summary — restore-ledger.js reads the dropped turns from the transcript as-is.
+# super-compact paths: ① (Claude Code, mod on) the mod rebuilt the conversation and left a handled
+# marker — this hook consumes it and injects only a pointer to restore.md. ② (Codex) this hook injects
+# what the mod builds on Claude Code: the prepared summary, the last exchanges when the person typed
+# nothing after it, and everything after it word for word. ③ (Claude Code, mod off) restore-ledger.js
+# reads the dropped turns from the transcript, led by the prepared summary when one is ready.
 #
 # Auto-compact keeps the session id and keeps writing the SAME transcript, so the pre-compact
 # turns are still on disk; the model just cannot see them any more. The compact summary is a
@@ -34,8 +34,8 @@
 # The restore itself does not fit in a hook's output: Claude Code caps additionalContext at 10,000
 # characters and shows the model a 2 KB preview past that. restore-ledger.js --hook therefore
 # writes the full restore to restore.md beside the ledger and prints under 9,000 characters: an
-# instruction to Read that file first, its section index, and the newest turns that fit. Codex
-# gets the same output (whether it has the same cap is unverified).
+# instruction to Read that file first, its section index, and the newest turns that fit. Codex sets no
+# cap for this hook (additionalContextLimit 0 in hooks-codex.json), so path ② is injected whole.
 #
 # When the super-compact hooks module (Claude Code 2.1.287+) rebuilt the conversation itself, it
 # leaves a marker named after the session id; this hook consumes it and injects only the pointer.
@@ -78,10 +78,24 @@ transcript = payload.get("transcript_path") or ""
 HANDLED_MAX_AGE = 300
 _super_dir = os.path.join(os.path.expanduser("~"), ".claude", "super-token-saver-data", ".super-compact")
 handled_marker = os.path.join(_super_dir, f"{sid}.json") if sid else ""
-# Path 2 (CC, super-compact mod off): the preparation fork left a ready summary but no mod rebuilt the
-# conversation. This file has it; restore-ledger prepends it. In path 1 the mod overwrote it with
-# status "consumed" and wrote the handled marker, so this is only reached when no mod ran.
+# Paths 2 and 3: the summary the preparation fork left. In path 1 the mod overwrote it with status
+# "consumed" and wrote the handled marker, so this is only read when no mod ran.
 prepared_marker = os.path.join(_super_dir, f"{sid}.prepared.json") if sid else ""
+
+
+def is_ours(marker):
+    """False for the summary of another thread. A subagent of Codex has its own rollout under its parent's
+    session id, and SessionStart does not say that it is one."""
+    try:
+        with open(marker) as f:
+            m = json.load(f)
+        return m.get("host") != "codex" or m.get("transcript", transcript) == transcript
+    except Exception:
+        return True
+
+
+if prepared_marker and not is_ours(prepared_marker):
+    prepared_marker = ""
 
 
 def consume_handled():
@@ -125,7 +139,7 @@ def restored(handled):
 def consume_prepared():
     """Marks a ready prepared summary consumed once a restore has carried it.
 
-    The mod does this itself (path 1). Without it (path 2: Claude Code before 2.1.287, Codex) the
+    The mod does this itself (path 1). Without it (Claude Code before 2.1.287, Codex) the
     file stayed "ready" until the watcher next saw the context under half the threshold, so a
     compaction before that would have led with the same, older summary again. A running or failed
     marker is left alone: the watcher retries those.

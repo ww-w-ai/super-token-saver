@@ -75,13 +75,13 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   check("a trusted project's own limit does", point().threshold === 200000, point());
   fs.rmSync(path.join(ROOT, "proj", ".codex"), { recursive: true });
   config("");
-  fs.writeFileSync(path.join(CHOME, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6-astra", effective_context_window_percent: 90, auto_compact_token_limit: 111000 }, { slug: "gpt-6-sol", effective_context_window_percent: 80 }] }));
+  fs.writeFileSync(path.join(CHOME, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6-astra", effective_context_window_percent: 90, auto_compact_token_limit: 111000 }, { slug: "gpt-6-sol", effective_context_window_percent: 92 }] }));
   check("the model's own limit", point().threshold === 111000, point());
-  check("the model's own share of the window it may use", point({ model: "gpt-6-sol", window: 400000 }).threshold === 450000);
+  check("the model's own share of the window it may use", point({ model: "gpt-6-sol", window: 460000 }).threshold === 450000);
   fs.rmSync(path.join(CHOME, "models_cache.json"));
   config('model_auto_compact_token_limit = 200000\nmodel_auto_compact_token_limit_scope = "body_after_prefix"\n');
-  check("a limit that counts only what came after the first request", point({ prefix: 45000 }).threshold === 245000, point({ prefix: 45000 }));
-  check("and never past the window the model may use", point({ prefix: 700000 }).threshold === 828400);
+  check("a limit that counts only what came after the first request", point({ prefix: () => 45000 }).threshold === 245000, point({ prefix: () => 45000 }));
+  check("and never past the window the model may use", point({ prefix: () => 700000 }).threshold === 828400);
   config("model_post_turn_compact_threshold_percent = 50\n");
   check("a compaction at the end of a turn comes at that share of the usable window", point().threshold === 414200, point());
   config("");
@@ -164,13 +164,13 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   const restore = (rows, { covered, transcript = ROLLOUT, file = ROLLOUT, status = "ready" } = {}) => {
     write(rows, file);
     fs.rmSync(marker, { force: true });
-    if (covered !== undefined) fs.writeFileSync(marker, JSON.stringify({ status, summary: "## A\nOUR_SUMMARY\n## B\nx", coveredLine: covered, transcript }));
+    if (covered !== undefined) fs.writeFileSync(marker, JSON.stringify({ status, host: "codex", summary: "## A\nOUR_SUMMARY\n## B\nx", coveredLine: covered, transcript }));
     const run = spawnSync("bash", [HOOK], { input: JSON.stringify({ source: "compact", session_id: SID, transcript_path: file }), encoding: "utf8", env: { ...process.env, HOME, CODEX_HOME: CHOME } });
     try { return JSON.parse(run.stdout).hookSpecificOutput.additionalContext; } catch { return `no output: ${run.stderr}`; }
   };
   const times = (text, needle) => text.split(needle).length - 1;
 
-  const exchanges = Array.from({ length: 7 }, (_, i) => [user(`QUESTION_${i} ${"please look at this in detail ".repeat(4)}END_${i}`), says(`ANSWER_${i} done`)]).flat();
+  const exchanges = Array.from({ length: 7 }, (_, i) => [user(`QUESTION_${i} ${"please look at this in detail ".repeat(4)}END_${i}`), says(`ANSWER_${i} done`), usage(1000)]).flat();
   const asked = exchanges.filter((r) => r.payload.role === "user").map((r) => r.payload.content[0].text);
   const longResult = `RESULT_HEAD ${"r".repeat(20000)} RESULT_TAIL`;
   const covered = [says("STEP_BEFORE"), call("b", "exec", { cmd: "OLD_CALL" }), result("b", "OLD_RESULT")];

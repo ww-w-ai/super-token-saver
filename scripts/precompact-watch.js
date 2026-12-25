@@ -12,6 +12,7 @@
  *   first record split from that response (same message.id), plus a chars/4 estimate of every
  *   message after the anchor (services/tokenEstimation.ts rules). At PostToolUse the tool result is
  *   not in the transcript yet, so its tool_response is estimated and added.
+ *   Codex: the usage its rollout reports, plus the rows after it (see "Codex" below).
  * Threshold = the one the engine reports, which hooks/super-compact.ts writes to <sid>.engine.json at
  *   the start of a turn. The engine may take it from a server-side setting no file here holds. Without
  *   the module, or when CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is set, which that report leaves out, the
@@ -21,6 +22,7 @@
  *   (CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: min(floor(effective * pct / 100), effective - 13,000)).
  *   Capped by the context size an auto-compaction of the same model actually ran at, when lower
  *   (<data>/.super-compact/observed-thresholds.json; see "observed thresholds" below).
+ *   Codex: lib/codex-limit.js, corrected by the same observed thresholds.
  *
  * Exactly once per compaction: the marker <data>/.super-compact/<sid>.prepared.json is created with
  * O_EXCL, so of several hooks firing at once (parallel tool calls) one wins. A failed preparation is
@@ -35,6 +37,8 @@
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
+const { codexPoint } = require("./lib/codex-limit.js");
+const { forEachLine } = require("./lib/codex-transcript.js");
 const hostPaths = require("./lib/host-paths.js");
 
 /**
@@ -174,12 +178,14 @@ function tailRows(fd, size, bytes) {
 
 // ───────────────────────────── Codex ─────────────────────────────
 //
-// A Codex rollout opens with a session_meta row and reports each response's size in an event_msg
-// token_count row: last_token_usage is the request just sent plus its reply, model_context_window
-// the model's window. Its auto-compact limit is model_auto_compact_token_limit in config.toml.
+// A Codex rollout opens with a session_meta row. A response leaves its rows, then (0.169+) a
+// token_usage_record with its size; the results of its calls follow, and a token_count row with the same
+// size and the model's window comes only after them. So the results are counted from the response on, not
+// from the token_count, or the last step's results are missing.
 
 const CODEX_HEAD_BYTES = 256;
-const CODEX_WINDOW_FRACTION = 0.9;
+/** What Codex keeps of one tool result, in tokens: truncation_policy of every model in its catalog. */
+const CODEX_RESULT_TOKENS = 10_000;
 
 /** True when the transcript is a Codex rollout: its first row is session_meta. */
 function isCodexRollout(transcript) {
@@ -197,32 +203,74 @@ function isCodexRollout(transcript) {
 }
 
 const codexRowTokens = (row) => (row.type === "response_item" ? rough(JSON.stringify(row.payload ?? {})) : 0);
+const codexCount = (row) => (row.type === "event_msg" && row.payload?.type === "token_count" ? row.payload.info : undefined);
 
-/** The context size of a Codex rollout: the last non-empty token_count plus the rows written after it. */
-function codexContextTokens(rows, complete) {
-  let model;
-  for (const r of rows) if (r.type === "turn_context" && r.payload?.model) model = r.payload.model;
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const info = rows[i].type === "event_msg" && rows[i].payload?.type === "token_count" ? rows[i].payload.info : undefined;
-    const u = info?.last_token_usage;
-    if (!u || !(u.input_tokens > 0)) continue;
-    let after = 0;
-    for (let k = i + 1; k < rows.length; k++) after += codexRowTokens(rows[k]);
-    return { tokens: u.input_tokens + (u.output_tokens ?? 0) + after, model, window: info.model_context_window, rows: [] };
-  }
-  return complete ? { tokens: 0, model, rows: [] } : undefined;
+/** Whether a row is part of what the model wrote in a response. */
+const isCodexOutput = (row) =>
+  row.type === "response_item" && (row.payload?.role === "assistant" || row.payload?.type === "reasoning" || /_call$/.test(row.payload?.type ?? ""));
+
+/** Where the rows a token_count did not hold yet start: behind the last row the model wrote. */
+function behindResponse(rows, i) {
+  let at = i;
+  while (at > 0 && !isCodexOutput(rows[at - 1]) && rows[at - 1].type !== "compacted") at--;
+  return at;
 }
 
-/** Codex's auto-compact limit: the top-level config.toml key, else a share of the model's window. */
-function codexThreshold(env, home, window) {
-  const config = path.join(hostPaths.codexHome(env, home), "config.toml");
-  let text = "";
-  try { text = fs.readFileSync(config, "utf8"); } catch { /* no config */ }
-  const topLevel = text.split(/^\s*\[/m)[0];
-  const m = /^\s*model_auto_compact_token_limit\s*=\s*(\d+)/m.exec(topLevel);
-  if (m) return { threshold: Number(m[1]), window, source: "codex-config" };
-  if (positiveInt(window)) return { threshold: Math.floor(CODEX_WINDOW_FRACTION * window), window, source: "codex-window" };
-  return { threshold: DEFAULT_WINDOW - MAX_OUTPUT_CAP - AUTOCOMPACT_BUFFER, window: DEFAULT_WINDOW, source: "default" };
+/**
+ * The context size of a Codex rollout: the last response's usage plus the rows after it. Behind a compaction
+ * without a request yet it is the size Codex itself estimates there.
+ */
+function codexContextTokens(rows, complete) {
+  let model;
+  let window;
+  for (const r of rows) {
+    if (r.type === "turn_context" && r.payload?.model) model = r.payload.model;
+    window = codexCount(r)?.model_context_window ?? window;
+  }
+  const measured = (tokens, from) => ({ tokens: tokens + rows.slice(from).reduce((s, r) => s + codexRowTokens(r), 0), model, window, rows: rows.slice(from) });
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i].type === "compacted") {
+      const estimate = rows.slice(i).map((r) => codexCount(r)?.last_token_usage?.total_tokens).find((n) => n > 0);
+      return window === undefined && !complete ? undefined : measured(estimate ?? 0, i + 1);
+    }
+    const isRecord = rows[i].type === "token_usage_record";
+    const usage = isRecord ? rows[i].payload?.usage : codexCount(rows[i])?.last_token_usage;
+    if (!(usage?.input_tokens > 0)) continue;
+    // A tail that starts between the response and its count, or before any window, is too short.
+    const from = isRecord ? i + 1 : behindResponse(rows, i);
+    if (!complete && (from === 0 || window === undefined)) return undefined;
+    return measured(usage.input_tokens + (usage.output_tokens ?? 0), from);
+  }
+  return complete ? measured(0, rows.length) : undefined;
+}
+
+/** The size of the first request since the last compaction; read once per span, since it takes the whole file. */
+function codexPrefix(transcript) {
+  let prefix;
+  forEachLine(transcript, (line) => {
+    const head = line.slice(0, 200);
+    if (/"type":"compacted"/.test(head)) prefix = undefined;
+    else if (prefix === undefined && /"type":"token_count"/.test(head)) prefix = JSON.parse(line).payload.info?.last_token_usage?.input_tokens || undefined;
+  });
+  return prefix;
+}
+
+/**
+ * A `compacted` row in the shape of Claude Code's compactMetadata. The size is that of the request that wrote
+ * the summary. Codex does not record why it compacted: a turn that ends without another word of the model was
+ * a /compact or a compaction at the end of a turn, and a change of model or of its compaction format around
+ * it was the reason then. Neither tells the point.
+ */
+function codexCompactMetadata(rows, i) {
+  const id = rows[i].payload?.compaction_response_id;
+  const request = id && rows.slice(Math.max(0, i - 3), i).find((r) => r.type === "token_usage_record" && r.payload?.response_id === id);
+  const preTokens = request?.payload.usage?.input_tokens ?? codexContextTokens(rows.slice(0, i), true)?.tokens;
+  const behind = rows.slice(i + 1);
+  const end = behind.findIndex((r) => r.type === "event_msg" && (r.payload?.type === "task_complete" || r.payload?.type === "turn_aborted"));
+  const goesOn = behind.slice(0, end === -1 ? undefined : end).some(isCodexOutput);
+  const turns = [...rows.slice(0, i).filter((r) => r.type === "turn_context").slice(-2), ...behind.filter((r) => r.type === "turn_context").slice(0, 1)];
+  const isSameModel = new Set(turns.map((r) => `${r.payload?.model} ${r.payload?.comp_hash}`)).size <= 1;
+  return { trigger: goesOn && isSameModel ? "auto" : "other", preTokens };
 }
 
 /** Context size from the transcript tail, doubling the window until the anchor is whole. */
@@ -246,7 +294,8 @@ function pendingToolTokens(input, rowsAfterAnchor) {
   if (input.hook_event_name !== "PostToolUse" || input.tool_response === undefined) return 0;
   const id = input.tool_use_id;
   const written = id && rowsAfterAnchor.some((r) =>
-    Array.isArray(r.message?.content) && r.message.content.some((b) => b?.type === "tool_result" && b.tool_use_id === id));
+    (Array.isArray(r.message?.content) && r.message.content.some((b) => b?.type === "tool_result" && b.tool_use_id === id)) ||
+    (r.payload?.call_id === id && /_output$/.test(r.payload.type ?? "")));
   if (written) return 0;
   const resp = input.tool_response;
   return typeof resp === "string" ? rough(resp) : rough(JSON.stringify(resp));
@@ -335,7 +384,10 @@ function compactionSince(transcript, from) {
     const size = fs.fstatSync(fd).size;
     const { rows } = tailRows(fd, size, Math.min(size - Math.min(from, size) + BOUNDARY_START_BYTES, BOUNDARY_MAX_BYTES));
     for (let i = rows.length - 1; i >= 0; i--) {
-      if (isCompaction(rows[i])) return { at: Date.parse(rows[i].timestamp ?? ""), meta: rows[i].compactMetadata ?? {}, quietMs: quietBefore(rows, i) };
+      if (isCompaction(rows[i])) {
+        const meta = rows[i].type === "compacted" ? codexCompactMetadata(rows, i) : rows[i].compactMetadata ?? {};
+        return { at: Date.parse(rows[i].timestamp ?? ""), meta, quietMs: quietBefore(rows, i) };
+      }
     }
     return undefined;
   } finally {
@@ -351,12 +403,12 @@ function writeJson(file, value) {
 }
 
 /** Records this measurement and the transcript the hook named. */
-function recordSeen({ home, sid, transcript, tokens, model, now, prev }) {
-  writeJson(seenPath(home, sid), { tokens, model: model ?? prev?.model ?? null, at: now, transcript, scanned: fs.statSync(transcript).size });
+function recordSeen({ home, sid, transcript, tokens, model, prefix, now, prev }) {
+  writeJson(seenPath(home, sid), { tokens, model: model ?? prev?.model ?? null, at: now, transcript, scanned: fs.statSync(transcript).size, prefix });
 }
 
 /** A learned value belongs to its environment and model: accounts can have different windows. */
-const observedKey = (transcript, model) => `${hostPaths.configDirOf(transcript) ?? ""}|${model}`;
+const observedKey = (transcript, model) => `${hostPaths.configDirOf(transcript) ?? hostPaths.codexHomeOf(transcript) ?? ""}|${model}`;
 
 /**
  * Learns from a compaction that ran since the last measurement. One under OBSERVED_FRACTION of the
@@ -463,10 +515,15 @@ function measureClaude({ input, transcript, env, home, sid, now, compaction }) {
   return { tokens, model: measured.model, ...withObserved(computed, home, transcript, measured.model, tokens) };
 }
 
-/** Codex: the last token_count against its auto-compact limit. */
-function measureCodex({ transcript, env, home }) {
+/** Codex: the size its rollout reports against its own limit (lib/codex-limit.js), capped by the observed one. */
+function measureCodex({ input, transcript, env, home, sid, now, compaction, prev }) {
   const measured = measureTranscript(transcript, codexContextTokens);
-  return { tokens: measured.tokens, model: measured.model, ...codexThreshold(env, home, measured.window) };
+  const model = input.model ?? measured.model ?? prev?.model ?? undefined;
+  const tokens = measured.tokens + Math.min(CODEX_RESULT_TOKENS, pendingToolTokens(input, measured.rows));
+  let prefix = compaction ? undefined : prev?.prefix;
+  const computed = codexPoint({ env, home, cwd: input.cwd, transcript, model, window: measured.window, prefix: () => (prefix ??= codexPrefix(transcript)) });
+  if (compaction && computed.threshold) learnFromCompaction({ home, sid, transcript, model, computed, compaction, now });
+  return { tokens, model, prefix, ...withObserved(computed, home, transcript, model, tokens) };
 }
 
 /**
@@ -485,10 +542,10 @@ function decide({ input, env, home, now, launch }) {
   const prev = readJson(seenPath(home, sid));
   const newest = compactionSince(transcript, prev?.transcript === transcript ? prev.scanned ?? Infinity : Infinity);
   const compaction = newest && prev && newest.at > prev.at ? newest : undefined;
-  const { tokens, model, threshold, source } = host === "codex"
-    ? measureCodex({ transcript, env, home })
+  const { tokens, model, prefix, threshold, source } = host === "codex"
+    ? measureCodex({ input, transcript, env, home, sid, now, compaction, prev })
     : measureClaude({ input, transcript, env, home, sid, now, compaction });
-  recordSeen({ home, sid, transcript, tokens, model, now, prev });
+  recordSeen({ home, sid, transcript, tokens, model, prefix, now, prev });
 
   const file = markerPath(home, sid);
   const isCleared = clearUsed({ file, transcript, newest, threshold, tokens });
@@ -553,4 +610,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { contextTokens, codexContextTokens, codexThreshold, isCodexRollout, measureTranscript, pendingToolTokens, autoCompactThreshold, decide, isDead, isRetryable, markerPath, seenPath, enginePath, observedPath, armPoint, MAX_ATTEMPTS };
+module.exports = { contextTokens, codexContextTokens, isCodexRollout, measureTranscript, pendingToolTokens, autoCompactThreshold, decide, isDead, isRetryable, markerPath, seenPath, enginePath, observedPath, armPoint, MAX_ATTEMPTS };

@@ -109,8 +109,8 @@ try {
   check('registry timeout exceeds child timeout', command.timeout > 30);
   const hk = spawnSync('/bin/sh', ['-c', command.command], { env: { ...env, CLAUDE_PLUGIN_ROOT: root }, input: JSON.stringify({ source: 'compact', session_id: id(10), transcript_path: file }), encoding: 'utf8' });
   const context = JSON.parse(hk.stdout).hookSpecificOutput.additionalContext;
-  check('registry-selected hook delivers automatic ledger', context.startsWith('# Restored:') && context.includes('OUTBOUND_BODY'));
-  check('Codex hook output stays under the same 9,000-char cap', context.length < 9000 && context.includes('restore.md'));
+  check('registry-selected hook injects the text itself, not an order to read it', context.startsWith('# Put back after the compaction') && !context.includes('Read this file in full'));
+  check('and names the full restore, which holds the ledger, for lookups', context.includes('restore.md') && fs.readFileSync(path.join(cache(10), 'restore.md'), 'utf8').includes('OUTBOUND_BODY'));
   const startup = spawnSync('/bin/sh', ['-c', command.command], { env: { ...env, CLAUDE_PLUGIN_ROOT: root }, input: JSON.stringify({ source: 'startup', transcript_path: file }), encoding: 'utf8' });
   check('startup does not auto-restore', startup.status === 0 && startup.stdout === '');
   const missing = spawnSync('/bin/sh', ['-c', command.command], { env: { ...env, CLAUDE_PLUGIN_ROOT: root }, input: JSON.stringify({ source: 'compact', transcript_path: path.join(tmp, 'missing file.jsonl') }), encoding: 'utf8' });

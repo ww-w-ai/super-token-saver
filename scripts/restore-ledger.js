@@ -2,11 +2,12 @@
 /**
  * restore-ledger.js — what the after-compact hook puts back, and the ledger it keeps.
  *
- * This is PATH ③ of super-compact (Codex, or Claude Code when the preparation failed): the engine
- * did its own compaction and this reads the dropped turns back from the transcript, verbatim. It
- * also serves PATH ② (Claude Code with the super-compact mod off) when the hook passes
- * `--prepared-json <file>`: the ready summary that fork prepared leads the restore. PATH ① (mod on)
- * never reaches the ledger — the mod rebuilt the conversation and the hook injects only a pointer.
+ * PATH ① (Claude Code, mod on): the mod rebuilt the conversation and the hook injects only a pointer.
+ * PATH ② (Codex): the hook injects the same three parts the mod builds, by the same rules
+ * (lib/codex-conversation.js on lib/compact-rules.js), whole: Codex sets no limit on it.
+ * PATH ③ (Claude Code without the mod): the engine did its own compaction and this reads the dropped
+ * turns back from the transcript, verbatim; the ready summary of `--prepared-json <file>` leads them.
+ * In every path the ledger goes on, and restore.md beside it holds the full restore for lookups.
  *
  * The user-invoked path (/s-continue) renders compact.txt through restore.js. This file is the OTHER
  * path: unattended, after auto-compact, during an autonomous run. Both keep what the person saw whole
@@ -44,8 +45,8 @@
  * preview past that, so a 150 KB restore never reached the model. The full restore goes to
  * restore.md beside the ledger instead, and the hook output (`--hook`) stays under
  * HOOK_CHAR_CAP: an instruction to Read that file first, its section index with line numbers, and
- * as many of the newest turns as fit. Codex gets the same output; whether Codex has the same cap
- * is unverified.
+ * as many of the newest turns as fit. Codex has no such cap for this hook: its entry in
+ * hooks-codex.json sets additionalContextLimit to 0.
  *
  * Usage:
  *   node restore-ledger.js <transcript.jsonl> [--append] [--hook [--handled]] [--budget TOKENS] [--out <file>]
@@ -62,6 +63,7 @@ const path = require("path");
 const { deriveCachePath } = require("./preprocess.js");
 const { CACHE_BASE } = require("./lib/cache-paths.js");
 const codex = require("./lib/codex-transcript.js");
+const { restoreText } = require("./lib/codex-conversation.js");
 const { AGENT_MESSAGE, LIMITS, TASK_NOTICE, copyFilter, fitNewestFirst, queuedText, startOf, textBlocks } = require("./lib/visible-text.js");
 
 /**
@@ -672,11 +674,13 @@ after the point it reaches, verbatim. So the restore is not injected again.`;
  * How to read an original from its marker. Lives here, not in the summary, because the summary is
  * written once and carried forward while this hook runs after every compaction with the right path.
  */
-function lookupGuide(transcriptPath) {
+function lookupGuide(transcriptPath, isCodex = false) {
+  const where = isCodex
+    ? "The text is in payload.content, a tool's result in payload.output."
+    : "The text is in message.content, or in attachment.prompt for a message sent\nwhile you worked.";
   return `Looking up an original: the whole conversation before this compaction is in the transcript
 ${transcriptPath}
-Each line is one JSON record. The text is in message.content, or in attachment.prompt for a message sent
-while you worked. When the summary names something without the detail you need, search that file for a word
+Each line is one JSON record. ${where} When the summary names something without the detail you need, search that file for a word
 of it (grep -n) and read the line it is on (Read with offset n and limit 1, or \`sed -n 'np'\`). A message that
 begins [L{n}] is line n. "..[N chars omitted].." marks a cut in a message of more than ${LIMITS.tooLong.over.toLocaleString("en-US")} characters.`;
 }
@@ -734,26 +738,36 @@ function hookContext(p, rendered, { handled = false } = {}) {
   return (head + turns + "\n").slice(0, HOOK_CHAR_CAP - 1);
 }
 
+/**
+ * Codex: what the hook injects, the three parts of compact-rules.js. The prepared summary is kept beside
+ * the ledger as the module keeps it on Claude Code, for the next session's /s-continue.
+ */
+function codexContext(p, rendered, prepared) {
+  const guide = `${lookupGuide(p.original, true)}\n\nIf a detail is still missing, the full restore is on disk:\n${fileIndex(p.restore, rendered.text, rendered.index)}`;
+  const { text, number } = restoreText({ rollout: p.original, prepared, guide });
+  if (text && prepared) {
+    const dir = path.join(p.cacheDir, "super-compact");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${number}.md`), `${prepared.summary}\n`);
+  }
+  return text;
+}
+
 // ───────────────────────────── CLI ─────────────────────────────
 
 const VALUED = new Set(["--budget", "--out", "--prepared-json"]);
 
-/** Title of the section a path-2 run prepends: the summary the preparation fork wrote before compaction. */
+/** Title of the section that leads restore.md when a summary was ready: the summary the preparation fork wrote before compaction. */
 const PREPARED_SECTION_TITLE = "## Prepared summary (written shortly before this compaction)";
 
-/**
- * The ready summary inside a prepared.json, for path 2 (CC, super-compact mod off): the shell fork
- * wrote the summary but no mod rebuilt the conversation, so it is prepended to the restore here.
- * Any other status, or a missing/unreadable file, yields "" and the restore is the ledger alone
- * (path 3, unchanged).
- */
-function preparedSummary(file) {
-  if (!file) return "";
+/** The marker of precompact-prepare.js when it holds a ready summary, trimmed; null for any other. */
+function readPrepared(file) {
+  if (!file) return null;
   try {
     const m = JSON.parse(fs.readFileSync(file, "utf8"));
-    return m && m.status === "ready" && typeof m.summary === "string" ? m.summary.trim() : "";
+    return m && m.status === "ready" && typeof m.summary === "string" && m.summary.trim() ? { ...m, summary: m.summary.trim() } : null;
   } catch {
-    return "";
+    return null;
   }
 }
 
@@ -789,10 +803,8 @@ function main() {
   }
   const p = opts.append ? appendSegment(abs).paths : ledgerPaths(abs);
   let sections = collectSections(p, opts.budget);
-  // Path 2 (mod off): the preparation fork wrote a summary but nothing rebuilt the conversation, so the
-  // prepared summary leads the restore. Path 3 passes no --prepared-json and this is a no-op.
-  const prepared = preparedSummary(opts.preparedJson);
-  if (prepared) sections = [{ title: PREPARED_SECTION_TITLE, blocks: [prepared] }, ...sections];
+  const prepared = readPrepared(opts.preparedJson);
+  if (prepared) sections = [{ title: PREPARED_SECTION_TITLE, blocks: [prepared.summary] }, ...sections];
   const rendered = renderSections(sections);
   if (rendered.text.trim() === "") {
     process.stderr.write("restore-ledger.js: nothing to restore\n");
@@ -802,7 +814,8 @@ function main() {
     fs.mkdirSync(p.cacheDir, { recursive: true });
     fs.writeFileSync(p.restore, rendered.text);
   }
-  const out = opts.hook ? hookContext(p, rendered, { handled: opts.handled }) : rendered.text;
+  const inCodex = opts.hook && p.isCodex && !opts.handled ? codexContext(p, rendered, prepared) : "";
+  const out = inCodex || (opts.hook ? hookContext(p, rendered, { handled: opts.handled }) : rendered.text);
   if (opts.out) fs.writeFileSync(opts.out, out);
   else process.stdout.write(out);
 }

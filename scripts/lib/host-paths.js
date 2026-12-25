@@ -59,4 +59,11 @@ function configDirOf(transcript) {
   return path.basename(projects) === "projects" ? path.dirname(projects) : undefined;
 }
 
-module.exports = { homeDir, claudeConfigDir, claudeStateFile, codexHome, dataBase, settingsFiles, configDirOf };
+/** The Codex home a rollout lies in: <home>/sessions/YYYY/MM/DD/rollout-….jsonl, or <home>/archived_sessions/…. */
+function codexHomeOf(rollout) {
+  const parts = path.dirname(rollout).split(path.sep);
+  const at = Math.max(parts.lastIndexOf("sessions"), parts.lastIndexOf("archived_sessions"));
+  return at > 0 ? parts.slice(0, at).join(path.sep) : undefined;
+}
+
+module.exports = { homeDir, claudeConfigDir, claudeStateFile, codexHome, codexHomeOf, dataBase, settingsFiles, configDirOf };

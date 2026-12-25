@@ -376,9 +376,10 @@ process.stdout.write(JSON.stringify(out));`);
   check("Codex context = the last non-empty token_count", m.tokens === 100500 && m.model === "gpt-6-astra" && m.window === 828400, JSON.stringify(m));
 
   fs.writeFileSync(path.join(CHOME, "config.toml"), 'model = "x"\nmodel_auto_compact_token_limit = 479600\n[profiles.big]\nmodel_auto_compact_token_limit = 9\n');
-  check("the threshold is the top-level model_auto_compact_token_limit", W.codexThreshold({ CODEX_HOME: CHOME }, HOME, 828400).threshold === 479600);
+  const point = () => require("./lib/codex-limit.js").codexPoint({ env: { CODEX_HOME: CHOME }, home: HOME, transcript: rollout, window: 828400, launch: {} }).threshold;
+  check("the threshold is the top-level model_auto_compact_token_limit", point() === 479600);
   fs.writeFileSync(path.join(CHOME, "config.toml"), 'model = "x"\n');
-  check("without it, 90% of the model window", W.codexThreshold({ CODEX_HOME: CHOME }, HOME, 828400).threshold === 745560);
+  check("without it, 90% of the full window (the rollout reports 95% of it)", point() === 784800);
 
   fs.writeFileSync(path.join(CHOME, "config.toml"), "model_auto_compact_token_limit = 479600\n");
   const codexMarker = W.markerPath(HOME, sid);
