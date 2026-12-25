@@ -87,7 +87,7 @@ function main() {
 
   const startedAt = Date.now();
   const coveredLine = countLines(transcript);
-  const fork = host === "codex" ? forkCodex(sid, cwd, marker) : forkClaude(sid, cwd);
+  const fork = host === "codex" ? forkCodex(sid, cwd, marker, armed.launch) : forkClaude(sid, cwd);
   const base = { ...armed, host: host || "claude", coveredLine, startedAt, durationMs: Date.now() - startedAt };
   const reply = fork.text !== undefined ? splitReply(fork.text) : undefined;
   if (!reply) {
@@ -143,15 +143,24 @@ function forkClaude(sid, cwd) {
   };
 }
 
+/** The options that give the fork the session's profile, compaction settings and model, as the watcher found them. */
+const launchArgs = ({ profile, overrides = {}, model } = {}) => [
+  ...(profile ? ["-p", profile] : []),
+  ...Object.entries(overrides).flatMap(([key, value]) => ["-c", `${key}=${value}`]),
+  ...(model ? ["-m", model] : []),
+];
+
 /**
  * Codex: `codex exec fork` in a read-only sandbox. Exec options go before `fork` (after it they are
  * refused); --ephemeral keeps the fork out of the session list; -o writes the last reply to a file.
+ * The fork takes the session's token count over and checks it against its own limit before the first request,
+ * so it must run with the session's settings.
  */
-function forkCodex(sid, cwd, marker) {
+function forkCodex(sid, cwd, marker, launch) {
   const lastMessage = `${marker}.codex-reply-${process.pid}.txt`;
   const run = spawnSync(
     process.env.SUPER_COMPACT_CODEX || "codex",
-    ["exec", "--ephemeral", "-s", "read-only", "--skip-git-repo-check", "--json", "-o", lastMessage, "fork", sid, SUMMARY_PROMPT],
+    ["exec", "--ephemeral", "-s", "read-only", "--skip-git-repo-check", "--json", ...launchArgs(launch), "-o", lastMessage, "fork", sid, SUMMARY_PROMPT],
     { ...spawnOptions(cwd), input: "" },
   );
   let text;

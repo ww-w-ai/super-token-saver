@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * test-codex-image-size.js — a picture in a tool result must not start the preparation.
+ * test-codex-image-size.js — a picture or a sound in a tool result must not start the preparation.
  *
  * A picture stands in a rollout as base64, one million characters and more, and costs the model about 2,000
  * tokens. The rows behind the last response are counted from their JSON, so a hook that runs between that
@@ -66,6 +66,12 @@ check("a picture Codex draws in the response still running", isRight(drawn) && d
 
 const own = atToolEnd([...open(), call("b", "view_image"), usage(30000)], { content: [{ type: "image", data: base64, mimeType: "image/png" }] });
 check("a picture in the result the hook is given", own.result === "below" && own.withResponse > 31000 && own.withResponse < 33000, own);
+
+const sound = atToolEnd([...open(), call("a", "record"), call("b", "exec"), usage(30000), item({ type: "function_call_output", call_id: "a", output: [{ type: "input_audio", audio_url: `data:audio/wav;base64,${base64}` }] })]);
+check("a sound in a tool result", isRight(sound) && sound.tokens > 31000, sound);
+
+const heard = atToolEnd([...open(), call("b", "record"), usage(30000)], { content: [{ type: "audio", data: base64, mimeType: "audio/wav" }] });
+check("a sound in the result the hook is given", heard.result === "below" && heard.withResponse > 31000 && heard.withResponse < 33000, heard);
 
 const text = atToolEnd([...open(), call("a", "exec"), usage(30000), item({ type: "function_call_output", call_id: "a", output: [{ type: "input_text", text: "x".repeat(40000) }, { type: "input_image", image_url: `data:image/png;base64,${base64}` }] })]);
 check("the text beside a picture counts by its length, the picture by its flat price", text.tokens > 42000 && text.tokens < 43000, text);

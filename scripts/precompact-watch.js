@@ -85,11 +85,12 @@ const observedPath = (home) => path.join(dataDir(home), "observed-thresholds.jso
 const rough = (text) => Math.round(String(text ?? "").length / 4);
 
 /**
- * What holds a picture or a file as base64: Claude Code's blocks and those of tool results over MCP, the PDF
- * its Read hands to a hook, then Codex's. Its length says nothing of what the model pays, so each counts as
- * IMAGE_TOKENS; Codex's own estimate of a picture is 1,843 (RESIZED_IMAGE_BYTES_ESTIMATE, 7,373 bytes at 4 a token).
+ * What holds a picture, a file or a sound as base64: Claude Code's blocks and those of tool results over MCP
+ * (`audio` is one), the PDF its Read hands to a hook, then Codex's (`input_audio` in a message or a tool result).
+ * Its length says nothing of what the model pays, so each counts as IMAGE_TOKENS; Codex's own estimate of a
+ * picture is 1,843 (RESIZED_IMAGE_BYTES_ESTIMATE, 7,373 bytes at 4 a token), of a sound 10 tokens a second.
  */
-const PICTURE_TYPES = new Set(["image", "document", "pdf", "input_image", "image_generation_call"]);
+const PICTURE_TYPES = new Set(["image", "document", "pdf", "audio", "input_image", "input_audio", "image_generation_call"]);
 
 /** Two results of Claude Code's tools say it without a type: Bash that printed a picture, and a plot in a notebook's cell. */
 const isPicture = (value) => PICTURE_TYPES.has(value?.type) || value?.isImage === true || typeof value?.image_data === "string";
@@ -600,8 +601,10 @@ function decide({ input, env, home, now, launch }) {
   if (tokens < armPoint(threshold)) return isCleared ? "rearmed" : "below";
 
   // `failures` keeps why each earlier attempt failed: the marker is rewritten, and a reason written only
-  // there was gone when somebody asked why a summary came late.
-  const body = (counts) => ({ version, status: "running", ...counts, armedAt: now, transcript, tokens, threshold, thresholdSource: source, event: input.hook_event_name });
+  // there was gone when somebody asked why a summary came late. `launch` tells the preparation how this Codex
+  // session runs: a fork with other settings has another limit and compacts itself before it reads the prompt.
+  const launched = codex && { launch: { ...codex.launch, model } };
+  const body = (counts) => ({ version, status: "running", ...counts, armedAt: now, transcript, tokens, threshold, thresholdSource: source, event: input.hook_event_name, ...launched });
   if (createMarker(file, body({ attempts: 1, failures: [] }))) {
     launch({ sid, transcript, cwd: input.cwd, marker: file, host });
     return "armed";

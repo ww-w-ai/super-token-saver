@@ -8,9 +8,10 @@
  * prompt, scope, turn end, what an earlier compaction of the session showed); the size of the context counts tool results the last request
  * did not hold; the preparation starts by the same rule as on Claude Code; behind a compaction stand the
  * prepared summary, the last five exchanges only when the person typed nothing after it, and everything
- * after it with tool results; a message Codex itself kept comes back by its start only; a compaction of a
- * subagent does not use its parent's summary; a summary another version of the plugin prepared is neither
- * shown nor kept; both hosts load one file of rules, and an answer an earlier compaction put back stands once.
+ * after it with tool results; an answer in two parts comes back whole; a message Codex itself kept comes back by its start only; a summary made from
+ * another rollout is not used; a summary another version of the plugin prepared is neither shown nor kept; the
+ * fork that writes the summary gets the profile, the settings and the model of the session; both hosts load one
+ * file of rules, and an answer an earlier compaction put back stands once.
  *
  * Usage: node scripts/test-codex-compaction.js
  */
@@ -138,6 +139,14 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
     started(`codex -c notify=["a b", "c"] --search exec --json -i a.png b.png resume 01a188af-0000-7000-8000-000000000001 --profile=deep -c ${L} = 5 go on`) === JSON.stringify({ profile: "deep", overrides: { [L]: "5" } }),
     started(`codex -c notify=["a b", "c"] --search exec --json -i a.png b.png resume 01a188af-0000-7000-8000-000000000001 --profile=deep -c ${L} = 5 go on`));
   check("the last of two holds, and a short option may touch its value", started(`codex -pdeep -c ${L}=1 -c ${L}=2`) === JSON.stringify({ profile: "deep", overrides: { [L]: "2" } }), started(`codex -pdeep -c ${L}=1 -c ${L}=2`));
+  const work = JSON.stringify({ profile: "work", overrides: {} });
+  check("a session named by its thread name is no prompt", ["codex resume my-thread -p work", "codex exec fork my-thread -p work", "codex exec resume -i a.png my-thread -p work"].every((line) => started(line) === work), started("codex resume my-thread -p work"));
+  check("the word behind it is one, and so is the first word behind --last", ["codex resume my-thread review -p other", "codex exec fork my-thread explain -p other", "codex resume --last explain -p other"].every((line) => started(line) === nothing), started("codex resume my-thread review -p other"));
+  const onePicture = `codex exec resume --last -i a.png explain the option -c ${L}=1000 to me`;
+  check("behind exec resume a picture is one word, the next one the prompt", started(onePicture) === nothing && started(onePicture.replace("resume --last", "fork my-thread")) === nothing, started(onePicture));
+  check("so is one joined to its option", started("codex -i=a.png explain -p other") === nothing, started("codex -i=a.png explain -p other"));
+  const table = `codex -c mcp_servers.x={ command = "npx" } -c ${L}=300000`;
+  check("a value in braces is one word, a table within it too", [table, table.replace('"npx"', '"npx", env = { A = "b" }')].every((line) => started(line) === JSON.stringify({ overrides: { [L]: "300000" } })), started(table));
   check("another program's command line says nothing", launchOptions("/bin/sh -c node x.js") === undefined);
 }
 
@@ -305,9 +314,52 @@ const config = (text, name = "config.toml") => fs.writeFileSync(path.join(CHOME,
   const unwritten = [...two.slice(0, -1)];
   check("a rollout that does not hold this compaction yet gives the same span", restore(unwritten, { covered: lineOf(two, covered[2]) }).includes("STEP_AFTER"));
 
-  const child = path.join(path.dirname(ROLLOUT), "rollout-2026-12-26T00-00-00-01a188af-0000-7000-8000-000000000002.jsonl");
-  const childOut = restore(auto, { covered: 5, file: child });
-  check("a compaction of a subagent leaves its parent's summary alone", !childOut.includes("OUR_SUMMARY") && JSON.parse(fs.readFileSync(marker, "utf8")).status === "ready", childOut.slice(0, 300));
+  const [partOne, partTwo] = [says("PART_ONE"), says("PART_TWO")];
+  const inParts = [meta(), turn(), user("ASK_PARTS"), partOne, partTwo, usage(1000), says("A_LATER_REPLY"), usage(1000), ...covered, ...work, compacted(["ASK_PARTS"])];
+  const partsOut = restore(inParts, { covered: lineOf(inParts, covered[2]) });
+  check("an answer in two parts comes back whole, a later response is no part of it", partsOut.includes("PART_ONE\nPART_TWO") && !partsOut.includes("A_LATER_REPLY"), partsOut.slice(-1500));
+  const halfOut = restore(inParts, { covered: lineOf(inParts, partOne) });
+  check("a part that stands in the verbatim rest is not repeated", times(halfOut, "PART_ONE") === 1 && times(halfOut, "PART_TWO") === 1, halfOut.slice(-1500));
+
+  const elsewhere = path.join(path.dirname(ROLLOUT), "rollout-2026-12-26T00-00-00-01a188af-0000-7000-8000-000000000002.jsonl");
+  const elsewhereOut = restore(auto, { covered: 5, file: elsewhere });
+  check("a summary made from another rollout of the session is not used and left alone", !elsewhereOut.includes("OUR_SUMMARY") && JSON.parse(fs.readFileSync(marker, "utf8")).status === "ready", elsewhereOut.slice(0, 300));
+}
+
+// ── the fork that writes the summary runs as the session does ──
+{
+  const env = { SUPER_TOKEN_SAVER_CODEX_SYSTEM: path.join(ROOT, "etc") };
+  const marker = W.markerPath(HOME, SID);
+  const argsLog = path.join(ROOT, "fork-args.json");
+  const fake = path.join(ROOT, "fake-codex.js");
+  fs.writeFileSync(fake, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+require("fs").writeFileSync(${JSON.stringify(argsLog)}, JSON.stringify(args));
+require("fs").writeFileSync(args[args.indexOf("-o") + 1], "S\\nLAST SEEN: x\\n");`);
+  fs.chmodSync(fake, 0o755);
+  config("model_auto_compact_token_limit = 300000\n");
+  config("model_auto_compact_token_limit = 700000\n", "big.config.toml");
+  /** The options before `fork` when a session started with `launch` reaches `tokens`: watcher, marker, preparation. */
+  const forkOptions = (launch, tokens) => {
+    for (const f of [marker, argsLog, W.observedPath(HOME)]) fs.rmSync(f, { force: true });
+    write([meta(), turn(), usage(tokens), count(tokens)]);
+    fs.writeFileSync(W.seenPath(HOME, SID), JSON.stringify({ tokens, at: clock, transcript: ROLLOUT, codex: { turn: "t", launch } }));
+    const result = W.decide({
+      input: { hook_event_name: "PostToolUse", session_id: SID, transcript_path: ROLLOUT, cwd: CWD, turn_id: "t", model: "gpt-6-sol" },
+      env, home: HOME, now: (clock += 1000),
+      launch: (a) => spawnSync(process.execPath, [path.join(__dirname, "precompact-prepare.js"), a.sid, a.transcript, a.cwd, a.marker, a.host], { env: { ...process.env, SUPER_COMPACT_CODEX: fake } }),
+    });
+    const args = fs.existsSync(argsLog) ? JSON.parse(fs.readFileSync(argsLog, "utf8")) : [];
+    return { result, options: args.slice(0, Math.max(0, args.indexOf("fork"))) };
+  };
+  const has = (options, name, value) => options.some((o, i) => o === name && options[i + 1] === value);
+
+  const big = forkOptions({ profile: "big", overrides: { model_auto_compact_token_limit: "700000" } }, 631000);
+  check("the profile, the settings of the command line and the model stand before fork",
+    big.result === "armed" && has(big.options, "-p", "big") && has(big.options, "-c", "model_auto_compact_token_limit=700000") && has(big.options, "-m", "gpt-6-sol"), big);
+  const plain = forkOptions({ overrides: {} }, 271000);
+  check("without a profile and settings there is neither -p nor -c",
+    plain.result === "armed" && plain.options.includes("--ephemeral") && !plain.options.includes("-p") && !plain.options.includes("-c") && has(plain.options, "-m", "gpt-6-sol"), plain);
 }
 
 // ── one implementation ──

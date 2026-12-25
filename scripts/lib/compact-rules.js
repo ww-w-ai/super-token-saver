@@ -12,7 +12,8 @@
  *
  * A message is Claude Code's SessionMessage: { role: "user" | "assistant", text,
  * toolUses: [{ tool, tool_use_id, input }], toolResults?: [{ tool_use_id, text, isError? }] }.
- * A Said is { line?, text }, an Exchange { person: Said[], answer?: Said }.
+ * A Said is { line?, text }, an Exchange { person: Said[], answer?: Said & { more?: Said[] } }: `more` holds the
+ * further texts of the response that answered.
  *
  * Loaded like visible-limits.js: Node scripts `require` it, the hooks module imports it for its effect on
  * `globalThis`, because the hooks loader reads every file as an ES module.
@@ -166,17 +167,28 @@ const compactRules = (() => {
    * The exchanges `msgs` hold: consecutive messages of the person are one exchange, and the answer is the
    * first text after them whose response called no tool. What an earlier rebuild wrote counts with its
    * marks taken off. `known` gives the line of each message and whether the person typed it, where the
-   * transcript was read. scripts/transcript-lines.js applies the same rule to Claude Code's transcript.
+   * transcript was read. A message of another role then stands between two responses, so further texts of the
+   * answering one are known as such and belong to the answer. scripts/transcript-lines.js applies the same rule
+   * to Claude Code's transcript.
    */
   function exchangesOf(msgs, known) {
     const out = [];
+    /** The answer whose response is still being read. */
+    let answering;
     msgs.forEach((m, i) => {
+      if (m.role !== "assistant") answering = undefined;
       const said = { ...(known ? { line: known.lines[i] } : {}), text: unmarked(m) };
       const last = out[out.length - 1];
       if (known ? known.typed[i] : looksTyped(m)) {
         if (last && !last.answer) last.person.push(said);
         else out.push({ person: [said] });
-      } else if (m.role === "assistant" && last && !last.answer && said.text !== "" && !goesOnToCall(msgs, i)) last.answer = said;
+      } else if (m.role === "assistant" && said.text !== "") {
+        if (answering) (answering.more ??= []).push(said);
+        else if (last && !last.answer && !goesOnToCall(msgs, i)) {
+          last.answer = said;
+          if (known) answering = said;
+        }
+      }
     });
     return out;
   }
@@ -188,8 +200,8 @@ const compactRules = (() => {
   });
 
   /**
-   * `exchanges` as messages in front of `verbatim`, whose first known line is `firstLine`; an answer that
-   * stands there already is not repeated. Its line tells, or its whole text: without lines, and where the
+   * `exchanges` as messages in front of `verbatim`, whose first known line is `firstLine`; a text of an answer
+   * that stands there already is not repeated. Its line tells, or its whole text: without lines, and where the
    * verbatim part begins among the copies an earlier compaction wrote, whose lines are not the original's.
    */
   function exchangeMessages(exchanges, verbatim, firstLine) {
@@ -197,7 +209,8 @@ const compactRules = (() => {
       (line !== undefined && line >= firstLine) || verbatim.some((m) => m.role === "assistant" && unmarked(m) === text);
     return exchanges.flatMap(({ person, answer }) => {
       const asked = person.map((p) => built("user", answer ? HANDLED : "", p));
-      return answer && !isBelow(answer) ? [...asked, built("assistant", "", answer)] : asked;
+      const parts = answer ? [answer, ...(answer.more ?? [])].filter((part) => !isBelow(part)) : [];
+      return parts.length ? [...asked, built("assistant", "", { line: parts[0].line, text: parts.map((part) => part.text).join("\n") })] : asked;
     });
   }
 

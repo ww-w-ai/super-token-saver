@@ -84,8 +84,8 @@ prepared_marker = os.path.join(_super_dir, f"{sid}.prepared.json") if sid else "
 
 
 def is_ours(marker):
-    """False for the summary of another thread. A subagent of Codex has its own rollout under its parent's
-    session id, and SessionStart does not say that it is one."""
+    """False for a Codex summary made from another rollout: the session was resumed in another home, and the
+    summary's coveredLine counts the lines of a file this session does not write."""
     try:
         with open(marker) as f:
             m = json.load(f)

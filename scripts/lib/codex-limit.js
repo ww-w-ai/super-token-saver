@@ -134,26 +134,43 @@ const FLAGS = new Set([
   "--no-alt-screen", "--no-daemon", "--oss", "--search", "--skip-git-repo-check", "--strict-config", "--trust",
   "--uncommitted", "--worktree", "--yolo",
 ]);
-const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const OVERRIDE = new RegExp(`^["']?(${KEYS.join("|")})=["']?(\\w+)`);
-/** A word of a command line; ps drops the shell's quotes, those inside a value and its brackets remain. */
-const WORD = /(?:"[^"]*"|\[[^\]]*\]|\S)+/g;
+/**
+ * A word of a command line; ps drops the shell's quotes, those inside a value, its brackets and its braces remain.
+ * Braces are followed one table deep within another.
+ */
+const WORD = /(?:"[^"]*"|\[[^\]]*\]|\{(?:[^{}]|\{[^{}]*\})*\}|\S)+/g;
 
 /**
  * The options in front of the prompt, as [name, value]. ps joins the arguments with blanks, so behind the first
  * word of the prompt nothing tells an option from what the person wrote, and reading ends there. A value with
- * blanks that carries no quotes of its own ends it too.
+ * blanks that carries no quotes of its own ends it too. The first word behind `resume` or `fork` is the session,
+ * by its id or its name, unless `--last` stands before it.
  */
 function optionsOf(words) {
   const options = [];
+  let isExec = false;
+  let isReopened = false;
+  let isSessionNext = false;
   for (let i = 0; i < words.length; i++) {
-    if (COMMANDS.has(words[i]) || SESSION_ID.test(words[i])) continue;
-    const [, name, joined] = /^(--[\w-]+|-\w)=?([\s\S]*)$/.exec(words[i]) ?? [];
+    const word = words[i];
+    if (!isReopened && COMMANDS.has(word)) {
+      isExec ||= word === "exec" || word === "e";
+      isReopened = isSessionNext = word === "resume" || word === "fork";
+      continue;
+    }
+    if (isSessionNext && !word.startsWith("-")) {
+      isSessionNext = false;
+      continue;
+    }
+    const [, name, joined] = /^(--[\w-]+|-\w)=?([\s\S]*)$/.exec(word) ?? [];
     if (!name) break;
+    if (name === "--last") isSessionNext = false;
     const hasOwnWord = !joined && !FLAGS.has(name) && words[i + 1] !== undefined && !words[i + 1].startsWith("-");
     options.push([name, hasOwnWord ? words[++i] : joined]);
-    // The one option that takes several values.
-    if (name === "-i" || name === "--image") while (words[i + 1] && !words[i + 1].startsWith("-")) i++;
+    // The one option that takes several values; behind `exec resume` and `exec fork`, or joined to its value, it takes one.
+    const takesSeveral = (name === "-i" || name === "--image") && hasOwnWord && !(isExec && isReopened);
+    if (takesSeveral) while (words[i + 1] && !words[i + 1].startsWith("-")) i++;
   }
   return options;
 }

@@ -177,12 +177,17 @@ module. Read from Codex 0.177.1 and local rollouts:
   window). A rollout reports the usable window, 95% of the full one, so 90% of the reported number is 5% too
   low. The setting comes from Codex's own layers: system, the home the rollout lies in, the profile's
   `<name>.config.toml`, trusted projects, `-c` on the command line of the running Codex, managed. `ps` drops the
-  quotes of that command line, so only what stands before the prompt's first word is read. Claude Code's
-  33,000 is no part of it. No window reported means no point, and nothing starts.
+  quotes of that command line, so only what stands before the prompt's first word is read, and nothing behind a
+  value with blanks (`-C /Users/me/My Project -p work`). Claude Code's 33,000 is no part of it. No window
+  reported means no point, and nothing starts.
+- **The fork runs with the session's settings.** It takes the session's token count over and checks it against
+  its own limit before the first request; with a lower one it compacts itself and writes our summary from
+  Codex's. The watcher puts the profile, the `-c` settings it read and the model into the marker (`launch`), and
+  prepare hands them on as `-p`, `-c` and `-m`. The command line is read in one place, `launchOptions`.
 - **The size** counts from the `token_usage_record` of the last response. `token_count` is written only after
   the results of that response's calls and does not hold them (median error 1,175 tokens, now 74, over 898
-  requests). The rows behind it count by their JSON, but a picture by `IMAGE_TOKENS`: its base64 counted as up
-  to 925,000 tokens and started the summary far too early. On both hosts all that is counted by its JSON goes
+  requests). The rows behind it count by their JSON, but a picture or a sound by `IMAGE_TOKENS`: its base64 counted
+  as up to 925,000 tokens and started the summary far too early. On both hosts all that is counted by its JSON goes
   through `jsonTokens`; a new shape that holds base64 is added to `isPicture`, nowhere else.
 - **What cannot be the same without a module:** Codex's own summary stays beside ours and cannot be read; our
   parts are one developer message of text, not messages.
@@ -190,8 +195,10 @@ module. Read from Codex 0.177.1 and local rollouts:
   stands and the last 5% comes back.
 - **The person's newest messages stay in Codex's conversation** (`replacement_history` of the `compacted` row, on
   disk before the hook runs), so one of them comes back by its start, marked `(whole above)`.
-- **A subagent shares its parent's session id** and `SessionStart` does not say so: the hook uses a summary only
-  for the rollout its marker names.
+- **The after-compact hook uses a summary only for the rollout its marker names.** A session resumed in another
+  home writes another file under the same id, and `coveredLine` counts the lines of the first one (as in
+  `clearUsed`). For a subagent Codex does not run this hook (`run_pending_session_start_hooks`): its compaction
+  is Codex's alone.
 
 **The mod is Claude Code-only** (2.1.287+). `hooks/hooks.json` lists `hooks/super-compact.ts` under
 `modules` beside the shell `hooks` (older Claude Code strips the unknown key; `claude plugin

@@ -18,13 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   running session (its home, profile, trusted project, command line), the model's own limit, and 90% of the
   whole window. Without a limit that point was taken 5% too low.
 - The size of the conversation includes the results of the last tool calls. Over 898 requests of real sessions
-  the median error fell from 1,175 tokens to 74. A picture counts as 2,000 tokens, as in Claude Code.
-- A compaction of a subagent no longer uses the summary prepared for its parent.
+  the median error fell from 1,175 tokens to 74. A picture or a sound counts as 2,000 tokens, as in Claude Code.
+- The summary is written with the profile, the limit and the model the session runs with.
+- One thing stays different by choice: with no summary ready, Codex's own stands with the last 5% of the
+  conversation, while Claude Code writes one then.
 - Codex still writes its own summary, which stands beside this one: a plugin cannot replace it there.
 
 ### Fixed
 
-- In Claude Code a picture, a PDF or a plot in a notebook that a tool has just read, and a picture you send
+- In Claude Code a picture, a PDF, a sound or a plot in a notebook that a tool has just read, and a picture you send
   while Claude works, no longer start the summary too early. Each was counted by the length of its file data;
   it counts as 2,000 tokens now.
 - After an update of the plugin, a summary the earlier version had prepared is no longer used or waited for.
