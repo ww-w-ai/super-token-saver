@@ -33,41 +33,83 @@ function queuedText(obj) {
 
 /** How a compaction's summary message opens, core's and the super-compact module's alike. */
 const SUMMARY_HEAD = "This session is being continued from a previous conversation that ran out of context.";
-/** How a message the super-compact module built opens. */
-const BUILT_HEAD =
-  /^(?:\[L\d+\] )*\((?:already handled|sent while you worked|compaction note, not a message of the user)\) |^\(your replies before the steps below, abbreviated\)|^…\[\d+ tool steps? omitted/;
+/**
+ * A message of another agent or a subagent's completion notice, which Claude Code writes as a user
+ * record. It opens the record; a message of the person that only mentions such a tag is theirs.
+ */
+const AGENT_MESSAGE = /^\s*(?:Another Claude session sent a message:\s*)?<(?:teammate-message|cross-session-message)\b/;
+const TASK_NOTICE = /^\s*<task-notification>/;
+
+/** What the super-compact module puts in front of a message it wrote; builds before 3.9 only the pointers. */
+const MARKS = /^(?:\[L\d+\] |\((?:already handled|sent while you worked)\) )+/;
+/** Up to 3.9.7 a reply stood in a user message under this line. */
+const SEAM_397 = "(your replies before the steps below, abbreviated)\n";
+/** A line the module wrote itself. */
+const NOTE = /^\(compaction note, not a message of the user\) |^…\[\d+ tool steps? omitted/;
+const PART = /\n\n(?=\[L\d+\] |\((?:already handled|sent while you worked)\) |…\[\d+ tool steps? omitted)/;
+
+/** The original text in a message the module wrote ("" when it holds only notes); null for any other. */
+function builtText(text) {
+  const body = text.startsWith(SEAM_397) ? text.slice(SEAM_397.length) : text;
+  if (body === text && !MARKS.test(text) && !NOTE.test(text)) return null;
+  return body.split(PART).filter((p) => !NOTE.test(p)).map((p) => p.replace(MARKS, "")).join("\n\n").trim();
+}
 
 const isBoundary = (obj) =>
   Boolean(obj) && obj.type === "system" && obj.subtype === "compact_boundary" && !obj.isSidechain;
 
+/** Shorter than any start an abbreviation ever kept, so a shortened copy and its original have the same key. */
+const HEAD_KEY_CHARS = 40;
+const headKey = (role, text) => `${role}\u0000${text.replace(/\s+/g, " ").trim().slice(0, HEAD_KEY_CHARS)}`;
+
 /**
- * A filter for the copies a compaction leaves in the transcript. With the super-compact module a
- * compaction writes the conversation it hands up again behind its boundary, each row with the time of
- * its original, so one message stands there once per compaction. Call it on every record in order; it
- * answers true for a copy.
+ * A filter for the copies a compaction leaves in the transcript. It writes the conversation it hands up
+ * again right behind its boundary, so one message stands there once per compaction. Call it on every
+ * record from the first line on; it answers true for a copy.
  *
- * A row is a copy when it is older than the boundary in front of it AND it is a message the module
- * built (by its opening, or `<synthetic>` for a reply) or its text or attachment stood there before.
- * Anything else stays: a row that only looks old is never dropped.
+ * Copies stand only between a boundary and the first new row behind it. There a row is a copy when
+ *   - the module built it and its original stood in this file before, or it holds only notes. The time
+ *     does not count: some versions wrote these rows with the time of the compaction; or
+ *   - it is older than the boundary and the same text stood there before (for a reply the module built
+ *     without marks, `<synthetic>`, its start).
+ * Anything else stays. In a session forked after a compaction the originals are in the other file, and
+ * the built message is all there is: `filter.record` is then the record with its text freed of the marks.
  */
 function copyFilter() {
   const seen = new Set();
+  const heads = new Set();
   let boundaryTs = "";
-  return (obj) => {
+  let behind = false;
+  const filter = (obj) => {
+    filter.record = obj;
     if (isBoundary(obj)) {
       boundaryTs = obj.timestamp || "";
+      behind = true;
       return false;
     }
     const message = obj && obj.message;
     const queued = queuedText(obj);
     const text = queued || (message ? textBlocks(message.content).trim() : "");
     if (!text) return false;
-    const key = `${queued ? "queued" : obj.type}\u0000${text}`;
-    const known = seen.has(key);
+    const built = behind && !queued ? builtText(text) : null;
+    const role = queued ? "user" : text.startsWith(SEAM_397) ? "assistant" : obj.type;
+    const key = `${queued ? "queued" : role}\u0000${text}`;
+    const head = headKey(role, built === null ? text : built);
+    const older = Boolean(boundaryTs && obj.timestamp && obj.timestamp < boundaryTs);
+    let copy = false;
+    if (built !== null) {
+      copy = built === "" || heads.has(head);
+      if (!copy) filter.record = { ...obj, type: role, message: { ...message, content: built } };
+    } else if (behind && older) {
+      copy = seen.has(key) || (role === "assistant" && message.model === "<synthetic>" && heads.has(head));
+    } else if (behind && !obj.isMeta && !text.startsWith(SUMMARY_HEAD)) {
+      behind = false;
+    }
     seen.add(key);
-    if (!boundaryTs || !obj.timestamp || obj.timestamp >= boundaryTs) return false;
-    return known || BUILT_HEAD.test(text) || (obj.type === "assistant" && message.model === "<synthetic>");
+    heads.add(head);
+    return copy;
   };
+  return filter;
 }
 
 /** `at`, or one less where cutting there would leave half of a surrogate pair. */
@@ -146,8 +188,10 @@ function fitNewestFirst(items, room, estimate = estimateTokens) {
 }
 
 module.exports = {
+  AGENT_MESSAGE,
   LIMITS,
   SUMMARY_HEAD,
+  TASK_NOTICE,
   copyFilter,
   dedent,
   estimateTokens,

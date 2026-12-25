@@ -40,26 +40,29 @@ Do not run any analysis or restoration. Just display the help text and stop.
 
 ## What a restore contains
 
-`compact.txt` is a preview, not a transcript. The preprocessor truncated it when it was built:
+What the user saw comes back whole, letter for letter: their messages, every reply of the assistant
+(the reports in the middle of a long turn too), code, tables and lists. Tool calls, their results and
+the messages of other agents are left out.
 
-| | Threshold | Kept |
-|---|---|---|
-| User message | 500 chars | first **300** + `..[N lines omitted]..` + last **200** |
-| Assistant reply | 200 chars | first **100** + `[...truncated...]` + last **100** |
+| Line | Meaning |
+|---|---|
+| `[Session:{sid} {ISO} L{n}] User: "…"` | a message of the user, which opens a turn |
+| `-> N AI responses at lines X-Y:` | how many replies the turn has |
+| `N. [L{n}] "…"` | a reply |
+| `+ [L{n}] User, while the assistant worked: "…"` | a message the user sent during that turn |
+| `[Session:…] System: "…"` | a mark (a compaction), not a message |
 
-Every turn of a selected session is restored. Within one turn the first 24 and last 24 replies are
-kept as stored and the ones in between are shortened to 50 chars — during an autonomous run the
-assistant answers dozens of times under one user turn, and without that cut a single turn is
-unbounded (60 replies under one message measured 27 KB on their own). No reply is dropped: the
-`-> N AI responses at lines X-Y` pointer above each turn locates the originals in the JSONL, and the
-reply's own number is its position within that range.
+The further lines of a message are indented by two spaces. `L{n}` is the message's line in the JSONL.
+
+Two limits, both written where they apply:
+- One message over **16,000** characters keeps its first 11,000 and last 4,000.
+- One restore holds about **80,000** tokens of whole messages, newest first. Older ones keep their first
+  600 characters (about 20,000 tokens of these), and the oldest are left out. A line at the top says how
+  many. A topic (Step 5) brings chosen older turns back whole.
 
 The `# compact-format:` preamble and the trailing `# Session references:` footer are kept. On a
 Codex session that footer names the original rollout — it is the only line saying which file an
 `L{n}` marker addresses, so dropping it breaks recovery.
-
-**The only path back to real original text is a topic** (Step 5), which re-reads the matched
-turns from the JSONL at up to 3,000 chars each — and only for the top 20 turns that match it.
 
 A `--level N` argument from an older habit is accepted and ignored.
 
@@ -203,13 +206,13 @@ Step 4 alone is enough and this step is only worth running on its own to inspect
 
 **Past sessions**: Read the full compact.txt (none of their content is in live memory).
 
-The preprocessor (v6) outputs a compact text transcript with `[Session:{sid} {ISO} L{n}]` headers. The `L{n}` is the JSONL line number of the user message — this enables direct seek into the original transcript for topic-based restoration.
+The preprocessor outputs a text transcript with `[Session:{sid} {ISO} L{n}]` headers. The `L{n}` is the JSONL line number of the message, so its original can be read directly.
 
 Preprocessing is instant (< 1 second even for 60MB+ transcripts).
 
 ## Step 4: Load Compact
 
-Render every turn of each selected session. For a compacted current session, restore only the
+Render each selected session. For a compacted current session, restore only the
 pre-boundary content. There are no restore levels.
 
 Compact text is a sequence of blocks, each starting with a `[Session:...]` header line. Cut on that
@@ -220,7 +223,8 @@ boundary, never on raw line counts, or a turn gets split in half.
 #              restore.js normalizes it and keeps the original's line numbers).
 # --before-boundary cuts everything from the LAST compaction onward, which is what a
 #   compacted current session needs; leave it off to render a whole past session.
-node "${PLUGIN_ROOT}/scripts/restore.js" "${TRANSCRIPT}" [--before-boundary] --out "${OUT}"
+# --sessions N: N = the number of sessions restored together. They share the room of one restore.
+node "${PLUGIN_ROOT}/scripts/restore.js" "${TRANSCRIPT}" --sessions "${N}" [--before-boundary] --out "${OUT}"
 ```
 
 `restore.js` owns the rendering and refreshes the compact cache first (so Step 3 is folded in).
@@ -237,179 +241,30 @@ Then:
 
 ## Step 5: Topic-Based Original Restoration
 
-**Goal**: Load compact.txt with the top 20 most topic-relevant truncated turns replaced by their full JSONL originals. The original compact.txt files are never modified — the assembled result is written to a temp file.
+**Goal**: the same restore, with the turns that match the topic whole, however old they are.
 
-### Step 5a: Extract user turn list
+`${TRANSCRIPT}` is what Step 4 takes; pass `--before-boundary` in both commands when Step 4 needs it.
 
-Extract all user message headers from compact.txt files programmatically (no LLM Read needed):
+1. List the user's messages of each session (JSON: `line`, `ts`, `text` up to 300 characters):
 
-```bash
-python3 << 'PYEOF'
-import json, os, re
+   ```bash
+   node "${PLUGIN_ROOT}/scripts/restore.js" "${TRANSCRIPT}" --turns [--before-boundary]
+   ```
 
-sessions = [
-    # (session_id, compact_path) — dynamically populated
-]
+2. Judge each message by the topic and choose the lines of the **20 most relevant**, over all sessions.
+   Fewer when fewer match. When none matches, use the no-topic path of Step 4.
 
-results = []
-for sid, path in sessions:
-    with open(os.path.expanduser(path)) as f:
-        content = f.read()
-    for m in re.finditer(
-        r'\[Session:([a-f0-9]+) (\S+) L(\d+)\].*?User: "(.*?)"',
-        content
-    ):
-        results.append({
-            "sid": m.group(1),
-            "ts": m.group(2),
-            "line": int(m.group(3)),
-            "msg": m.group(4)[:300]
-        })
+3. Restore each session with its chosen lines. Those turns, their replies included, take their room first:
 
-print(json.dumps(results, ensure_ascii=False))
-PYEOF
-```
+   ```bash
+   node "${PLUGIN_ROOT}/scripts/restore.js" "${TRANSCRIPT}" --whole 40,83 --sessions "${N}" [--before-boundary] --out "${OUT}"
+   ```
 
-### Step 5b: LLM selects top 20
-
-Read the JSON output from Step 5a. For each user turn, judge topic relevance. Select the **top 20 most relevant** turns (by topic match strength). Output a list of `(sid, line)` pairs.
-
-If fewer than 20 turns match, include only those that match. If zero match, skip to Step 4 no-topic path (load compact as-is).
-
-### Step 5c: Batch extract originals
-
-Extract all 20 matched turns' originals from JSONL files in **a single python script** (one pass per JSONL file):
-
-**`jsonl_path` is the `path` field from list-sessions, never `originalPath`.** For a Codex session
-those differ: the extractor below parses the shape Claude Code writes, so handing it the raw Codex
-rollout produces empty user text instead of an error — a silent, plausible-looking failure. The
-normalized copy carries the same line numbers, so `L{n}` still lands on the right turn.
-
-```bash
-python3 << 'PYEOF'
-import json, sys
-
-# Dynamically populated: { "sid": { "jsonl_path": "...", "lines": [40, 83, ...] } }
-# jsonl_path = list-sessions `path` (the normalized copy for Codex), NOT `originalPath`.
-extractions = {}
-
-results = {}
-for sid, info in extractions.items():
-    target_lines = set(info["lines"])
-    all_lines = {}
-    with open(info["jsonl_path"]) as f:
-        for i, raw in enumerate(f, 1):
-            if i in target_lines or any(i > t for t in target_lines):
-                all_lines[i] = raw
-
-    for target_line in info["lines"]:
-        d = json.loads(all_lines.get(target_line, '{}'))
-        # Extract user content
-        content = d.get("message", {}).get("content", "")
-        if isinstance(content, list):
-            user_text = " ".join(
-                b["text"] for b in content
-                if isinstance(b, dict) and b.get("type") == "text"
-            )[:3000]
-        else:
-            user_text = str(content)[:3000]
-
-        # Find assistant responses until next user turn
-        assistants = []
-        for j in range(target_line + 1, target_line + 100):
-            if j not in all_lines:
-                continue
-            row = json.loads(all_lines[j])
-            if row.get("type") == "user":
-                break
-            msg = row.get("message", {})
-            if msg.get("role") == "assistant":
-                texts = []
-                for b in (msg.get("content", []) if isinstance(msg.get("content"), list) else []):
-                    if isinstance(b, dict) and b.get("type") == "text" and b.get("text", "").strip():
-                        texts.append(b["text"][:3000])
-                if texts:
-                    assistants.append("\n".join(texts))
-
-        key = f"{sid}_L{target_line}"
-        results[key] = {"user": user_text, "assistants": assistants}
-
-# Write to temp file
-output_path = "/tmp/continue-originals.json"
-with open(output_path, "w") as f:
-    json.dump(results, f, ensure_ascii=False)
-print(f"Extracted {len(results)} turns to {output_path}")
-PYEOF
-```
-
-### Step 5d: Assemble temp file
-
-Build the restored document by iterating compact.txt in order, replacing matched turns inline:
-
-```bash
-python3 << 'PYEOF'
-import json, re, os
-
-# Inputs (dynamically populated)
-compact_paths = []  # ordered list of compact.txt paths
-originals_path = "/tmp/continue-originals.json"
-output_path = "/tmp/continue-restored.txt"
-
-with open(originals_path) as f:
-    originals = json.load(f)
-
-matched_keys = set(originals.keys())
-
-with open(output_path, "w") as out:
-    for cpath in compact_paths:
-        with open(os.path.expanduser(cpath)) as f:
-            lines = f.readlines()
-
-        i = 0
-        while i < len(lines):
-            line = lines[i]
-            # Check if this is a user turn header
-            m = re.match(
-                r'\[Session:([a-f0-9]+) \S+ L(\d+)\]',
-                line
-            )
-            if m:
-                key = f"{m.group(1)}_L{m.group(2)}"
-                if key in matched_keys:
-                    orig = originals[key]
-                    # Write header line as-is
-                    out.write(line)
-                    i += 1
-                    # Write "-> N AI responses" line as-is
-                    if i < len(lines) and lines[i].startswith("->"):
-                        out.write(lines[i])
-                        i += 1
-                    # Replace numbered AI response lines with originals
-                    ai_idx = 0
-                    while i < len(lines) and re.match(r'\d+\.', lines[i]):
-                        if ai_idx < len(orig["assistants"]):
-                            out.write(f'{ai_idx + 1}. "{orig["assistants"][ai_idx]}"\n')
-                        else:
-                            out.write(lines[i])
-                        ai_idx += 1
-                        i += 1
-                    continue
-            out.write(line)
-            i += 1
-
-print(f"Assembled to {output_path} ({os.path.getsize(output_path)} bytes)")
-PYEOF
-```
-
-### Step 5e: Read restored file
-
-Read the temp file (`/tmp/continue-restored.txt`) into conversation context using the Read tool. Use offset/limit chunks for large files. Then proceed to Step 6.
-
-**Important**: The temp file is ephemeral — it may differ each time `/s-continue` is invoked with a different topic. The original compact.txt files remain unchanged.
+4. Read each `${OUT}` whole, in chunks when it is large. Then proceed to Step 6.
 
 ## Step 6: Final Completion Message
 
-After restoration (whether 5A or 5B), produce the completion message.
+After restoration (with or without a topic), produce the completion message.
 
 ### Git history (optional)
 
@@ -423,7 +278,7 @@ git log --since="${FROM}" --until="${TO}" --format="%h %aI %s" --stat --no-merge
 
 You MUST review the last 5 messages from the restored context and provide a "Last 5 messages" section. Without it, the user has to ask "what was I doing?" separately, which defeats the purpose of /s-continue.
 
-1. **Last 5 messages (where you left off):** When sessions from both tools were restored, label each line with its tool. Show the last 5 **USER messages ONLY** (lines starting with `[Session:`) with `[Session:{sid} L{n}]` markers, sorted **chronologically (oldest first → newest last)**. Do NOT include assistant messages. Copy the VERBATIM text from the preprocessed transcript — do NOT paraphrase or rewrite. If a message exceeds ~100 chars, hard-cut at 100 chars and append `...`.
+1. **Last 5 messages (where you left off):** When sessions from both tools were restored, label each line with its tool. Show the last 5 **USER messages ONLY** (lines starting with `[Session:` that say `User:`, and lines starting with `+ [L`) with `[Session:{sid} L{n}]` markers, sorted **chronologically (oldest first → newest last)**. Do NOT include assistant messages. Copy the VERBATIM text from the preprocessed transcript — do NOT paraphrase or rewrite. If a message exceeds ~100 chars, hard-cut at 100 chars and append `...`.
 
 2. **Session summary (2-4 bullets):** What was accomplished, any pending decisions, background agents/tasks in progress.
 
@@ -433,7 +288,7 @@ You MUST review the last 5 messages from the restored context and provide a "Las
 ---
 [Context restored by /s-continue]
 - {N} session(s) loaded ({date range}) — {n} Claude Code, {m} Codex
-- {N} turns restored in full; {m} long turns had their middle replies shortened to 50 chars (say "none" if none)
+- Messages whole: {all, or "all but {c} older ones by their start and {o} left out", from the line at the top of the restore}
 - [Session:{sid} {ISO} L{n}] headers link to the original transcript — Claude Code at ~/.claude/projects/{PROJECT_HASH}/{SESSION_ID}.jsonl, Codex at the `originalPath` from list-sessions. Use L{n} to read the exact line; the numbering is the original's in both cases.
 - Preprocessed caches: ~/.claude/super-token-saver-data/{PROJECT_HASH}/{SESSION_ID}/compact.txt (Codex: …-data/codex/{PROJECT_HASH}/{SESSION_ID}/compact.txt)
 - 💡 Next session: run `/clear` first, then `/s-continue` to restore context cheaply

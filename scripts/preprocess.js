@@ -109,28 +109,18 @@ const path = require("path");
 const readline = require("readline");
 const os = require("os");
 
-const { SUMMARY_HEAD, copyFilter, guard, indent, queuedText, startOf } = require("./lib/visible-text.js");
+const { AGENT_MESSAGE, SUMMARY_HEAD, copyFilter, guard, indent, queuedText, startOf } = require("./lib/visible-text.js");
 
 const COMPACT_FORMAT_VERSION = 8;
 
 const MAX_IMAGES_PER_MSG = 3; // cap images per user message
 
-// Blocks Claude Code puts into user records. The person never typed them.
-const MACHINE_BLOCKS = [
-  // local-command-caveat blocks
-  /<local-command-caveat>[\s\S]*?<\/local-command-caveat>/g,
-  // command-name/message/args/stdout tags
-  /<command-name>[\s\S]*?<\/command-name>/g,
-  /<command-message>[\s\S]*?<\/command-message>/g,
-  /<command-args>[\s\S]*?<\/command-args>/g,
-  /<local-command-stdout>[\s\S]*?<\/local-command-stdout>/g,
-  // system-reminder blocks
-  /<system-reminder>[\s\S]*?<\/system-reminder>/g,
-  // task-notification blocks (subagent completion notices)
-  /<task-notification>[\s\S]*?<\/task-notification>/g,
-  // teammate-message blocks (teammate reports)
-  /<teammate-message[\s\S]*?<\/teammate-message>/g,
-];
+// Claude Code puts these into user records, the person's own among them.
+const REMINDER_BLOCK = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+// These it writes as records of their own. Elsewhere the person wrote or pasted the tag.
+const MACHINE_RECORD = /^\s*<(?:local-command-|command-|task-notification>)/;
+const MACHINE_BLOCK =
+  /<(local-command-caveat|local-command-stdout|command-name|command-message|command-args|task-notification)>[\s\S]*?<\/\1>/g;
 
 const SKIP_USER_PATTERNS = [
   /^\s*$/,
@@ -141,12 +131,17 @@ const SKIP_USER_PATTERNS = [
   /^\[Request interrupted by user/,
   // Idle/waiting notifications CC injects while agents run: a JSON record, not dialogue. A message
   // of the person that only mentions the word stays.
-  /^\{[^\n]*"type"\s*:\s*"idle_notification"/,
+  /^\{[^\n]*"idle_notification"/,
+  // Stands beside a tool result in the same record; Claude Code writes it.
+  /^Tool loaded\.$/,
 ];
 
 /** A user record's text without the blocks Claude Code added to it. */
 function withoutMachineBlocks(text) {
-  return MACHINE_BLOCKS.reduce((t, pat) => t.replace(pat, ""), text || "").trim();
+  // A report of another session comes with a sentence around it, which is not the person's either.
+  if (AGENT_MESSAGE.test(text || "")) return "";
+  const own = (text || "").replace(REMINDER_BLOCK, "");
+  return (MACHINE_RECORD.test(own) ? own.replace(MACHINE_BLOCK, "") : own).trim();
 }
 
 function shouldSkipUser(text) {
@@ -359,7 +354,9 @@ async function main() {
       continue;
     }
 
-    if (isCopy(obj)) continue;
+    // Older versions wrote subagents' rows into the main transcript; the person did not see them.
+    if (obj.isSidechain || isCopy(obj)) continue;
+    obj = isCopy.record;
 
     const type = obj.type;
     const content = obj.message?.content ?? obj.content;
@@ -409,7 +406,7 @@ async function main() {
       // tags as discussion topics, not actual command invocations.
       let rawForCmd = typeof content === "string" ? content : extractAssistantText(content);
       rawForCmd = rawForCmd.replace(/<task-notification>[\s\S]*?<\/task-notification>/g, "");
-      const cmdNameMatch = rawForCmd && rawForCmd.match(/<command-name>(\/[^<]+)<\/command-name>/);
+      const cmdNameMatch = /^\s*<command-(?:name|message)>/.test(rawForCmd) && rawForCmd.match(/<command-name>(\/[^<]+)<\/command-name>/);
 
       if (cmdNameMatch) {
         const cmdName = cmdNameMatch[1].trim(); // e.g. "/clear", "/super-token-saver:continue"
@@ -466,8 +463,9 @@ async function main() {
       const rawText = extractUserTextWithImages(content);
       const own = withoutMachineBlocks(rawText);
       if (!own || shouldSkipUser(own)) continue;
-      // A compaction's summary is no message of the person: its start is enough to know it by.
-      const text = own.startsWith(SUMMARY_HEAD) ? startOf(own, lineNum) : own;
+      // A compaction's summary is no message of the person: its start is enough to know it by. It is
+      // whole when nothing stands before it, in a session forked after a compaction.
+      const text = own.startsWith(SUMMARY_HEAD) && messages.some((m) => m.kind !== "system") ? startOf(own, lineNum) : own;
 
       // First real user message gets @ startup marker (only if no other marker)
       let markers = pendingMarker;

@@ -146,8 +146,7 @@ def instruction():
     """Fallback: ask for the exact automatic-restore command to be rerun.
 
     This must NOT fall back to the cheaper /s-continue manual path: that path renders
-    compact.txt, which drops teammate messages and subagent notices outright and cuts every
-    reply to 200 characters. Silently downgrading an autonomous run to that path on a restore
+    compact.txt, which leaves teammate messages and subagent notices out. Silently downgrading an autonomous run to that path on a restore
     failure would be worse than the failure itself, so the ask is to retry the SAME command
     with the SAME transcript, not to switch pipelines.
     """
@@ -162,8 +161,7 @@ wording of a decision, and the numbers behind a finding are precisely what it fl
 
 **Before your first substantive action, rerun the automatic restore yourself, against this
 session's own transcript** (do not substitute the cheaper `/s-continue` skill — it renders
-compact.txt and drops teammate messages, subagent notices and most reply text, which is exactly
-what this path exists to keep):
+compact.txt and leaves out teammate messages and subagent notices, which this path exists to keep):
 
 ```
 {cmd}
@@ -177,8 +175,8 @@ resume from it rather than re-planning."""
 
 The restore that normally runs here failed, and this session's transcript path was not supplied,
 so the exact restore command cannot be named. Do NOT substitute the cheaper `/s-continue` manual
-skill as a stand-in — it drops teammate messages, subagent notices and most reply text, which is
-exactly what the automatic path exists to keep. If you can determine this session's own transcript
+skill as a stand-in — it leaves out teammate messages and subagent notices, which the automatic
+path exists to keep. If you can determine this session's own transcript
 path, rerun `node restore-ledger.js <that transcript> --append --hook` yourself and follow its
 stdout."""
 

@@ -31,7 +31,7 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const { deriveCachePath } = require("./preprocess.js");
 const codex = require("./lib/codex-transcript.js");
-const { LIMITS, dedent, fitNewestFirst, indent, startOf } = require("./lib/visible-text.js");
+const { LIMITS, SUMMARY_HEAD, dedent, fitNewestFirst, indent, startOf } = require("./lib/visible-text.js");
 
 /** Characters of a user message in the --turns list. */
 const TURN_TEXT = 300;
@@ -109,6 +109,27 @@ function parseBlock(block) {
   return { entries, pointer };
 }
 
+/** A compaction's summary stands in a user record. It is no message of the person: a mark stands for it,
+ *  and its text only where nothing else tells what was before (a session forked after a compaction). */
+function markSummaries(turns) {
+  let user = null;
+  let told = false;
+  for (const t of turns) {
+    const opening = t.entries[0];
+    if (opening.role === "User" && opening.text.startsWith(SUMMARY_HEAD)) {
+      opening.role = "System";
+      opening.prefix = opening.prefix.replace(/User: $/, "System: ");
+      if (told) opening.text = "[summary of a compaction]";
+      else opening.sized = true;
+    }
+    if (opening.role === "User") user = opening.line;
+    // Work that goes on behind a compaction belongs to the message it answers.
+    t.asked = user;
+    if (opening.role === "User" || opening.sized || t.entries.length > 1) told = true;
+  }
+  return turns;
+}
+
 const quoted = (prefix, text) => `${prefix}"${indent(text)}"`;
 
 /** The turns a compact text holds, the footer apart. */
@@ -117,7 +138,7 @@ function parseTurns(text, beforeBoundary) {
   const body = at === -1 ? text : text.slice(0, at);
   let blocks = splitBlocks(body);
   if (beforeBoundary) blocks = beforeLastBoundary(blocks);
-  return { turns: blocks.filter((b) => b.startsWith(HEADER)).map(parseBlock), footer: at === -1 ? "" : text.slice(at + 1) };
+  return { turns: markSummaries(blocks.filter((b) => b.startsWith(HEADER)).map(parseBlock)), footer: at === -1 ? "" : text.slice(at + 1) };
 }
 
 /** The restore text for one already-preprocessed compact file. */
@@ -125,7 +146,7 @@ function render(text, { beforeBoundary, sessions = 1, whole = [] } = {}) {
   const { turns, footer } = parseTurns(text, beforeBoundary);
   const asked = new Set(whole);
   // A System line is a mark of a few words, not a message: it takes no room.
-  const items = turns.flatMap((t) => t.entries.filter((e) => e.role !== "System").map((e) => ({ entry: e, text: e.text, line: e.line, first: asked.has(t.entries[0].line) })));
+  const items = turns.flatMap((t) => t.entries.filter((e) => e.role !== "System" || e.sized).map((e) => ({ entry: e, text: e.text, line: e.line, first: asked.has(t.asked) })));
   const room = { whole: Math.floor(LIMITS.restore.whole / sessions), starts: Math.floor(LIMITS.restore.starts / sessions) };
   const fitted = fitNewestFirst(items, room);
   const textOf = new Map(items.map((item, i) => [item.entry, fitted.texts[i]]));
@@ -134,7 +155,7 @@ function render(text, { beforeBoundary, sessions = 1, whole = [] } = {}) {
   for (const { entries, pointer } of turns) {
     const [opening, ...rest] = entries;
     const kept = rest.filter((e) => textOf.get(e) !== null);
-    const openingText = opening.role === "System" ? opening.text : textOf.get(opening);
+    const openingText = opening.role === "System" && !opening.sized ? opening.text : textOf.get(opening);
     const beforeAllKept = out.length === 0 && fitted.leftOut > 0;
     if (kept.length === 0 && (openingText === null || (opening.role === "System" && beforeAllKept))) continue;
     // A turn that keeps any reply keeps its opening, or the reply would answer nothing.

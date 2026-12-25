@@ -62,7 +62,7 @@ const path = require("path");
 const { deriveCachePath } = require("./preprocess.js");
 const { CACHE_BASE } = require("./lib/cache-paths.js");
 const codex = require("./lib/codex-transcript.js");
-const { LIMITS, copyFilter, fitNewestFirst, queuedText, startOf, textBlocks } = require("./lib/visible-text.js");
+const { AGENT_MESSAGE, LIMITS, TASK_NOTICE, copyFilter, fitNewestFirst, queuedText, startOf, textBlocks } = require("./lib/visible-text.js");
 
 /**
  * Estimated tokens of restore text the hook will hand back at most. Tokens, not characters: a
@@ -142,9 +142,10 @@ function classify(obj) {
     if (!text) return null;
     if (/^<local-command|^<command-name>/.test(text)) return null;
     if (/^\[Request interrupted by user/.test(text)) return null;
-    if (text.includes("<teammate-message")) return { role: "Teammate", text };
-    if (text.includes("<task-notification>")) return { role: "Agent", text };
-    if (/^<[a-z]/.test(text)) return { role: "Machine", text };
+    if (AGENT_MESSAGE.test(text)) return { role: "Teammate", text };
+    if (TASK_NOTICE.test(text)) return { role: "Agent", text };
+    // A paste is the person's, though it comes in a tag.
+    if (/^<(?!pasted_content\b)[a-z]/.test(text)) return { role: "Machine", text };
     return { role: "User", text };
   }
   if (type === "assistant") {
@@ -185,34 +186,30 @@ function classify(obj) {
 
 /**
  * Records after `fromLine` (1-based, exclusive) as ledger entries, plus the last line read. The copies
- * a compaction wrote behind its boundary are left out; to know them, reading starts at the boundary
- * before `fromLine`, since every message a compaction keeps has a row after the one before it.
+ * a compaction wrote behind its boundary are left out; to know them, the file is read from its first
+ * line, one line at a time, since a long session outgrows the longest string Node can hold.
  */
 function readSegment(transcriptPath, fromLine) {
-  const raw = fs.readFileSync(transcriptPath, "utf8");
-  const lines = raw.split("\n");
   const entries = [];
   let last = fromLine;
   const isCopy = copyFilter();
-  let start = Math.min(fromLine, lines.length);
-  while (start > 0 && !lines[start - 1].includes('"compact_boundary"')) start--;
-  for (let i = Math.max(0, start - 1); i < lines.length; i++) {
-    const lineNum = i + 1;
-    const line = lines[i];
-    if (!line.trim()) continue;
+  let lineNum = 0;
+  codex.forEachLine(transcriptPath, (line) => {
+    lineNum++;
+    if (!line.trim()) return;
     if (lineNum > fromLine) last = lineNum;
     let obj;
     try {
       obj = JSON.parse(line);
     } catch {
-      continue;
+      return;
     }
-    if (obj.isSidechain || isCopy(obj) || lineNum <= fromLine) continue;
-    const c = classify(obj);
-    if (!c) continue;
+    if (obj.isSidechain || isCopy(obj) || lineNum <= fromLine) return;
+    const c = classify(isCopy.record);
+    if (!c) return;
     const ts = obj.timestamp || (obj.message && obj.message.timestamp) || "";
     entries.push({ lineNum, ts, role: c.role, text: c.text });
-  }
+  });
   return { entries, last };
 }
 

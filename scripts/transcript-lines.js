@@ -15,7 +15,7 @@
  *   role  "user" | "assistant"
  *   head  first 120 characters of the row's text blocks, whitespace collapsed
  *   tool  on a row without text: the id of its first tool_use or tool_result
- *   meta  true on an isMeta row, which the person never saw (a skill body, a scheduled prompt)
+ *   meta  true on a row the person never saw: isMeta (a skill body, a scheduled prompt) or "Tool loaded."
  *   queued  the messages the person sent while the assistant worked, whole. Claude Code keeps them as
  *         queued_command attachments, which the messages a compaction hook receives do not hold
  * Claude Code writes one assistant row per content block, so one message may own several rows.
@@ -53,7 +53,7 @@ function rowOf(obj, line) {
   if (!obj || (obj.type !== "user" && obj.type !== "assistant")) return null;
   const content = obj.message ? obj.message.content : undefined;
   const head = obj.type === "user" && onlyToolResults(content) ? "" : collapse(textBlocks(content)).slice(0, HEAD_CHARS);
-  if (head) return { line, role: obj.type, head, ...(obj.isMeta ? { meta: true } : {}) };
+  if (head) return { line, role: obj.type, head, ...(obj.isMeta || (toolId(content) && head === "Tool loaded.") ? { meta: true } : {}) };
   const tool = toolId(content);
   return tool ? { line, role: obj.type, head, tool } : null;
 }
@@ -89,6 +89,7 @@ async function readRows(file) {
     } catch {
       continue;
     }
+    if (obj.isSidechain) continue;
     if (isBoundary(obj)) {
       rows = [];
       queued = [];

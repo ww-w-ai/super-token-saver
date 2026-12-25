@@ -260,9 +260,12 @@ export function anchorFromCovered(lines: readonly (number | undefined)[], covere
 
 // ───────────────────────────── message kinds ─────────────────────────────
 
-const TEAMMATE_RE = /<teammate-message\b/
-const TASK_NOTE_RE = /<task-notification>/
-const IDLE_RE = /idle_notification/
+/**
+ * A teammate report, a message of another session or a subagent's completion notice opens its record. A
+ * message of the person that only mentions such a tag, or the word, is theirs and stays whole.
+ */
+const MACHINE_RE = /^\s*(?:(?:Another Claude session sent a message:\s*)?<(?:teammate-message|cross-session-message)\b|<task-notification>)/
+const IDLE_RE = /^\s*\{[^\n]*"idle_notification"/
 
 /** Marks a rebuild puts in front of a user text. A real message never starts with one. */
 const HANDLED = '(already handled) '
@@ -286,9 +289,9 @@ const isRebuiltReply = (m: SessionMessage) =>
 const isToolResultOnly = (m: SessionMessage) => m.role === 'user' && (m.toolResults?.length ?? 0) > 0
 /** A teammate report or a subagent completion notice: delegated work, which the person did not see as a message. */
 const isMachineMessage = (m: SessionMessage) =>
-  m.role === 'user' && !isToolResultOnly(m) && (TEAMMATE_RE.test(m.text) || TASK_NOTE_RE.test(m.text))
+  m.role === 'user' && !isToolResultOnly(m) && MACHINE_RE.test(m.text)
 /** A waiting notification: dropped entirely. */
-const isIdleNotification = (m: SessionMessage) => m.role === 'user' && IDLE_RE.test(m.text) && !TEAMMATE_RE.test(m.text)
+const isIdleNotification = (m: SessionMessage) => m.role === 'user' && IDLE_RE.test(m.text)
 const isContinuationSummary = (m: SessionMessage) =>
   m.role === 'user' && m.text.trimStart().startsWith(CONTINUATION_HEAD)
 
@@ -436,7 +439,7 @@ type Piece = {
 }
 
 const kindOf = (role: Piece['role'], text: string): Piece['kind'] =>
-  role === 'user' && (TEAMMATE_RE.test(text) || TASK_NOTE_RE.test(text)) ? 'machine' : 'said'
+  role === 'user' && MACHINE_RE.test(text) ? 'machine' : 'said'
 
 /**
  * The pieces of a message an earlier rebuild wrote, each with the line of its original. 3.x builds

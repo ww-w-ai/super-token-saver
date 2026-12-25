@@ -106,11 +106,80 @@ check("a message stands once however often a compaction wrote it again", times(r
 check("a message the person really sent twice stands twice", times(r.out, '"QUESTION_A"') === 2, `${times(r.out, '"QUESTION_A"')}`);
 check("an old row that is no copy stays", r.out.includes("OLD_BUT_NEW"));
 check("no built message or note is taken for the person's", !/already handled\) |compaction note, not/.test(r.out));
-check("the summary keeps its start only", r.out.includes("SUMMARY") && !r.out.includes("s".repeat(700)));
+check("a compaction's summary is a mark, no message of the person", r.out.includes('System: "[summary of a compaction]"') && !r.out.includes("SUMMARY"));
 r = restore(transcript(compacted), "--before-boundary");
 check("--before-boundary leaves out what follows the last boundary", r.out.includes("ANSWER_B") && !r.out.includes("ANSWER_C"));
 const isCopy = copyFilter();
 check("before the first boundary nothing is a copy", !isCopy(user("x")) && !isCopy(user("x")));
+
+// Builds before 3.9 wrote only pointers, and some versions of Claude Code gave the copies the compaction's own time.
+const LONG = "A long question about the order table and the way its totals are counted, asked once.";
+for (const [name, at] of [["with the time of the original", first[0].timestamp], ["with the time of the compaction", undefined]]) {
+  const row = (r) => (at ? old(r, at) : r);
+  r = restore(transcript([
+    user(LONG), reply("ANSWER_LONG"), boundary(),
+    row(user("This session is being continued from a previous conversation that ran out of context. SUMMARY")),
+    row(user(`[L9] [L1] ${LONG.slice(0, 66)} ... once.`)), row(reply("[L2] ANSWER_LONG", { model: "<synthetic>" })),
+    user("NEW_QUESTION"), user("[L1] typed by the person"), reply("NEW_ANSWER"),
+  ]));
+  check(`a message an older build shortened is left out, ${name}`, times(r.out, "A long question") === 1 && r.out.includes(LONG) && times(r.out, "ANSWER_LONG") === 1);
+  check(`what the person typed after it stays as typed, ${name}`, r.out.includes('User: "[L1] typed by the person"') && r.out.includes("NEW_QUESTION") && r.out.includes("NEW_ANSWER"));
+}
+r = restore(transcript([
+  user("yes"), reply("ONE"), boundary(), user("go on"), old(user("yes")), reply("TWO"),
+]));
+check("behind the first new row nothing is a copy", times(r.out, '"yes"') === 2);
+const forked = [
+  boundary(),
+  old(user("This session is being continued from a previous conversation that ran out of context. SUMMARY_OF_ALL")),
+  old(user("[L1] (already handled) FORK_QUESTION\n\n[L4] (already handled) FORK_SECOND")),
+  old(reply("[L2] FORK_ANSWER\n\n…[3 tool steps omitted]…\n\n[L3] FORK_REPORT", { model: "<synthetic>" })),
+  user("FORK_NEW"), reply("FORK_DONE"),
+];
+r = restore(transcript(forked));
+check("a session forked after a compaction keeps the messages it got, without their marks",
+  r.plain.includes('User: "FORK_QUESTION\n\nFORK_SECOND"') && r.plain.includes('"FORK_ANSWER\n\nFORK_REPORT"') && !/already handled\)|tool steps omitted/.test(r.out));
+check("and its summary, since nothing else tells what was before", /System: "This session is being continued[^"]*SUMMARY_OF_ALL"/.test(r.out));
+
+// ── 2b. what is not the person's, and what only looks like it is not ─────────
+
+const PEER = 'Another Claude session sent a message:\n<teammate-message teammate_id="x">\nPEER_REPORT\n</teammate-message>\n\nThis came from another Claude session, not typed by your user.';
+const MENTION = "Why does <task-notification>a pasted notice</task-notification> show up, and <teammate-message>this</teammate-message>, or <command-name>/x</command-name>?";
+r = restore(transcript([
+  user("start"), user(PEER), user("<task-notification>NOTICE</task-notification>"),
+  { type: "user", timestamp: now(), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "s", content: "" }, { type: "text", text: "Tool loaded." }] } },
+  user("SIDE_PROMPT", { isSidechain: true }), reply("done"), user(MENTION), user("<pasted_content id=\"1\">\nPASTE\n</pasted_content>"),
+]));
+check("reports of other agents, notices, a subagent's rows and tool notes are not the person's", !/PEER_REPORT|Another Claude session|NOTICE|SIDE_PROMPT|Tool loaded/.test(r.out));
+check("a message that only mentions such tags is whole, a paste too", r.out.includes(`User: "${MENTION}"`) && r.out.includes("PASTE"));
+
+// ── 2c. Codex ────────────────────────────────────────────────────────────────
+
+const codexId = "019f0000-0000-7000-8000-00000000c0de";
+const codexDir = path.join(HOME, ".codex", "sessions", "2026", "01", "01");
+fs.mkdirSync(codexDir, { recursive: true });
+const codexFile = path.join(codexDir, `rollout-2026-01-01T00-00-00-${codexId}.jsonl`);
+const item = (payload) => ({ timestamp: now(), type: "response_item", payload });
+const said = (role, text) => item({ type: "message", role, content: [{ type: role === "user" ? "input_text" : "output_text", text }] });
+fs.writeFileSync(codexFile, [
+  { timestamp: now(), type: "session_meta", payload: { id: codexId, cwd: "/tmp/visible-codex", source: "cli" } },
+  said("user", ASK),
+  ...reports.slice(0, 30).flatMap((t) => [said("assistant", t), item({ type: "function_call", name: "shell", arguments: '{"command":"TOOL_INPUT"}' }), item({ type: "function_call_output", output: "TOOL_OUTPUT" })]),
+  { timestamp: now(), type: "compacted", payload: { message: "CODEX_SUMMARY" } },
+  said("user", "after"),
+].map((x) => JSON.stringify(x)).join("\n") + "\n");
+r = restore(codexFile);
+check("Codex: the person's message and all 30 reports of a turn are whole, tool traffic is not there",
+  r.plain.includes(`User: "${ASK}"\n`) && reports.slice(0, 30).every((t) => times(r.plain, `"${t}"\n`) === 1) && !/TOOL_INPUT|TOOL_OUTPUT/.test(r.out));
+check("Codex: each reply names the line of the rollout", r.out.includes('1. [L3] "Report 0') && r.out.includes(codexFile));
+const hook = spawnSync("bash", [path.join(__dirname, "..", "hooks", "s-continue-after-compact.sh")], {
+  env: { ...process.env, HOME, CODEX_HOME: path.join(HOME, ".codex") }, encoding: "utf8",
+  input: JSON.stringify({ source: "compact", session_id: codexId, transcript_path: codexFile }),
+});
+const context = JSON.parse(hook.stdout || "{}").hookSpecificOutput?.additionalContext || "";
+const restoreFile = (context.match(/\/\S+restore\.md/) || [])[0];
+const full = restoreFile && fs.existsSync(restoreFile) ? fs.readFileSync(restoreFile, "utf8") : "";
+check("Codex: the restore after a compaction holds every report whole", full.includes(ASK) && reports.slice(0, 30).every((t) => full.includes(t)), context.slice(0, 200));
 
 // ── 3. the guard and the bound ───────────────────────────────────────────────
 
