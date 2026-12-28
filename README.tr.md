@@ -64,6 +64,12 @@ CC'nin yerleşik git talimatlarından 2.200 gizli token kırpmak için ([ayrınt
 
 ---
 
+## 🗜️ super-compact · Claude Code
+
+Özette önceki yazışmaların tarihleri ve her isteğin durumu görünür. Sonraki mesajlar konuşmada kalır.
+
+---
+
 ## 🧠 Özellik 1: Akıllı Oturum Mimarisi
 
 **Kurun ve maliyet optimize edilmiş çalışma kalıpları otomatik olarak devreye girer.**
@@ -235,7 +241,6 @@ Gerçek prompt metnini, token sayısını ve tam maliyet dökümünü (Input/Out
 
 **O penceredeki oturumların ayrıntılarını açmak için herhangi bir hücreye tıklayın.** O zaman dilimindeki her oturum, maliyet, mesaj sayısı, token dökümü ve her konuşmadan gerçek ilk/son mesajlarla birlikte. En fazla token yakan belirli alışverişleri görmek için "Top Token Conversations"ı genişletin — her giriş prompt metnini, maliyet uyarı etiketlerini ve optimizasyon ipuçlarını gösterir:
 
-![Oturum ayrıntı paneli](docs/images/usage-view-session-drilldown.png)
 
 **Yapay zeka destekli analiz (isteğe bağlı).** `/usage-view`'ı `--no-ai` olmadan çalıştırdığınızda, bir yapay zeka analisti tüm pano verilerinizi okur — API fiyatlandırma referansı dahil — ve yazılı bir rapor üretir: maliyet sürücüleri, anomaliler, optimizasyon önerileri. OS dilinizde otomatik olarak görüntülenir (23 dil, RTL dahil; grafikler/tablolar her zaman LTR kalır):
 

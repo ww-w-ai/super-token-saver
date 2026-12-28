@@ -14,7 +14,7 @@
 #
 # This hook USED to emit an instruction telling the model to run the s-continue skill. That was
 # not enough: the instruction landed in context, said "there is no exception", and was skipped
-# anyway — measured, in a real autonomous run. An instruction the model may decline is not a
+# anyway. An instruction the model may decline is not a
 # guarantee. So the hook now does the restore itself and injects the RESULT. There is nothing
 # left to comply with.
 #
@@ -28,7 +28,7 @@
 # an autonomous run, so it spends tokens: human turns, the model's own replies, teammate messages
 # and subagent completion notices come back verbatim; only tool traffic is left out. The window is
 # "everything since this ledger last appended", not "since the last compaction boundary" — the
-# boundary record is written AFTER this hook runs (measured 112 ms after), and reading it as the
+# boundary record is written AFTER this hook runs, and reading it as the
 # last boundary once handed back the segment before the one that had just been dropped.
 #
 # The restore itself does not fit in a hook's output: Claude Code caps additionalContext at 10,000

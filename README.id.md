@@ -64,6 +64,12 @@ Untuk memangkas 2.200 token tersembunyi dari instruksi git bawaan CC ([detail](#
 
 ---
 
+## 🗜️ super-compact · Claude Code
+
+Ringkasan mencatat tanggal percakapan sebelumnya dan status setiap permintaan. Pesan setelahnya tetap ada dalam percakapan.
+
+---
+
 ## 🧠 Fitur 1: Smart Session Architecture
 
 **Instal dan pola kerja yang dioptimalkan biaya langsung berjalan otomatis.**
@@ -233,7 +239,6 @@ Arahkan kursor ke titik manapun untuk melihat teks prompt sebenarnya, jumlah tok
 
 **Klik sel mana pun untuk menelusuri sesi jendela tersebut.** Setiap sesi dalam slot waktu tersebut, dengan biaya, jumlah pesan, rincian token, dan pesan pertama/terakhir aktual dari setiap percakapan. Perluas "Top Token Conversations" untuk melihat pertukaran spesifik mana yang paling banyak dibakar — setiap entri menampilkan teks prompt, tag peringatan biaya, dan petunjuk optimasi:
 
-![Panel detail sesi](docs/images/usage-view-session-drilldown.png)
 
 **Analisis bertenaga AI (opsional).** Saat Anda menjalankan `/usage-view` tanpa `--no-ai`, analis AI membaca seluruh data dasbor Anda — dengan referensi harga API yang sudah tertanam — dan menghasilkan laporan tertulis: pendorong biaya, anomali, rekomendasi optimasi. Ditampilkan dalam bahasa OS Anda secara otomatis (23 bahasa, termasuk RTL; bagan/tabel selalu LTR):
 

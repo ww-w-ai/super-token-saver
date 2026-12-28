@@ -65,6 +65,12 @@ Om 2.200 verborgen tokens te verwijderen uit de ingebouwde git-instructies van C
 ---
 
 
+## 🗜️ super-compact · Claude Code
+
+De samenvatting vermeldt de datum van eerdere berichten en de status van elk verzoek. Latere berichten blijven in het gesprek.
+
+---
+
 ## 🧠 Functie 1: Slimme sessiearchitectuur
 
 **Installeer het en kostengeoptimaliseerde werkpatronen treden automatisch in werking.**
@@ -243,7 +249,6 @@ Beweeg de muis over een stip om de werkelijke prompttekst, het aantal tokens en 
 
 **Klik op een cel om in te zoomen op de sessies van dat venster.** Elke sessie in dat tijdvak, met kosten, berichtenaantal, tokenopstelling en de werkelijke eerste/laatste berichten van elk gesprek. Vouw "Top Token Conversations" uit om te zien welke specifieke uitwisselingen het meest verbrandden — elk item toont de prompttekst, kostenwaarschuwingstags en optimalisatiehints:
 
-![Sessiedetailpaneel](docs/images/usage-view-session-drilldown.png)
 
 **AI-analyse (optioneel).** Wanneer je `/usage-view` uitvoert zonder `--no-ai`, leest een AI-analist al je dashboardgegevens — met ingebouwde API-prijsreferentie — en maakt een geschreven rapport: kostendriver, anomalieën, optimalisatieaanbevelingen. Automatisch weergegeven in de taal van je besturingssysteem (23 talen, RTL inbegrepen; grafieken/tabellen blijven altijd LTR):
 

@@ -5,24 +5,9 @@ does not, and it is a deliberate stop rather than a task.
 
 ## What Codex actually records
 
-Verified against a real rollout, `~/.codex/sessions/2026/08/25/rollout-…-01a035f9….jsonl`.
-Every turn emits an `event_msg` row of type `token_count`:
-
-```json
-{"type":"token_count",
- "info":{"total_token_usage":{"input_tokens":23570,"cached_input_tokens":6912,
-          "cache_write_input_tokens":0,"output_tokens":154,
-          "reasoning_output_tokens":0,"total_tokens":23724},
-         "last_token_usage":{…same shape…},
-         "model_context_window":828400},
- "rate_limits":{"limit_id":"codex","primary":{"used_percent":87.0,
-          "window_minutes":10080,"resets_at":1788160471},
-          "secondary":null,"credits":{…},"plan_type":"prolite",
-          "rate_limit_reached_type":null}}
-```
-
-The model id is not in that row — it is on the `turn_context` row (`"model":"gpt-5.6-sol"`), which
-also carries `cwd`, `approval_policy` and `sandbox_policy`.
+An `event_msg` with type `token_count` reports cumulative and last-turn token usage under `info`.
+The `rate_limits` lanes report `used_percent`, `window_minutes` and `resets_at`. Read the model,
+working directory and permission settings from `turn_context`.
 
 **This is more than Claude Code gives us, not less.** Claude Code makes the plugin reconstruct a
 window from token counts and pricing; Codex states the used percentage and the reset instant
@@ -40,22 +25,12 @@ Codex reports each limit's used percent, window length and reset time, but not h
 percent is — so there is still something to crowd-source. `report-limit --host codex`
 (`scripts/lib/report-limit-codex.js`) pairs every recorded window with the tokens spent inside it and
 submits it to the same Discussion. Windows are read from `summary.rateLimitSamples`, never inferred;
-the window length is data per sample (observed: `codex` primary 7 days, `codex_bengalfox` 5 hours and
-7 days; plans `prolite` and `pro`). Rules are in `CLAUDE.md`; the test is
-`scripts/test-report-limit-codex.js`.
+the window length comes from each sample. See `scripts/test-report-limit-codex.js`.
 
 ## 3. `setup-statusline` → research, not a port
 
-Codex already has a status line, and it is configured, not scripted. From `~/.codex/config.toml`:
-
-```toml
-status_line = ["model-with-reasoning", "context-used", "five-hour-limit", "git-branch", "task-progress", "context-window-size", "weekly-limit"]
-status_line_use_colors = true
-```
-
-Those segment names appear in the Codex binary as a fixed set, and `status_line` /
-`status_line_use_colors` are keys of the TUI config struct. Claude Code's status line runs an
-arbitrary command; nothing found so far says Codex will run one.
+Codex configures fixed status-line segments through `status_line` and `status_line_use_colors`.
+The Claude Code integration requires the host to run an arbitrary command.
 
 **Research question, in order:**
 

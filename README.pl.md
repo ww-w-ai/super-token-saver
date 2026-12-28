@@ -64,6 +64,12 @@ Aby przyciąć 2200 ukrytych tokenów z wbudowanych instrukcji git CC ([szczegó
 
 ---
 
+## 🗜️ super-compact · Claude Code
+
+Podsumowanie zawiera daty wcześniejszych wypowiedzi i stan każdej prośby. Późniejsze wiadomości pozostają w rozmowie.
+
+---
+
 ## 🧠 Funkcja 1: Inteligentna architektura sesji
 
 **Zainstaluj i automatycznie uruchamiają się wzorce pracy zoptymalizowane pod kątem kosztów.**
@@ -242,7 +248,6 @@ Najedź na dowolną kropkę, aby zobaczyć rzeczywisty tekst promptu, liczbę to
 
 **Kliknij dowolną komórkę, aby wejść w szczegóły sesji w tym oknie.** Każda sesja w tym przedziale czasowym, z kosztami, liczbą wiadomości, podziałem tokenów i rzeczywistymi pierwszymi/ostatnimi wiadomościami z każdej rozmowy. Rozwiń „Top Token Conversations", aby zobaczyć, które konkretne wymiany spaliły najwięcej — każdy wpis pokazuje tekst promptu, tagi alertów kosztów i wskazówki optymalizacyjne:
 
-![Panel szczegółów sesji](docs/images/usage-view-session-drilldown.png)
 
 **Analiza oparta na AI (opcjonalnie).** Gdy uruchamiasz `/usage-view` bez `--no-ai`, analityk AI czyta wszystkie dane Twojego panelu — z wbudowanym odniesieniem do cen API — i tworzy pisemny raport: czynniki kosztu, anomalie, zalecenia optymalizacyjne. Wyświetlany automatycznie w języku Twojego systemu operacyjnego (23 języki, z RTL włącznie; wykresy/tabele zawsze pozostają LTR):
 

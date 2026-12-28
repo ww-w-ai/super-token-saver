@@ -64,6 +64,12 @@ Um 2.200 versteckte Tokens aus CCs eingebauten Git-Anweisungen zu entfernen ([De
 
 ---
 
+## 🗜️ super-compact · Claude Code
+
+Frühere Beiträge erscheinen mit Datum und Bearbeitungsstand in der Zusammenfassung. Neuere Nachrichten bleiben im Gespräch.
+
+---
+
 ## 🧠 Funktion 1: Smart Session Architecture
 
 **Installier es, und kostenoptimierte Arbeitsmuster greifen automatisch.**
@@ -239,7 +245,6 @@ Max-Plan-Nutzer erreichen das Rate-Limit und fragen sich warum. API-Nutzer öffn
 
 **Auf eine Zelle klicken, um die Sessions dieses Fensters aufzuschlüsseln.** Jede Session in diesem Zeitslot, mit Kosten, Nachrichtenanzahl, Token-Aufschlüsselung und den tatsächlichen ersten/letzten Nachrichten jedes Gesprächs. „Top Token Conversations" ausklappen, um zu sehen, welche spezifischen Austausche am meisten verbrannt haben — jeder Eintrag zeigt den Prompt-Text, Kosten-Alert-Tags und Optimierungshinweise:
 
-![Session-Detailbereich](docs/images/usage-view-session-drilldown.png)
 
 **KI-gestützte Analyse (optional).** Wenn du `/usage-view` ohne `--no-ai` ausführst, liest ein KI-Analyst deine vollständigen Dashboard-Daten — mit eingebettetem API-Preisreferenz — und erstellt einen schriftlichen Bericht: Kostentreiber, Anomalien, Optimierungsempfehlungen. Automatisch in deiner OS-Sprache angezeigt (23 Sprachen, RTL inklusive; Diagramme/Tabellen bleiben immer LTR):
 

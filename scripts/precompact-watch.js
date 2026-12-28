@@ -39,7 +39,7 @@ const hostPaths = require("./lib/host-paths.js");
 
 /**
  * The summary is prepared when the tokens left to the threshold fall to 10% of it or to 30,000, whichever
- * is more (the owner's rule), but never under half of the threshold, so that a very small window does not
+ * is more, but never under half of the threshold, so that a very small window does not
  * start right after a compaction.
  */
 const ARM_LEAD_FRACTION = 0.1;
@@ -302,8 +302,7 @@ function autoCompactThreshold({ env, settings, model }) {
 // The engine's `auto` covers a prompt refused as too long as well as the threshold, so a model can
 // compact under the threshold this script computes. The point such a compaction ran at is recorded
 // per model and caps the computed threshold from then on. Idle compaction records `auto` too and is
-// left out by its quiet time: the two compactions first taken for an early limit (claude-opus-4-8 at
-// 242,405 and 434,694 against 517,000) both started about 53 minutes after the last request.
+// ignored because the quiet interval tells us nothing about the threshold.
 
 /**
  * How long the conversation had been quiet when the boundary's compaction started: from the last

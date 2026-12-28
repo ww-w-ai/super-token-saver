@@ -29,9 +29,8 @@
  * Claude Code writes one assistant row per content block, so one message may own several rows.
  *
  * `rows` and `queued` hold only what stands after the last compaction boundary: a compaction writes the whole conversation it leaves
- * again behind its boundary, so every live message has a row there. The whole file was printed once; at
- * 134,000 lines that was 7.7 MiB, over the 4 MiB a hook may read from a process, and the module went
- * without pointers and without the prepared summary.
+ * again behind its boundary, so every live message has a row there. Returning every span can exceed
+ * the hook's 4 MiB process output limit and lose the pointers needed for prepared summaries.
  *
  * Exit 1 with a message on stderr when the transcript cannot be found or read.
  */
@@ -158,10 +157,8 @@ function exchangesIn(feed, isMidFile, boundaryLine) {
 
 /**
  * The rows behind the last compaction boundary, and the last exchanges of the whole file. Only the newest
- * spans are parsed: parsing every row of a 338 MB transcript took 2.8 s of a swap. When they hold too few
- * exchanges, as after hours of work without a word of the person, the file is read a second time. Lines are split on the newline byte alone, as coveredLine is counted
- * (precompact-prepare.js) and as sed and an editor count; readline also splits on U+2028, which JSON
- * leaves unescaped, and its numbers ran 16 lines ahead in one real transcript.
+ * spans are parsed first. Read the whole file when they hold too few exchanges. Split on newline
+ * bytes to match coveredLine and editor line numbers. U+2028 can appear unescaped in JSON.
  */
 function readRows(file, coveredLine = Infinity) {
   /** The lines of the newest spans, each from its boundary on. */

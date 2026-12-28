@@ -64,6 +64,12 @@ Para eliminar 2.200 tokens ocultos de las instrucciones git integradas de CC ([d
 
 ---
 
+## 🗜️ super-compact · Claude Code
+
+El resumen incluye los intercambios anteriores con su fecha y el estado de cada solicitud. Los mensajes posteriores siguen en la conversación.
+
+---
+
 ## 🧠 Función 1: Smart Session Architecture
 
 **Instálalo y los patrones de trabajo optimizados en costos se activan automáticamente.**
@@ -233,7 +239,6 @@ Pasa el cursor sobre cualquier punto para ver el texto real del prompt, el recue
 
 **Haz clic en cualquier celda para profundizar en las sesiones de esa ventana.** Cada sesión en ese intervalo de tiempo, con costo, recuento de mensajes, desglose de tokens y los primeros/últimos mensajes reales de cada conversación. Expande "Top Token Conversations" para ver qué intercambios específicos quemaron más — cada entrada muestra el texto del prompt, etiquetas de alerta de costo y sugerencias de optimización:
 
-![Panel de detalles de la sesión](docs/images/usage-view-session-drilldown.png)
 
 **Análisis impulsado por IA (opcional).** Cuando ejecutas `/usage-view` sin `--no-ai`, un analista de IA lee todos tus datos del panel — con referencia de precios de la API incorporada — y produce un informe escrito: factores de costo, anomalías, recomendaciones de optimización. Se muestra automáticamente en el idioma de tu sistema operativo (23 idiomas, RTL incluido; los gráficos/tablas siempre permanecen en LTR):
 

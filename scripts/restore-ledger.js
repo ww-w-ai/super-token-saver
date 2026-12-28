@@ -12,16 +12,11 @@
  * path: unattended, after auto-compact, during an autonomous run. Both keep what the person saw whole
  * (lib/visible-text.js); this one also keeps what the agents reported, or the run loses its thread.
  *
- * What an autonomous stretch actually consists of, measured on one 9-hour compaction segment:
- * 7 human turns (14 KB), 58 assistant replies (16 KB), 20 teammate messages (54 KB), 7 subagent
- * completion notices (3 KB), and 244 tool calls with their results. compact.txt drops the
- * teammate messages and notices as machine noise. This path keeps all of it verbatim and
- * drops only the tool traffic, which is what compaction exists to shed.
+ * Keep teammate reports and completion notices so an autonomous task can resume. Drop tool traffic.
  *
  * Why no compaction boundary is required: the boundary record is written by Claude Code AFTER the
- * SessionStart(compact) hook runs — measured 112 ms after, and the hook read the file before it
- * landed, took the previous boundary as the last one, and handed back the wrong segment. So the
- * window is not "since the last boundary". It is "since the cursor": the line this ledger last
+ * SessionStart(compact) hook runs. Reading the latest boundary would pick the previous segment.
+ * The window therefore starts at the cursor, the line this ledger last
  * appended up to. On the first compaction that is the top of the transcript. The boundary, when
  * present, is only rendered as a visible marker.
  *

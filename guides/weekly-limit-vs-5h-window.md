@@ -77,7 +77,7 @@ The metric is **the rise in 5-hour % within one 5-hour window, divided by the ri
 
 ### Picking the account
 
-Every row carries the weekly reset time, which identifies the account. This account's reset time moved from 23:00 UTC to 06:00 UTC at the 4/23 all-subscriber reset; we selected its rows by the reset time before and after that date.
+Group rows by account and split each series at resets.
 
 ---
 
@@ -112,31 +112,28 @@ Products outside Claude Code changed too: Claude Design token limits doubled (5/
 
 ## 3. Global resets
 
-In 2026, @ClaudeDevs announced 12 limit resets, or 13 counting the 9/22 "use it whenever you choose" reset. We also list when this account's weekly % dropped to near zero mid-week. Rows are logged only during use, so the time we see the drop is later than the actual reset.
+In 2026, @ClaudeDevs announced 12 limit resets, or 13 counting the 9/22 "use it whenever you choose" reset.
 
-| Date (UTC) | What happened | Source | This account |
-|---|---|---|---|
-| 04-16 20:02 | Reset after fixing a bug in how Opus 4.7 long-context requests counted against limits | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2044868953206612154) | — |
-| 04-23 21:15 | All-subscriber reset alongside the Claude Code quality postmortem | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2047371123185287223), [Postmortem](https://www.anthropic.com/engineering/april-23-postmortem) | reset time changed |
-| 04-27 | — | — | 36% → 0% (between 07:22 and 15:20) |
-| 05-06 16:20 | Reset alongside the 5-hour doubling | [Reddit](https://www.reddit.com/r/ClaudeAI/comments/1t5hxcs/did_claude_just_double_usage_limits_for_everyone) (the official posts don't mention a reset) | — |
-| 05-15 18:00 | All-user reset | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2055347539923308703) | — |
-| 06-01 17:35 | Pro and Max reset after fixing a bug that spawned too many parallel subagents | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2061501787769893055) | 65% → 6% |
-| 06-09 21:48 | All-user reset on Fable 5 launch day | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2064464557951852643) | 76% → 0% |
-| 06-13 02:24 | All-user reset | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2065621176735646006) | — |
-| 06-19 02:50 | Reset for affected users after a bug showed a wrong weekly limit (about 3% of users) | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2067802163498352929) | — |
-| 06-20 00:05 | All-user reset across all plans | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2068122937308426676) | — |
-| 07-01 21:16 | All-user reset as Fable 5 returned | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2072429181565288665) | 64% → 3% |
-| 07-09 18:01 | All-user reset | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2075279141352706215) | — |
-| 07-16 03:58 | All-user reset | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2077603834453770467) | — |
-| 07-29 | — | — | 98% → 5% (between 7/28 08:53 and 7/29 06:47) |
-| 09-01 18:35 | All-user reset with the Fable 5.1 launch | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2094856679250919746) | 76% → 0% |
-| 09-02 | `/limit-reset` appears: resets the 5-hour limit only, once a week | [Reddit](https://www.reddit.com/r/ClaudeAI/comments/1w5r094/this_is_new_limitreset_resets_your_session_limit) | — |
-| 09-04 20:00 | Global reset; many Pro users report not getting it | [Reddit](https://www.reddit.com/r/ClaudeAI/comments/1w7ffob/we_got_a_limits_reset) | 7% → 0% |
-| 09-22 | One reset to use any time until 10/22 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2102438803013333469) | used on 9/27 |
+| Date (UTC) | What happened | Source |
+|---|---|---|
+| 04-16 20:02 | Reset after fixing a bug in how Opus 4.7 long-context requests counted against limits | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2044868953206612154) |
+| 04-23 21:15 | All-subscriber reset alongside the Claude Code quality postmortem | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2047371123185287223), [Postmortem](https://www.anthropic.com/engineering/april-23-postmortem) |
+| 05-06 16:20 | Reset alongside the 5-hour doubling | [Reddit](https://www.reddit.com/r/ClaudeAI/comments/1t5hxcs/did_claude_just_double_usage_limits_for_everyone) (the official posts don't mention a reset) |
+| 05-15 18:00 | All-user reset | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2055347539923308703) |
+| 06-01 17:35 | Pro and Max reset after fixing a bug that spawned too many parallel subagents | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2061501787769893055) |
+| 06-09 21:48 | All-user reset on Fable 5 launch day | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2064464557951852643) |
+| 06-13 02:24 | All-user reset | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2065621176735646006) |
+| 06-19 02:50 | Reset for affected users after a bug showed a wrong weekly limit (about 3% of users) | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2067802163498352929) |
+| 06-20 00:05 | All-user reset across all plans | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2068122937308426676) |
+| 07-01 21:16 | All-user reset as Fable 5 returned | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2072429181565288665) |
+| 07-09 18:01 | All-user reset | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2075279141352706215) |
+| 07-16 03:58 | All-user reset | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2077603834453770467) |
+| 09-01 18:35 | All-user reset with the Fable 5.1 launch | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2094856679250919746) |
+| 09-02 | `/limit-reset` appears: resets the 5-hour limit only, once a week | [Reddit](https://www.reddit.com/r/ClaudeAI/comments/1w5r094/this_is_new_limitreset_resets_your_session_limit) |
+| 09-04 20:00 | Global reset; many Pro users report not getting it | [Reddit](https://www.reddit.com/r/ClaudeAI/comments/1w7ffob/we_got_a_limits_reset) |
+| 09-22 | One reset to use any time until 10/22 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2102438803013333469) |
 
 - Global resets clustered around model launches and bug fixes: seven from 6/1 to 7/16, then none until 9/1.
-- Two mid-week resets appear only in this account's data (4/27, 7/29). We could not find the cause. Several users reported their per-account reset time shifting in mid-to-late April.
 
 ---
 

@@ -212,7 +212,7 @@ describe('history inside the summary', () => {
   test('only a message of more than 16,000 characters is cut, never through a surrogate pair', async () => {
     const msgs = working()
     const anchor = msgs.length - 2
-    const of = (text: string) => assemble(msgs, { text: 'S', source: 'prepared', anchor, coveredLine: 9 + 2 * anchor }, {}, pointer(msgs, [], { exchanges: [{ person: [{ line: 1, text }] }]  }))[0]!.text
+    const of = (text: string) => assemble(msgs, { text: 'S', source: 'prepared', anchor, coveredLine: 9 + 2 * anchor }, {}, pointer(msgs, [], { exchanges: [{ person: [{ line: 1, text }] }] }))[0]!.text
     expect(of('a'.repeat(15_900)).includes('a'.repeat(15_900))).toBe(true)
     expect(of('a'.repeat(40_000)).includes('a'.repeat(11_000) + '..[25000 chars omitted]..' + 'a'.repeat(4_000))).toBe(true)
     const guarded = of('x'.repeat(10_999) + '😀' + 'y'.repeat(20_000))
@@ -351,7 +351,7 @@ describe('the compaction as the engine calls it', () => {
     const msgs = conversation()
     const { prompts, limits } = engine(on, m => ({ stdout: rowsOf(m), isStdoutTruncated: false }), msgs, { isPrepared: false })
     await $.session.compact({ trigger: 'manual', messages: msgs })
-    // real summaries took up to 16,100 tokens: the limit leaves room for the last item, the work in flight.
+    // Reserve room for the final work-in-flight section.
     expect(limits).toEqual([32_000])
     const prompt = prompts[0]!
     expect(prompt.includes('[L13] (sent while you worked) sent in between')).toBe(true)

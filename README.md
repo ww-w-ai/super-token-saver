@@ -77,7 +77,7 @@ A background fork prepares a summary as you approach Claude Code's auto-compact 
 
 Earlier exchanges appear inside the summary as dated history with transcript line numbers. You can see what you asked and which requests are still open. The plugin keeps the covered exchanges since the previous compaction, reaching back for at least five when available. It fits the newest whole exchanges into up to 20,000 estimated tokens, less in small windows, and points to the lines it left out.
 
-The summary carries into the next session through `/s-continue`. Codex sessions are handled the same way through after-compact restore. It's automatic, needs zero configuration, and falls back to Claude Code's own compaction if anything goes wrong.
+The summary carries into the next session through `/s-continue`. Codex uses its after-compact restore for prepared summaries. It's automatic, needs zero configuration, and falls back to Claude Code's own compaction if anything goes wrong.
 
 ---
 

@@ -6,7 +6,7 @@
  * never touches the user's cache tree. It pins the four properties the path exists for:
  *
  *   1. The window is cursor-based, not boundary-based. The hook runs before Claude Code writes
- *      the compact_boundary record (measured 112 ms before), so a boundary-anchored window handed
+ *      the compact_boundary record, so a boundary-anchored window handed
  *      back the segment before the one just dropped. Here the boundary is deliberately absent
  *      from the transcript at hook time, and the restore must still cover up to the last line.
  *   2. What is kept verbatim in the newest segment: human turns, assistant text, teammate

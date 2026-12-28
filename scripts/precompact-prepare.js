@@ -47,8 +47,7 @@ function countLines(file) {
 /**
  * Splits the fork's reply at its closing LAST SEEN line; undefined when it does not close with one. The
  * line copies the first 80 characters of a message, line breaks included, so it may run over several
- * lines: asking for a single line threw away 36 of 122 good summaries of one session, each a second
- * request and another 100 s. A longer rest means the words stand inside the summary, which goes on.
+ * lines. A longer rest means the words stand inside the summary.
  */
 function splitReply(text) {
   const reply = String(text ?? "").trimEnd();
@@ -101,8 +100,7 @@ const spawnOptions = (cwd) => ({ cwd, env: process.env, encoding: "utf8", timeou
 
 /**
  * The fork's own settings. verbose turns `--output-format json` into an array of events. Hooks
- * fire in the fork as in the session; measured, a SessionStart injection there cut the cache read
- * from 92K to 40.8K tokens.
+ * can inject extra context and invalidate the cache prefix.
  */
 const FORK_SETTINGS = JSON.stringify({ verbose: false, disableAllHooks: true });
 

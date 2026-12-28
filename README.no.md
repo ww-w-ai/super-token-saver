@@ -64,6 +64,12 @@ For å trimme 2 200 skjulte tokens fra CC-ens innebygde git-instruksjoner ([deta
 
 ---
 
+## 🗜️ super-compact · Claude Code
+
+Sammendraget viser datoen for tidligere meldinger og status for hver forespørsel. Senere meldinger blir stående i samtalen.
+
+---
+
 ## 🧠 Funksjon 1: Smart øktarkitektur
 
 **Installer det og kostnadsoptimaliserte arbeidsmønstre trer i kraft automatisk.**
@@ -241,7 +247,6 @@ Hold musepekeren over et punkt for å se den faktiske promptteksten, tokenantall
 
 **Klikk på en celle for å gå inn på det vinduets økter.** Hver økt i den tidsluka, med kostnad, meldingsantall, tokenfordeling og de faktiske første/siste meldingene fra hver samtale. Utvid "Top Token Conversations" for å se hvilke spesifikke utvekslinger som brente mest — hvert oppføring viser promptteksten, kostnadsvarselkoder og optimaliseringstips:
 
-![Øktdetalj-panel](docs/images/usage-view-session-drilldown.png)
 
 **AI-drevet analyse (valgfritt).** Når du kjører `/usage-view` uten `--no-ai`, leser en AI-analytiker alle dashborddata dine — med innebygd API-prisereferanse — og produserer en skriftlig rapport: kostnadsdrivere, anomalier, optimaliseringsanbefalinger. Vises automatisk på OS-språket ditt (23 språk, RTL inkludert; diagrammer/tabeller forblir alltid LTR):
 

@@ -64,6 +64,12 @@ Hoạt động tự động sau khi cài đặt. Không cần cấu hình. Yêu 
 
 ---
 
+## 🗜️ super-compact · Claude Code
+
+Bản tóm tắt ghi ngày của các trao đổi trước và trạng thái của từng yêu cầu. Các tin nhắn sau đó vẫn ở trong cuộc trò chuyện.
+
+---
+
 ## 🧠 Tính năng 1: Smart Session Architecture
 
 **Cài đặt xong và các mẫu làm việc tối ưu chi phí được kích hoạt tự động.**
@@ -232,7 +238,6 @@ Di chuột vào bất kỳ chấm nào để xem văn bản prompt thực tế, 
 
 **Nhấp vào bất kỳ ô nào để xem chi tiết các phiên trong cửa sổ đó.** Mỗi phiên trong khoảng thời gian đó, với chi phí, số tin nhắn, phân tích token, và các tin nhắn đầu/cuối thực tế từ mỗi cuộc trò chuyện. Mở rộng "Top Token Conversations" để xem những trao đổi cụ thể nào đốt nhiều nhất — mỗi mục hiển thị văn bản prompt, thẻ cảnh báo chi phí, và gợi ý tối ưu:
 
-![Bảng chi tiết phiên](docs/images/usage-view-session-drilldown.png)
 
 **Phân tích bằng AI (tùy chọn).** Khi bạn chạy `/usage-view` mà không có `--no-ai`, một nhà phân tích AI đọc toàn bộ dữ liệu bảng điều khiển của bạn — với tham chiếu giá API tích hợp — và tạo ra báo cáo bằng văn bản: nguyên nhân chi phí, bất thường, khuyến nghị tối ưu. Hiển thị bằng ngôn ngữ hệ điều hành của bạn tự động (23 ngôn ngữ, bao gồm RTL; biểu đồ/bảng luôn ở chế độ LTR):
 

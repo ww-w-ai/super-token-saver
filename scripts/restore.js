@@ -8,8 +8,7 @@
  * (ledger-backed) and lives in restore-ledger.js; both follow the rule in lib/visible-text.js.
  *
  * What the person saw comes back whole: their messages and every reply, the reports in the middle of a
- * long turn included. A session can hold more visible text than a context window (measured: about a
- * million tokens in one of 88 compactions), so there is a bound, LIMITS.restore: the newest messages
+ * long turn included. LIMITS.restore bounds the text when it exceeds the context window: newest messages
  * whole, then the start of older ones, then none, and the text says how many. Each keeps its [L{n}].
  *
  * Usage:
@@ -43,9 +42,7 @@ const TURN_TEXT = 300;
  *
  * It is anchored to the header line and to the System role on purpose. Matching
  * the marker anywhere in a block finds every turn that merely TALKS about
- * compaction, and a session about this feature is full of them — measured, the
- * unanchored form picked a user message as the last boundary and cut away
- * nothing.
+ * compaction, which could cut away the wrong segment.
  */
 const BOUNDARY = /^\[Session:[^\]]*\][^ ]* System: "\[(auto|manual)-compact boundary\]"\s*$/;
 

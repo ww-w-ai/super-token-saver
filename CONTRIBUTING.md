@@ -39,7 +39,7 @@ No linter is configured. Follow the patterns you see in existing code. Keep thin
 
 ## Reporting Bugs
 
-Open a [GitHub Issue](../../issues) with:
+Open a [GitHub Issue](https://github.com/ww-w-ai/super-token-saver/issues) with:
 
 - Your Claude Code version
 - Your OS

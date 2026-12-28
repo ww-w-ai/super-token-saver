@@ -72,7 +72,7 @@ const IMMEDIATE_TAIL_FRACTION = 0.05
 const IMMEDIATE_TIMEOUT_MS = 5 * 60_000
 /** A summary request refused as too long is split in two, at most this many levels deep. */
 const IMMEDIATE_MAX_SPLITS = 3
-/** Well over the 13,500 to 16,100 tokens real summaries take: a cut one loses its last item, the work in flight. */
+/** Leave room for the last section, which describes work in progress. */
 const IMMEDIATE_MAX_TOKENS = 32_000
 /** The summary instruction, shared with scripts/precompact-prepare.js. */
 const PROMPT_FILE = 'scripts/super-compact-prompt.txt'
@@ -128,10 +128,8 @@ const PRECOMPUTE_DECLINED = 'super-compact prepares its own summary'
 // ───────────────────────────── text measures ─────────────────────────────
 
 /**
- * Measured with count_tokens (claude-sonnet-5-5) on 3,975 texts of one real session, by kind: user
- * text, replies, tool inputs and tool results all came out at ~2.1 ASCII chars per token and ~1.35
- * tokens per other char (Korean, accents, symbols), 21–43% non-ASCII. The earlier 4 chars and 1.5 chars
- * counted every kind at 1.8–2.0× too few, so every cap here held about twice what it said.
+ * Estimate mixed scripts and tool output with separate weights for ASCII and other characters.
+ * A flat four characters per token undercounts dense text.
  */
 const ASCII_CHARS_PER_TOKEN = 2.1
 const OTHER_TOKENS_PER_CHAR = 1.35
@@ -387,8 +385,7 @@ const lineFrom = (lines: readonly (number | undefined)[], from: number) => lines
 /**
  * The messages the person sent while the assistant worked that neither the summary nor the engine brings
  * back: behind coveredLine, before the first verbatim message. The engine writes such an attachment again
- * by itself when it stands behind that message, and never one before it (measured over 88 compactions of
- * one session: 8 of 8 and 0 of 115).
+ * by itself when it stands behind that message and skips earlier attachments.
  */
 function sentBeforeVerbatim(transcript: TranscriptPointer | undefined, coveredLine: number | undefined, firstLine: number): Said[] {
   if (coveredLine === undefined) return []

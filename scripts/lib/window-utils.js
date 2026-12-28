@@ -75,7 +75,7 @@ function mergeWindows(windowStarts, windowDuration = FIVE_HOURS_S) {
 /**
  * Windows that never overlap: each runs until the earlier of its own end and the next start.
  * A limit can reset before its scheduled time; the new window then takes over, and merging the
- * two would make one span hold both windows' usage (measured: 9.5 h under one 5h label).
+ * two would make one span hold both windows' usage.
  * @returns {{start: number, end: number}[]} sorted, disjoint
  */
 function splitWindows(windowStarts, windowDuration = FIVE_HOURS_S) {
