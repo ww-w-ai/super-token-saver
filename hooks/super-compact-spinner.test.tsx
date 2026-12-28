@@ -1,3 +1,4 @@
+import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import { STALE_HOOKS_LABEL } from './super-compact'
 
@@ -11,7 +12,7 @@ const SPINNER = {
 const props = (message: string | null) => ({ word: 'Sauteing', message, suffix: '…', mode: 'responding' as const })
 
 /** The engine stand-in beneath the module: it draws the `message` it is handed, or the word. */
-function engineDrawsMessageOrWord(on: Parameters<Parameters<typeof test>[1]>[1]) {
+function engineDrawsMessageOrWord(on: On) {
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
     if (e.component !== 'Spinner') return <Text>other</Text>

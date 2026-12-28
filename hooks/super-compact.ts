@@ -51,8 +51,8 @@ const HISTORY_TOKENS = 20_000
 const HISTORY_SHARE = 0.1
 const MAX_REBUILT_SHARE = 0.75
 /**
- * A message of those exchanges comes back whole. Only one over `over` characters (a pasted log, a whole
- * file) keeps its start and end. The numbers live in scripts/lib/visible-limits.js, which /s-continue reads too.
+ * Apply the shared per-message guard before fitting the newest exchange to the remaining budget.
+ * /s-continue reads the same limits from scripts/lib/visible-limits.js.
  */
 const { tooLong: TOO_LONG } = (
   globalThis as unknown as { superTokenSaverVisibleLimits: { tooLong: { over: number; head: number; tail: number } } }

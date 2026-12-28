@@ -6,7 +6,7 @@ import { alignLines, anchorFromCovered, assemble, estimateTokens, withQueued, ty
  * Covered history belongs inside the summary. Only uncovered messages stay live.
  */
 
-const THRESHOLD = 370_000
+const THRESHOLD: number = 370_000
 
 /** The engine stamps a handle on every message it hands over, the ones an earlier rebuild made included. */
 let handles = 0
