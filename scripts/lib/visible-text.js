@@ -97,15 +97,17 @@ const headKey = (role, text) => `${role}\u0000${text.replace(/\s+/g, " ").trim()
  * alone: it stands among the copies, and has neither the flag of an API error nor the `msg_` id of a turn
  * the host closed without a reply.
  *
+ * `originalLine` points to the matching source when the caller supplies transcript line numbers.
  * `isMidFile`: the reading starts at a boundary with originals before it, which this filter has not seen.
  * Every boundary in the window may repeat those originals. A full read resolves forks.
  */
 function copyFilter({ isMidFile = false } = {}) {
-  const seen = new Set();
-  const heads = new Set();
+  const seen = new Map();
+  const heads = new Map();
   let boundaryTs = "";
   let behind = false;
-  const filter = (obj) => {
+  const filter = (obj, line) => {
+    filter.originalLine = undefined;
     filter.record = obj;
     filter.isPlainReply = false;
     if (isBoundary(obj)) {
@@ -134,8 +136,12 @@ function copyFilter({ isMidFile = false } = {}) {
     } else if (behind && !obj.isMeta && !text.startsWith(SUMMARY_HEAD)) {
       behind = false;
     }
-    seen.add(key);
-    heads.add(head);
+    if (copy) {
+      const ref = built && /^\[L(\d+)\] /.exec(text);
+      filter.originalLine = ref ? Number(ref[1]) : seen.get(key) ?? heads.get(head);
+    }
+    seen.set(key, copy ? filter.originalLine : line);
+    if (!copy) heads.set(head, line);
     return copy;
   };
   return filter;

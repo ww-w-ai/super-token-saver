@@ -110,6 +110,11 @@ const copiedRows = JSON.parse(run([EX_SID, CWD]).out).exchanges;
 check("live copies point back to originals by line marker or preserved timestamp",
   copiedRows[0].person[0].liveLine === 7 && copiedRows[0].answer.liveLine === 8 &&
   copiedRows[1].person[0].liveLine === 9 && copiedRows[1].answer.liveLine === 10);
+same("an unnumbered rebuild at compaction time has one source", [
+  q1, a1, ...compaction([]), person("(already handled) q1"), text("s", "to q1", "<synthetic>"),
+], ["1:q1=>2:to q1"]);
+check("an unnumbered marked copy with a new timestamp still links to the source",
+  JSON.parse(run([EX_SID, CWD]).out).exchanges[0].person[0].liveLine === 5);
 const autonomous = (n) => Array.from({ length: n }, (_, i) => [...compaction(copies), text(`w${i}`, `report ${i}`)]).flat();
 same("they are found across many compactions without a word of the person", [...old, ...autonomous(7)], ["1:q1=>2:to q1", "3:q2=>4:to q2"]);
 const many = Array.from({ length: 6 }, (_, i) => [person(`n${i}`), text(`m${i}`, `to n${i}`)]).flat();
@@ -123,6 +128,11 @@ check("new live exchanges do not displace covered ones", beforeLate.exchanges[0]
 
 const across = exchangesFor([person("before"), ...compaction([]), person("follow up"), text("end", "done"), ...many]);
 check("a follow-up in the covered span keeps its earlier question", across.length === 7 && across[0].includes("before+") && across[0].includes("follow up=>"));
+
+const spanning = exchangesFor([person("open"), ...Array.from({ length: 6 }, () => compaction([])).flat(),
+  person("follow up"), text("done", "answer"), ...many]);
+check("an exchange starting before the window survives even with more than five current exchanges",
+  spanning.length === 7 && spanning[0].startsWith("1:open+") && spanning[0].includes("follow up=>"), JSON.stringify(spanning));
 
 // Each boundary can carry a different copy whose original precedes the four-span window.
 // Four genuine new pairs plus one mistaken copy would wrongly suppress the full read.

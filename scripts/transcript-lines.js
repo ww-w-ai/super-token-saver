@@ -120,6 +120,7 @@ const isTalkLine = (json) =>
 function exchangesIn(feed, isMidFile, boundaryLine) {
   const isCopy = copyFilter({ isMidFile });
   const exchanges = [];
+  const aliases = new Map();
   /** The response whose text answered last: a tool call that follows in it takes the answer back. */
   let answeredBy = null;
   /** Whether the last message of the person is a built one that carries REPLIED_MARK. */
@@ -127,7 +128,11 @@ function exchangesIn(feed, isMidFile, boundaryLine) {
   feed((json, line) => {
     if (!json.includes(BOUNDARY_MARK) && !isTalkLine(json)) return;
     const obj = parseRow(json);
-    if (!obj || isCopy(obj)) return;
+    if (!obj) return;
+    if (isCopy(obj, line)) {
+      if (line > boundaryLine && isCopy.originalLine) aliases.set(isCopy.originalLine, line);
+      return;
+    }
     const record = isCopy.record;
     const last = exchanges[exchanges.length - 1];
     const typed = typedText(record);
@@ -136,7 +141,7 @@ function exchangesIn(feed, isMidFile, boundaryLine) {
       const said = { line, text: typed, timestamp: record.timestamp };
       if (last && !last.answer) last.person.push(said);
       else exchanges.push({ person: [said] });
-      if (line < boundaryLine && exchanges.length > MIN_EXCHANGES) exchanges.shift();
+      if (line < boundaryLine && exchanges.length > MIN_EXCHANGES + 1) exchanges.shift();
       return;
     }
     if (record.type !== "assistant" || !record.message || !last) return;
@@ -154,32 +159,12 @@ function exchangesIn(feed, isMidFile, boundaryLine) {
       answeredBy = id;
     } else if (id && id === answeredBy) last.answer.text += `\n${text}`;
   });
-  return exchanges;
-}
-
-/** Match verbatim copies by their original timestamp, role and text, or a rebuild's explicit pointer.
- * Keep the original line for lookup, and the copy's line for deciding what still stands in the live tail.
- */
-function livePointers(exchanges, boundaryLine) {
-  const byLine = new Map();
-  const byTime = new Map();
-  const key = (role, time, text) => JSON.stringify([role, time, collapse(text).slice(0, HEAD_CHARS)]);
-  const add = (role, said) => {
-    if (said.line >= boundaryLine) return;
-    byLine.set(said.line, said);
-    if (said.timestamp) byTime.set(key(role, said.timestamp, said.text), said);
-  };
   for (const { person, answer } of exchanges) {
-    for (const p of person) add("user", p);
-    if (answer) add("assistant", answer);
+    for (const said of [...person, answer]) {
+      if (said && aliases.has(said.line)) said.liveLine = aliases.get(said.line);
+    }
   }
-  return (row, timestamp) => {
-    if (!row.head) return;
-    const ref = /^\[L(\d+)\] /.exec(row.head);
-    const original = byTime.get(key(row.role, timestamp, row.head)) ||
-      (ref && byLine.get(Number(ref[1])));
-    if (original && (!ref || row.head.includes(collapse(original.text).slice(0, 40)))) original.liveLine = row.line;
-  };
+  return exchanges;
 }
 
 /**
@@ -211,21 +196,19 @@ function readRows(file, coveredLine = Infinity) {
     return all.slice(Math.max(0, covered - Math.max(current, MIN_EXCHANGES)));
   };
   let exchanges = exchangesIn((read) => spans.flat().forEach(({ line, json }) => read(json, line)), isMidFile, boundaryLine);
-  if (isMidFile && exchanges.filter(x => x.person[0].line <= until).length < MIN_EXCHANGES) {
+  // The first exchange in a partial read may start with a follow-up to an older open request.
+  // Require a preceding exchange before trusting the beginning of the selected range.
+  if (isMidFile && recent(exchanges)[0] === exchanges[0]) {
     let line = 0;
     exchanges = exchangesIn((read) => forEachLine(file, (json) => read(json, ++line)), false, boundaryLine);
   }
   const selected = recent(exchanges);
-  const link = livePointers(selected, boundaryLine);
   const rows = [];
   const queued = [];
   for (const { line, json } of live) {
     const obj = parseRow(json);
     const row = rowOf(obj, line);
-    if (row) {
-      rows.push(row);
-      if (row.line > boundaryLine && boundaryLine) link(row, obj.timestamp);
-    }
+    if (row) rows.push(row);
     const text = obj && queuedText(obj);
     if (text) queued.push({ line, text });
   }
