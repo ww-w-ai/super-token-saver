@@ -104,7 +104,7 @@ type Report = Record<string, unknown>
 export type TranscriptRow = { line: number; role: 'user' | 'assistant'; head: string; tool?: string; typed?: boolean }
 
 /** A text with its line in the transcript, where one is known. */
-export type Said = { line?: number; text: string; timestamp?: string }
+export type Said = { line?: number; liveLine?: number; text: string; timestamp?: string }
 
 /** What the person typed in a row before an answer came, and that answer: the text that closed the turn. */
 export type Exchange = { person: readonly Said[]; answer?: Said; continued?: boolean }
@@ -338,9 +338,9 @@ function exchangeText({ person, answer, continued }: Exchange, limit = Infinity)
 function coveredExchanges(transcript: TranscriptPointer, through: number): Exchange[] {
   const out: Exchange[] = []
   for (const { person, answer } of transcript.exchanges) {
-    const covered = person.filter(p => (p.line ?? 0) <= through)
+    const covered = person.filter(p => (p.liveLine ?? p.line ?? 0) <= through)
     if (!covered.length) continue
-    const replied = answer && (answer.line ?? 0) <= through
+    const replied = answer && (answer.liveLine ?? answer.line ?? 0) <= through
     out.push({ person: covered, answer: replied ? answer : undefined,
       continued: covered.length < person.length || (!!answer && !replied) })
   }

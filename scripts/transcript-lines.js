@@ -14,7 +14,9 @@
  * pointers, so every compaction threw its prepared summary away and wrote a second one.
  *
  * Prints one JSON object:
- *   { path, boundaryLine, rows, queued, exchanges }
+ *   { path, boundaryLine, lineCount, rows, queued, exchanges }
+ *   lineCount  actual end of the transcript
+ *   liveLine  where a preserved original also appears in the current span
  *   boundaryLine  latest main-session compaction, or 0
  *   line  1-based line of the row in the JSONL
  *   role  "user" | "assistant"
@@ -155,6 +157,31 @@ function exchangesIn(feed, isMidFile, boundaryLine) {
   return exchanges;
 }
 
+/** Match verbatim copies by their original timestamp, role and text, or a rebuild's explicit pointer.
+ * Keep the original line for lookup, and the copy's line for deciding what still stands in the live tail.
+ */
+function livePointers(exchanges, boundaryLine) {
+  const byLine = new Map();
+  const byTime = new Map();
+  const key = (role, time, text) => JSON.stringify([role, time, collapse(text).slice(0, HEAD_CHARS)]);
+  const add = (role, said) => {
+    if (said.line >= boundaryLine) return;
+    byLine.set(said.line, said);
+    if (said.timestamp) byTime.set(key(role, said.timestamp, said.text), said);
+  };
+  for (const { person, answer } of exchanges) {
+    for (const p of person) add("user", p);
+    if (answer) add("assistant", answer);
+  }
+  return (row, timestamp) => {
+    if (!row.head) return;
+    const ref = /^\[L(\d+)\] /.exec(row.head);
+    const original = byTime.get(key(row.role, timestamp, row.head)) ||
+      (ref && byLine.get(Number(ref[1])));
+    if (original && (!ref || row.head.includes(collapse(original.text).slice(0, 40)))) original.liveLine = row.line;
+  };
+}
+
 /**
  * The rows behind the last compaction boundary, and the last exchanges of the whole file. Only the newest
  * spans are parsed first. Read the whole file when they hold too few exchanges. Split on newline
@@ -188,16 +215,21 @@ function readRows(file, coveredLine = Infinity) {
     let line = 0;
     exchanges = exchangesIn((read) => forEachLine(file, (json) => read(json, ++line)), false, boundaryLine);
   }
+  const selected = recent(exchanges);
+  const link = livePointers(selected, boundaryLine);
   const rows = [];
   const queued = [];
   for (const { line, json } of live) {
     const obj = parseRow(json);
     const row = rowOf(obj, line);
-    if (row) rows.push(row);
+    if (row) {
+      rows.push(row);
+      if (row.line > boundaryLine && boundaryLine) link(row, obj.timestamp);
+    }
     const text = obj && queuedText(obj);
     if (text) queued.push({ line, text });
   }
-  return { boundaryLine, lineCount: n, rows, queued, exchanges: recent(exchanges) };
+  return { boundaryLine, lineCount: n, rows, queued, exchanges: selected };
 }
 
 function main() {

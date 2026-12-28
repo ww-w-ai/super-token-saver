@@ -106,6 +106,10 @@ const a1 = text("a1", "to q1");
 const old = [q1, a1, person("q2"), text("a2", "to q2")];
 const copies = [person("[L1] (already handled) q1"), text("s", "[L2] to q1", "<synthetic>"), old[2], old[3]];
 same("a compaction's copies are not new exchanges: each stands once, with the line of the original", [...old, ...compaction(copies), text("w", "working"), use("w")], ["1:q1=>2:to q1", "3:q2=>4:to q2"]);
+const copiedRows = JSON.parse(run([EX_SID, CWD]).out).exchanges;
+check("live copies point back to originals by line marker or preserved timestamp",
+  copiedRows[0].person[0].liveLine === 7 && copiedRows[0].answer.liveLine === 8 &&
+  copiedRows[1].person[0].liveLine === 9 && copiedRows[1].answer.liveLine === 10);
 const autonomous = (n) => Array.from({ length: n }, (_, i) => [...compaction(copies), text(`w${i}`, `report ${i}`)]).flat();
 same("they are found across many compactions without a word of the person", [...old, ...autonomous(7)], ["1:q1=>2:to q1", "3:q2=>4:to q2"]);
 const many = Array.from({ length: 6 }, (_, i) => [person(`n${i}`), text(`m${i}`, `to n${i}`)]).flat();

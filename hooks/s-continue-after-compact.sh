@@ -98,12 +98,10 @@ def consume_handled():
 
 def restored(handled):
     """The hook context from the ledger (under 9,000 chars), or None if anything went wrong."""
-    if not transcript or not os.path.isfile(transcript):
-        return None
     cmd = ["node", restore_js, transcript, "--append", "--hook"]
     if handled:
         cmd.append("--handled")
-    elif prepared_marker and os.path.isfile(prepared_marker):
+    if prepared_marker and os.path.isfile(prepared_marker):
         cmd += ["--prepared-json", prepared_marker]
     try:
         run = subprocess.run(
@@ -134,7 +132,7 @@ def instruction():
 
 The restore that normally runs here failed, so the pre-compact turns are NOT in context. The
 summary above is a paraphrase written by a model, and a paraphrase of an instruction is not that
-instruction: standing orders ("keep going until morning", "do not narrow the scope"), the exact
+instruction: standing orders, the exact
 wording of a decision, and the numbers behind a finding are precisely what it flattens.
 
 **Before your first substantive action, rerun the automatic restore yourself, against this

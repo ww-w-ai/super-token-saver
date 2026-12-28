@@ -768,6 +768,7 @@ function validSummary(marker, segment) {
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));
+  const marker = claimPrepared(opts.preparedJson);
   if (!opts.transcript) {
     process.stderr.write("Usage: node restore-ledger.js <transcript.jsonl> [--append] [--hook [--handled]] [--budget TOKENS] [--out <file>]\n");
     process.exit(1);
@@ -777,12 +778,11 @@ function main() {
     process.stderr.write(`Error: file not found: ${abs}\n`);
     process.exit(1);
   }
-  const marker = claimPrepared(opts.preparedJson);
   const segment = opts.append ? appendSegment(abs) : { paths: ledgerPaths(abs) };
   const p = segment.paths;
   let sections = collectSections(p, opts.budget);
   // A shell-only restore has no summarizer. Use the ledger alone for a stale claim.
-  const prepared = validSummary(marker, segment);
+  const prepared = opts.handled ? "" : validSummary(marker, segment);
   if (prepared) sections = [{ title: PREPARED_SECTION_TITLE, blocks: [prepared] }, ...sections];
   const rendered = renderSections(sections);
   if (rendered.text.trim() === "") {

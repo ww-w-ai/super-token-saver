@@ -93,6 +93,19 @@ describe('behind the boundary', () => {
     }
   })
 
+  test('a live copy of an original stays only in the tail, including its reply', async () => {
+    const msgs = stamp([say('user', 'old'), say('assistant', 'done'), say('user', 'live'), say('assistant', 'reply')])
+    const exchanges = [exchange(1), { person: [{ line: 3, liveLine: 14, text: 'live' }], answer: { line: 4, liveLine: 16, text: 'reply' } }]
+    const aligned = pointer(msgs, [0, 2], { exchanges, boundaryLine: 9 })
+    for (const anchor of [2, 3]) {
+      const out = assemble(msgs, { text: 'S', source: 'immediate', anchor }, {}, aligned)
+      expect(out[0]!.text.includes('[L3] User')).toBe(anchor === 3)
+      expect(out[0]!.text.includes('[L4] Assistant')).toBe(false)
+      expect(out[0]!.text.includes('no reply yet')).toBe(false)
+      expect(out.slice(1)).toEqual(msgs.slice(anchor))
+    }
+  })
+
   test('a message sent while the assistant worked, past the summary and before the first verbatim message, is put back: the engine does not', async () => {
     const msgs = working()
     const anchor = msgs.length - 4

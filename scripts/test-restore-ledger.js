@@ -52,7 +52,7 @@ const toolResult = () => JSON.stringify({ type: "user", timestamp: ts(), session
 const boundary = () => JSON.stringify({ type: "system", subtype: "compact_boundary", timestamp: ts(), sessionId: SID, compactMetadata: { trigger: "auto" } });
 
 const seg1 = [
-  user("first human turn: keep going until morning"),
+  user("first human turn: verify all three sample colors"),
   assistant([{ type: "text", text: "reply one " + "x".repeat(600) }, { type: "tool_use", id: "1", name: "Bash", input: { command: "echo TOOL_USE_INPUT" } }]),
   toolResult(),
   user("Another Claude session sent a message:\n<teammate-message teammate_id=\"qa-sol\">QA PASS on gate 6 " + "y".repeat(700) + "</teammate-message>"),
@@ -63,7 +63,7 @@ const seg1 = [
   user("LONGHUMAN_HEAD " + "h".repeat(300) + " " + "m".repeat(600) + " " + "t".repeat(190) + " LONGHUMAN_TAIL"),
 ];
 const summary = JSON.stringify({ type: "user", timestamp: ts(), sessionId: SID, isCompactSummary: true, message: { role: "user", content: "This session is being continued from a previous conversation. COMPACT_SUMMARY_BODY" } });
-const seg2 = [user("second human turn: do not narrow the scope"), assistant([{ type: "text", text: "reply two, short" }])];
+const seg2 = [user("second human turn: keep the blue sample"), assistant([{ type: "text", text: "reply two, short" }])];
 
 function write(lines) {
   fs.writeFileSync(transcript, lines.join("\n") + "\n");
@@ -80,7 +80,7 @@ write(seg1);
 let r = run(["--append"]);
 check("first append exits 0", r.code === 0, r.err);
 check("cursor covers the last line", fs.readFileSync(path.join(cacheDir, "restore-cursor"), "utf8").trim() === String(seg1.length));
-check("human turn kept verbatim", r.out.includes("keep going until morning"));
+check("human turn kept verbatim", r.out.includes("verify all three sample colors"));
 check("assistant text kept verbatim (600+ chars)", r.out.includes("reply one " + "x".repeat(600)));
 check("teammate message kept verbatim (700+ chars)", r.out.includes("y".repeat(700)));
 check("SendMessage body kept", r.out.includes("SENDMESSAGE_BODY"));
@@ -101,7 +101,7 @@ check("compact summary dropped (record-level flag)", !r.out.includes("COMPACT_SU
 check("boundary rendered as a marker", r.out.includes("[auto-compact boundary]"));
 check("newest segment (2) verbatim", r.out.includes("reply two, short") && /^### ▶ segment 2 — /m.test(r.out));
 check("older segment (1) present and folded: its teammate message keeps 600 characters", /^### ▶ segment 1 — /m.test(r.out) && /\.\.\[\+\d+ chars, read L\d+\]/.test(r.out));
-check("folded segment keeps the human turn whole", r.out.includes("keep going until morning"));
+check("folded segment keeps the human turn whole", r.out.includes("verify all three sample colors"));
 check("a reply of an older segment is whole", r.out.includes("reply one " + "x".repeat(600) + "\n"));
 const longHuman = "LONGHUMAN_HEAD " + "h".repeat(300) + " " + "m".repeat(600) + " " + "t".repeat(190) + " LONGHUMAN_TAIL";
 check("a long human turn of an older segment is whole", r.out.includes(longHuman + "\n"));
@@ -237,6 +237,12 @@ check("stale handled marker ignored and removed", hk.ctx.startsWith("# Restored:
 // ── 4c'''. path 2 (no mod): a ready prepared summary leads the restore once, then is consumed ──
 
 const preparedFile = path.join(markerDir, `${SID}.prepared.json`);
+for (const missing of ["", path.join(HOME, "missing.jsonl")]) {
+  fs.writeFileSync(preparedFile, JSON.stringify({ status: "ready", summary: "MISSING", coveredLine: 1 }));
+  const fallback = runHook(SID, missing);
+  check("the claim is consumed before a missing transcript forces fallback", fallback.ctx.includes("automatic restore did not run") &&
+    JSON.parse(fs.readFileSync(preparedFile, "utf8")).status === "consumed");
+}
 fs.writeFileSync(preparedFile, JSON.stringify({ status: "ready", summary: "STALE_BODY", coveredLine: 1 }));
 hk = runHook(SID, transcript);
 check("a stale claim is consumed without restoring it", !fs.readFileSync(restoreFile, "utf8").includes("STALE_BODY") &&
