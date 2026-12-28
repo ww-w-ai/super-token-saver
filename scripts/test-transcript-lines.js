@@ -117,6 +117,9 @@ check("the latest boundary and both original timestamps are present", lateRows.b
 const beforeLate = JSON.parse(run([EX_SID, CWD, "53"]).out);
 check("new live exchanges do not displace covered ones", beforeLate.exchanges[0].person[0].line === 1);
 
+const across = exchangesFor([person("before"), ...compaction([]), person("follow up"), text("end", "done"), ...many]);
+check("a follow-up in the covered span keeps its earlier question", across.length === 7 && across[0].includes("before+") && across[0].includes("follow up=>"));
+
 // Each boundary can carry a different copy whose original precedes the four-span window.
 // Four genuine new pairs plus one mistaken copy would wrongly suppress the full read.
 for (let i = 0; i < 4; i++) {

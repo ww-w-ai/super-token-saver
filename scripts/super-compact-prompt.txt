@@ -1,14 +1,24 @@
-Pause work for one reply. Use no tools. Write a continuation summary in the user's language. Later messages will follow it verbatim.
+Stop the current work for one reply. Do not call any tool. Write a continuation summary of this whole conversation for your future self, who will lose the raw transcript.
 
-Use exactly two sections.
+Your future self receives this summary and, verbatim, every message after the last one you can see now. A dated record of recent exchanges follows the summary within a token budget. Nothing visible now is guaranteed to return on its own. The summary must stand alone.
+
+Give each quoted request its original local date and time (unknown if unavailable) and current state. Never list a finished request as open. Quote each request or directive only once across A and B.
+
+Output exactly two sections:
 
 ## A. Before the last compaction
-Compress the most recent continuation summary and earlier conversation. Update requests using all later evidence.
+Everything before the most recent message that begins "This session is being continued from a previous conversation that ran out of context." (if any), together with that message itself: carry it forward compressed. Goals, decisions, standing user directives, finished and unfinished work. Keep every quoted sentence of the user that still holds as it stands there.
 
 ## B. Since then
-Record new requests, decisions, corrections, standing directives, unanswered questions and options, replies, results, tools, errors, abandoned approaches, each agent's assignment and outcome, work in flight, pending decisions and exact next steps.
+- open requests: every request of the user that is not finished, the one you are working on now included, however long ago it was made. Copy the user's own words exactly and whole, in quotation marks, then say what is done and what is missing.
+- decisions and standing directives: every decision, correction, number and rule the user gave that still holds. Copy the user's own words exactly, in quotation marks, with what they apply to and the reason if one was given.
+- questions you asked the user that they have not answered yet, with the options you gave
+- what was said: what else the user asked and what you answered or reported, one line each, with the last figures you gave them
+- the tool process, at summary level: what the tool calls did and what came of it — files read or changed, commands run, measurements, errors, findings, what was tried and abandoned and why. Keep key paths and numbers verbatim; do not list every call.
+- communication with agents and delegated work, one item each, at summary level: every subagent (foreground or background), teammate, headless `claude -p` or Codex run, and other external agent the assistant instructed or heard from, including messages sent to and received from them. Write who/what it was, what it was asked to do, what came back (verdict, key numbers, file paths), and what it could not do or left open. The details of each task need not be kept, but its gist must be. (Ignore idle/waiting notifications.)
+- work in flight: the exact state, which step it reached and what the next step was (give the step numbers), and any pending decisions
 
-Across both sections, quote each unfinished request and still binding directive once, whole and verbatim. Give every quote its original local date and time (unknown if unavailable), current state, progress and remaining work. Never reopen a completed request. Keep paths, identifiers, step numbers and figures exact. Stay under 10000 tokens. Shorten finished work and tool details first.
+Write content in the language the user writes in. Keep identifiers, paths and numbers verbatim. Stay under 10000 tokens. When that gets tight, shorten finished work and the tool process first, never the quoted words of the user.
 
-End with this line:
+End your reply with exactly one line, the last line, in this form:
 LAST SEEN: <the first 80 characters of the last message you can see before this request, copied exactly>

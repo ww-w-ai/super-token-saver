@@ -279,11 +279,15 @@ function verbatimStart(msgs: readonly SessionMessage[], anchor: number, floor: n
  * transcript: consecutive messages of the person are one exchange, and the answer is the first text after
  * them whose response called no tool.
  */
-function exchangesOf(msgs: readonly SessionMessage[]): Exchange[] {
-  const out: { person: Said[]; answer?: Said }[] = []
+function exchangesOf(msgs: readonly SessionMessage[], cut: number): Exchange[] {
+  const out: { person: Said[]; answer?: Said; continued?: boolean }[] = []
   msgs.forEach((m, i) => {
     const text = unmarked(m)
     const last = out[out.length - 1]
+    if (i >= cut) {
+      if (last && !last.answer && (looksTyped(m) || (m.role === 'assistant' && text && !goesOnToCall(msgs, i)))) last.continued = true
+      return
+    }
     if (looksTyped(m)) {
       if (last && !last.answer) last.person.push({ text })
       else out.push({ person: [{ text }] })
@@ -312,15 +316,21 @@ function localTime(timestamp?: string): string {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
 }
 
-function entry(speaker: string, said: Said): string {
+function entry(speaker: string, said: Said, limit: number): string {
   const line = said.line === undefined ? 'line unknown' : `L${said.line}`
-  return `\n[${line}] ${speaker} | ${localTime(said.timestamp)}\n${guard(said.text)}\n`
+  let text = guard(said.text)
+  if (text.length > limit) {
+    const start = safeCut(text, Math.ceil(limit / 2))
+    const end = safeCut(text, text.length - Math.floor(limit / 2))
+    text = text.slice(0, start) + `…[cut, read ${line}]…` + text.slice(end)
+  }
+  return `\n[${line}] ${speaker} | ${localTime(said.timestamp)}\n${text}\n`
 }
 
-function exchangeText({ person, answer, continued }: Exchange): string {
+function exchangeText({ person, answer, continued }: Exchange, limit = Infinity): string {
   const asked = person.map((p, i) =>
-    entry(!answer && !continued && i === person.length - 1 ? 'User (in progress, no reply yet)' : 'User', p))
-  return asked.join('') + (answer ? entry('Assistant', answer) : '')
+    entry(!answer && !continued && i === person.length - 1 ? 'User (in progress, no reply yet)' : 'User', p, limit))
+  return asked.join('') + (answer ? entry('Assistant', answer, limit) : '')
 }
 
 /** Replies and follow-ups may cross the cut. Never quote a message the engine is keeping live. */
@@ -346,20 +356,39 @@ function omission(exchanges: readonly Exchange[], count: number): string {
   return `\n${count} older exchange${count === 1 ? '' : 's'} omitted, ${range}.\n`
 }
 
+/** A shared length cap shortens the longest messages first and leaves short ones intact. */
+function fitNewest(exchange: Exchange, room: number): string {
+  let low = 4, high = TOO_LONG.over
+  let best = ''
+  while (low <= high) {
+    const limit = Math.floor((low + high) / 2)
+    const text = exchangeText(exchange, limit)
+    if (estimateTokens(text) <= room) {
+      best = text
+      low = limit + 1
+    } else high = limit - 1
+  }
+  return best
+}
+
 /** Charge the heading and omission notice, too. Stop at the first exchange that cannot fit. */
 function historySection(exchanges: readonly Exchange[], room: number, report: Report): string {
   const parts: string[] = []
   let cost = estimateTokens(HISTORY_HEAD)
   let left = exchanges.length
   while (left > 0) {
-    const next = exchangeText(exchanges[left - 1]!)
+    const exchange = exchanges[left - 1]!
+    const available = room - cost - estimateTokens(omission(exchanges, left - 1))
+    let next = exchangeText(exchange)
+    if (!parts.length && estimateTokens(next) > available) next = fitNewest(exchange, available)
+    if (!next || estimateTokens(next) > available) break
     cost += estimateTokens(next)
-    if (cost + estimateTokens(omission(exchanges, left - 1)) > room) break
     parts.push(next)
     left--
   }
   const record = HISTORY_HEAD + parts.join('') + omission(exchanges, left)
-  const text = exchanges.length && estimateTokens(record) <= room ? record : ''
+  const notice = omission(exchanges, left)
+  const text = exchanges.length && estimateTokens(record) <= room ? record : estimateTokens(notice) <= room ? notice : ''
   Object.assign(report, { exchanges: parts.length, omittedExchanges: left, exchangeTokens: estimateTokens(text), historyRoom: room })
   return text
 }
@@ -399,7 +428,7 @@ export function assemble(msgs: readonly SessionMessage[], summary: Summary, repo
   const sent = sentBeforeVerbatim(transcript, summary.coveredLine, firstLine)
   const before = sent.map(q => built('user', SENT, q))
   const through = Math.min(summary.coveredLine ?? Infinity, firstLine - 1)
-  const exchanges = transcript ? coveredExchanges(transcript, through) : exchangesOf(msgs.slice(0, cut))
+  const exchanges = transcript ? coveredExchanges(transcript, through) : exchangesOf(msgs, cut)
   const reserved = messageTokens(summaryMessage(summary.text, '')) + sumTokens(before) + sumTokens(verbatim)
   const room = historyRoom(Number(report.threshold), reserved)
   const head = summaryMessage(summary.text, historySection(exchanges, room, report))

@@ -147,6 +147,7 @@ describe('history inside the summary', () => {
     expect(out[0]!.text.includes('[L10] User')).toBe(true)
     expect(out[0]!.text.includes('no reply yet')).toBe(false)
     expect(out[0]!.text.includes('the answer')).toBe(false)
+    expect(assemble(msgs, { text: 'S', source: 'immediate', anchor: 3 }, {})[0]!.text.includes('no reply yet')).toBe(false)
     expect(handlesOf(out.slice(1))).toEqual(handlesOf(msgs.slice(3)))
   })
 
@@ -209,7 +210,19 @@ describe('history inside the summary', () => {
     expectWellFormed(out)
   })
 
-  test('only a message of more than 16,000 characters is cut, never through a surrogate pair', async () => {
+  test('the newest exchange alone exceeds the room, so shorten long texts and preserve their ends', async () => {
+    const long = (line: number) => ({ line, text: 'start' + '😀'.repeat(5000) + 'end' })
+    const exchanges = [exchange(1), { person: [long(3), { line: 4, text: 'short' }, long(5)], answer: long(6) }]
+    const report: Record<string, number> = { threshold: 10_000 }
+    const head = assemble([], { text: 'S', source: 'prepared', anchor: 0, coveredLine: 6 }, report, pointer([], [], { exchanges }))[0]!.text
+    expect(report.exchangeTokens! <= 1000).toBe(true)
+    expect(head.includes('1 older exchange omitted, read L1–L2')).toBe(true)
+    expect(head.includes('\nshort\n')).toBe(true)
+    for (const n of [3, 5, 6]) expect(head.includes(`[cut, read L${n}]`)).toBe(true)
+    expect(head.match(/start😀+…\[cut, read L\d\]…😀+end/gu)?.length).toBe(3)
+  })
+
+  test('the normal length guard preserves surrogate pairs and the history budget still applies', async () => {
     const msgs = working()
     const anchor = msgs.length - 2
     const of = (text: string) => assemble(msgs, { text: 'S', source: 'prepared', anchor, coveredLine: 9 + 2 * anchor }, {}, pointer(msgs, [], { exchanges: [{ person: [{ line: 1, text }] }] }))[0]!.text
@@ -218,7 +231,7 @@ describe('history inside the summary', () => {
     const guarded = of('x'.repeat(10_999) + '😀' + 'y'.repeat(20_000))
     expect(guarded.includes('chars omitted')).toBe(true)
     expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(guarded)).toBe(false)
-    expect(of('가'.repeat(15_900)).includes('1 older exchange omitted, read L1–L1')).toBe(true)
+    expect(of('가'.repeat(15_900)).includes('[cut, read L1]')).toBe(true)
   })
 })
 

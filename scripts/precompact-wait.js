@@ -88,7 +88,7 @@ function claimPrepared(marker) {
   if (!marker) return undefined;
   const m = readMarker(marker);
   if (m?.status !== "ready") return m;
-  const tmp = `${marker}.consume-${m.armedAt ?? 0}`;
+  const tmp = `${marker}.consume-${Number.isSafeInteger(m.armedAt) ? m.armedAt : 0}`;
   try {
     fs.writeFileSync(tmp, JSON.stringify({ status: "consumed", consumedAt: Date.now() }), { flag: "wx" });
   } catch (err) {

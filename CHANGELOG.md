@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Claude Code compaction now quotes earlier exchanges inside the summary with their dates, speakers and original lines. Rebuilt copies no longer displace the user's words. Newer messages stay live.
-- History keeps the covered span or the last five exchanges, whichever is longer, newest first within a window-aware budget. Omitted exchanges have a count and line range.
+- History keeps the covered span or the last five exchanges, whichever is longer, newest first within a window-aware budget. Omitted exchanges have a count and line range. Oversized messages in the newest exchange keep both ends and a line reference.
 - Prepared summaries are claimed once before use. Claude Code writes a new summary when the prepared one predates the latest compaction.
 
 ## [3.10.2] - 2026-12-26

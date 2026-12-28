@@ -173,7 +173,8 @@ as follows.
    recovers a fork's only copies. Keep the covered span or five exchanges, whichever is longer.
    Fit newest first within 20,000 estimated tokens and 10% of the engine threshold. Reserve the
    summary and live turns first, leaving at least 25% free when possible. Give the count and line
-   range of omitted exchanges when the notice fits.
+   range of omitted exchanges when the notice fits. If the newest exchange alone exceeds the
+   budget, shorten its longest messages in the middle and mark the original lines.
 3. Only messages after the cutoff stay live, including tool results.
 
 Both the mod and the shell restore use [the same claim](scripts/precompact-wait.js). The ready

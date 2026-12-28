@@ -75,7 +75,7 @@ To remove the 2,200 hidden tokens in CC's built-in git instructions ([details](#
 
 A background fork prepares a summary as you approach Claude Code's auto-compact threshold. It starts when 10% of the threshold or 30,000 tokens remain, whichever comes first, and never before halfway. When compaction starts, the plugin uses that summary once. Messages and tool results after the cutoff stay intact.
 
-Earlier exchanges appear inside the summary as dated history with transcript line numbers. You can see what you asked and which requests are still open. The plugin keeps the covered exchanges since the previous compaction, reaching back for at least five when available. It fits the newest whole exchanges into up to 20,000 estimated tokens, less in small windows, and points to the lines it left out.
+Earlier exchanges appear inside the summary as dated history with transcript line numbers. You can see what you asked and which requests are still open. The plugin keeps the covered exchanges since the previous compaction, reaching back for at least five when available. It keeps the newest exchanges within 20,000 estimated tokens, less in small windows, and points to omitted lines. If the latest exchange alone is too large, the record keeps both ends of long messages with each original line number.
 
 The summary carries into the next session through `/s-continue`. Codex uses its after-compact restore for prepared summaries. It's automatic, needs zero configuration, and falls back to Claude Code's own compaction if anything goes wrong.
 

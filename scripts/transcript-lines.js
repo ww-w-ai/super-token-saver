@@ -179,7 +179,7 @@ function readRows(file, coveredLine = Infinity) {
   // Leave room for earlier questions even if many more arrived after preparation.
   const until = coveredLine < boundaryLine ? boundaryLine : coveredLine;
   const recent = (all) => {
-    const current = all.filter(x => x.person[0].line > boundaryLine && x.person[0].line <= until).length;
+    const current = all.filter(x => x.person.some(p => p.line > boundaryLine && p.line <= until)).length;
     const covered = all.filter(x => x.person[0].line <= until).length;
     return all.slice(Math.max(0, covered - Math.max(current, MIN_EXCHANGES)));
   };
