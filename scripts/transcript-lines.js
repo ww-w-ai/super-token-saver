@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * transcript-lines.js — the line number of every user/assistant row since the last compaction in one
+ * transcript-lines.js — live line pointers and original exchanges for the history in one
  * Claude Code session transcript, so the super-compact module can point each message at its original
  * (`[L{n}]`, the same pointer /s-continue uses).
  *
- * Usage: node transcript-lines.js <sessionId> <cwd>
+ * Usage: node transcript-lines.js <sessionId> <cwd> [coveredLine] (0 when the cut is not known yet)
  *
  * The transcript is the one precompact-watch.js was handed by its hook (<sid>.seen.json). Before the
  * first hook call it is looked up in every projects/ root (lib/transcript-roots.js: ~/.claude,
@@ -14,7 +14,8 @@
  * pointers, so every compaction threw its prepared summary away and wrote a second one.
  *
  * Prints one JSON object:
- *   { path, rows: [{ line, role, head, tool?, typed? }], queued: [{ line, text }], exchanges: [{ person: [{ line, text }], answer?: { line, text } }] }
+ *   { path, boundaryLine, rows, queued, exchanges }
+ *   boundaryLine  latest main-session compaction, or 0
  *   line  1-based line of the row in the JSONL
  *   role  "user" | "assistant"
  *   head  first 120 characters of the row's text blocks, whitespace collapsed
@@ -22,7 +23,7 @@
  *   typed  true on a message the person typed (visible-text.js, typedText)
  *   queued  the messages the person sent while the assistant worked, whole. Claude Code keeps them as
  *         queued_command attachments, which the messages a compaction hook receives do not hold
- *   exchanges  the last MAX_EXCHANGES of the whole transcript, oldest first, whole: what the person typed
+ *   exchanges  the current span plus enough earlier exchanges to keep five, oldest first, with local times: what the person typed
  *         in a row before an answer came, and the answer, which is the first text after it whose response
  *         called no tool. Without `answer` it is not answered yet
  * Claude Code writes one assistant row per content block, so one message may own several rows.
@@ -46,12 +47,12 @@ const { seenPath } = require("./precompact-watch.js");
 const HEAD_CHARS = 120;
 /** Every row isBoundary() accepts carries this text. */
 const BOUNDARY_MARK = "compact_boundary";
-/** hooks/super-compact.ts takes this many at most (KEPT_EXCHANGES). */
-const MAX_EXCHANGES = 5;
+/** A long autonomous run can span many compactions. */
+const MIN_EXCHANGES = 5;
 /** The spans between compactions that are searched for them before the whole file is. */
 const RECENT_SPANS = 4;
 
-/** A question a compaction put back after its reply had come (hooks/super-compact.ts, HANDLED). */
+/** A question a compaction put back after its reply had come (legacy rebuild). */
 const REPLIED_MARK = /^(?:\[L\d+\] )?\(already handled\) /;
 
 const collapse = (text) => text.replace(/\s+/g, " ").trim();
@@ -115,7 +116,7 @@ const isTalkLine = (json) =>
  * The last exchanges in the lines `feed` hands over one by one; `isMidFile` when they start at a boundary
  * inside the file.
  */
-function exchangesIn(feed, isMidFile) {
+function exchangesIn(feed, isMidFile, boundaryLine) {
   const isCopy = copyFilter({ isMidFile });
   const exchanges = [];
   /** The response whose text answered last: a tool call that follows in it takes the answer back. */
@@ -131,9 +132,10 @@ function exchangesIn(feed, isMidFile) {
     const typed = typedText(record);
     if (typed) {
       isReplied = record !== obj && REPLIED_MARK.test(textBlocks(obj.message.content).trim());
-      if (last && !last.answer) last.person.push({ line, text: typed });
-      else exchanges.push({ person: [{ line, text: typed }] });
-      if (exchanges.length > MAX_EXCHANGES) exchanges.shift();
+      const said = { line, text: typed, timestamp: record.timestamp };
+      if (last && !last.answer) last.person.push(said);
+      else exchanges.push({ person: [said] });
+      if (line < boundaryLine && exchanges.length > MIN_EXCHANGES) exchanges.shift();
       return;
     }
     if (record.type !== "assistant" || !record.message || !last) return;
@@ -147,7 +149,7 @@ function exchangesIn(feed, isMidFile) {
     // it is another record. One built without marks counts only below a question marked as replied to.
     if (!text || (model === "<synthetic>" && record === obj && !(isCopy.isPlainReply && isReplied))) return;
     if (!last.answer) {
-      last.answer = { line, text };
+      last.answer = { line, text, timestamp: record.timestamp };
       answeredBy = id;
     } else if (id && id === answeredBy) last.answer.text += `\n${text}`;
   });
@@ -161,24 +163,33 @@ function exchangesIn(feed, isMidFile) {
  * (precompact-prepare.js) and as sed and an editor count; readline also splits on U+2028, which JSON
  * leaves unescaped, and its numbers ran 16 lines ahead in one real transcript.
  */
-function readRows(file) {
+function readRows(file, coveredLine = Infinity) {
   /** The lines of the newest spans, each from its boundary on. */
   const spans = [[]];
   let n = 0;
   let isMidFile = false;
+  let boundaryLine = 0;
   forEachLine(file, (json) => {
     n++;
     if (json.includes(BOUNDARY_MARK) && isBoundary(parseRow(json))) {
+      boundaryLine = n;
       spans.push([]);
       if (spans.length > RECENT_SPANS) isMidFile = Boolean(spans.shift());
     }
     spans[spans.length - 1].push({ line: n, json });
   });
   const live = spans[spans.length - 1];
-  let exchanges = exchangesIn((read) => spans.flat().forEach(({ line, json }) => read(json, line)), isMidFile);
-  if (isMidFile && exchanges.length < MAX_EXCHANGES) {
+  // Leave room for earlier questions even if many more arrived after preparation.
+  const until = coveredLine < boundaryLine ? boundaryLine : coveredLine;
+  const recent = (all) => {
+    const current = all.filter(x => x.person[0].line > boundaryLine && x.person[0].line <= until).length;
+    const covered = all.filter(x => x.person[0].line <= until).length;
+    return all.slice(Math.max(0, covered - Math.max(current, MIN_EXCHANGES)));
+  };
+  let exchanges = exchangesIn((read) => spans.flat().forEach(({ line, json }) => read(json, line)), isMidFile, boundaryLine);
+  if (isMidFile && exchanges.filter(x => x.person[0].line <= until).length < MIN_EXCHANGES) {
     let line = 0;
-    exchanges = exchangesIn((read) => forEachLine(file, (json) => read(json, ++line)), false);
+    exchanges = exchangesIn((read) => forEachLine(file, (json) => read(json, ++line)), false, boundaryLine);
   }
   const rows = [];
   const queued = [];
@@ -189,11 +200,11 @@ function readRows(file) {
     const text = obj && queuedText(obj);
     if (text) queued.push({ line, text });
   }
-  return { rows, queued, exchanges };
+  return { boundaryLine, rows, queued, exchanges: recent(exchanges) };
 }
 
 function main() {
-  const [sessionId, cwd] = process.argv.slice(2);
+  const [sessionId, cwd, covered] = process.argv.slice(2);
   if (!sessionId || !cwd) {
     process.stderr.write("usage: transcript-lines.js <sessionId> <cwd>\n");
     process.exit(1);
@@ -203,7 +214,7 @@ function main() {
     process.stderr.write(`transcript not found for session ${sessionId}\n`);
     process.exit(1);
   }
-  process.stdout.write(JSON.stringify({ path: file, ...readRows(file) }));
+  process.stdout.write(JSON.stringify({ path: file, ...readRows(file, covered === undefined ? Infinity : Number(covered)) }));
 }
 
 try {

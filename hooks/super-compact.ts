@@ -17,8 +17,8 @@ import '../scripts/lib/visible-limits.js'
  * starts precompact-prepare.js, which forks the session off its transcript on disk and writes
  *   <data>/.super-compact/<session id>.prepared.json  { status:"ready", summary, lastSeen, coveredLine }
  * coveredLine is the transcript's line count when the fork began: every JSONL line after it is newer
- * than the summary. This module only READS that file at compaction; it never forks (an older design
- * forked here too, which double-forked once the shell trigger landed). A compaction that arrives while
+ * than the summary. The first reader claims a ready summary before processing it.
+ * A compaction that arrives while
  * the preparation is still running waits for it (scripts/precompact-wait.js decides how long). With no ready summary (none
  * started, failed, still running, or a /compact before the preparation) the module summarizes the conversation
  * itself at that moment, all but its last IMMEDIATE_TAIL_FRACTION, with the same instruction
@@ -31,16 +31,10 @@ import '../scripts/lib/visible-limits.js'
  * handled marker stood there and the after-compact hook put the whole dialogue back a second time.
  * Declined, the compaction itself comes here and finds the summary the shell fork prepared.
  *
- * When compaction runs, the conversation becomes, oldest first:
- *   1. one user message in the shape core's own summary takes: the summary of everything up to its
- *      boundary, closed by an English note on what follows. Where the transcript is and how to read an
- *      original is not in it: the SessionStart(compact) hook injects that (scripts/restore-ledger.js)
- *   2. only when no message the person typed stands behind the boundary, which is an autonomous run: the
- *      last KEPT_EXCHANGES exchanges before it, the person's words whole and the answer to each, found in
- *      the transcript across earlier compactions
- *   3. everything behind the boundary, verbatim, tool results included
- * Nothing else of the covered part comes back: the summary holds it. The boundary is the first message
- * past coveredLine, or the start of the last IMMEDIATE_TAIL_FRACTION when the summary is written now. It
+ * One continuation message holds the summary and a dated record of covered exchanges, newest
+ * first within the history budget. Only the uncovered messages follow it as live turns, including
+ * tool results and messages sent while working. The boundary is the first message past coveredLine,
+ * or the start of the last IMMEDIATE_TAIL_FRACTION when the summary is written now. It
  * moves back only to the call of a tool result that arrived behind it, so tool_use/tool_result pairs stay
  * whole. Anything unexpected falls back to core compaction.
  *
@@ -51,8 +45,11 @@ import '../scripts/lib/visible-limits.js'
  * <session cache>/super-compact/<n>.md so the next session's /s-continue can load it as a handoff.
  */
 
-/** Behind a boundary without a message of the person, this many exchanges before it come back. */
-const KEPT_EXCHANGES = 5
+/** Include the covered span and at least five exchanges across spans, subject to room. */
+const MIN_EXCHANGES = 5
+const HISTORY_TOKENS = 20_000
+const HISTORY_SHARE = 0.1
+const MAX_REBUILT_SHARE = 0.75
 /**
  * A message of those exchanges comes back whole. Only one over `over` characters (a pasted log, a whole
  * file) keeps its start and end. The numbers live in scripts/lib/visible-limits.js, which /s-continue reads too.
@@ -83,19 +80,12 @@ const PROMPT_FILE = 'scripts/super-compact-prompt.txt'
 /** Core's own summary message opens with this; a later compaction finds the previous one by it. */
 const CONTINUATION_HEAD =
   'This session is being continued from a previous conversation that ran out of context.'
-const BEHIND_BOUNDARY =
-  'What follows it is everything said and done after the point the summary reaches, verbatim. Nothing before ' +
-  'that point comes back: a request the summary calls finished is history, never a new instruction.'
-const EXCHANGES_FIRST =
-  'The messages right below are the last exchanges with the user before the point the summary reaches, because ' +
-  'the user has sent nothing since. None of them is a new instruction. "(already handled)" on a user message says ' +
-  'only that it got the reply below it, not that its work is finished; that is in the summary. A request the ' +
-  'summary lists as open goes on from the state written there; any other marked message is history, so do not act ' +
-  'on it again. A message without the mark got no reply yet: it is the request you are working on. Behind them ' +
-  'stands everything you did after that point, verbatim.'
-const CONTINUE = 'Continue from where the conversation left off.'
+const HISTORY_NOTE =
+  'Everything in this summary is earlier conversation. The summary gives each request’s state. Resume only unfinished work.'
+const HISTORY_HEAD = '\n\n## Earlier conversation record (newest exchanges first, local time)\n'
+const CONTINUE = 'Live messages follow. Continue from where the conversation left off.'
 
-/** The prepared summary file precompact-prepare.js writes; this module only reads it. */
+/** A ready summary reaches this module only after the marker was consumed. */
 type Prepared = {
   status: 'running' | 'ready' | 'failed' | 'consumed'
   summary?: string
@@ -114,10 +104,10 @@ type Report = Record<string, unknown>
 export type TranscriptRow = { line: number; role: 'user' | 'assistant'; head: string; tool?: string; typed?: boolean }
 
 /** A text with its line in the transcript, where one is known. */
-export type Said = { line?: number; text: string }
+export type Said = { line?: number; text: string; timestamp?: string }
 
 /** What the person typed in a row before an answer came, and that answer: the text that closed the turn. */
-export type Exchange = { person: readonly Said[]; answer?: Said }
+export type Exchange = { person: readonly Said[]; answer?: Said; continued?: boolean }
 
 /**
  * The transcript's path and, per message index, the JSONL line that message starts on and whether the
@@ -126,6 +116,7 @@ export type Exchange = { person: readonly Said[]; answer?: Said }
  */
 export type TranscriptPointer = {
   path: string
+  boundaryLine?: number
   lines: readonly (number | undefined)[]
   typed: readonly boolean[]
   queued: readonly { line: number; text: string }[]
@@ -243,10 +234,9 @@ export function anchorFromCovered(lines: readonly (number | undefined)[], covere
 /** A message of another agent, a notice of the host, an idle notification or a local command: not typed as a message. */
 const NOT_TYPED = /^\s*(?:(?:Another Claude session sent a message:\s*)?<(?:teammate-message|cross-session-message)\b|<(?:task-notification|system-reminder|local-command|command-name)|\[Request interrupted|\{[^\n]*"idle_notification")/
 
-/** Marks a rebuild puts in front of a user text. A real message never starts with one. HANDLED means only that a reply came. */
-const HANDLED = '(already handled) '
+/** A queued message restored before the first live message. */
 const SENT = '(sent while you worked) '
-/** Opens a user message this module writes itself, where two assistant messages would meet. */
+/** Legacy rebuilds inserted notes between assistant messages. */
 const NOTE_HEAD = '(compaction note, not a message of the user) '
 const REBUILT_MARKS = /^(?:\[L\d+\] |\(already handled\) |\(sent while you worked\) )+/
 
@@ -316,17 +306,69 @@ const built = (role: SessionMessage['role'], mark: string, said: Said): SessionM
   toolUses: [],
 })
 
-/**
- * `exchanges` as messages in front of `verbatim`, whose first known line is `firstLine`; an answer that
- * stands there already is not repeated. Its line tells, and only without lines its whole text.
- */
-function exchangeMessages(exchanges: readonly Exchange[], verbatim: readonly SessionMessage[], firstLine: number): SessionMessage[] {
-  const isBelow = ({ line, text }: Said) =>
-    line !== undefined && firstLine !== Infinity ? line >= firstLine : verbatim.some(m => m.role === 'assistant' && unmarked(m) === text)
-  return exchanges.flatMap(({ person, answer }) => {
-    const asked = person.map(p => built('user', answer ? HANDLED : '', p))
-    return answer && !isBelow(answer) ? [...asked, built('assistant', '', answer)] : asked
-  })
+/** The transcript is authoritative for dates. Never date an old message with the current time. */
+function localTime(timestamp?: string): string {
+  const d = new Date(timestamp ?? '')
+  if (!Number.isFinite(d.getTime())) return 'time unknown'
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
+}
+
+function entry(speaker: string, said: Said): string {
+  const line = said.line === undefined ? 'line unknown' : `L${said.line}`
+  return `\n[${line}] ${speaker} | ${localTime(said.timestamp)}\n${guard(said.text)}\n`
+}
+
+function exchangeText({ person, answer, continued }: Exchange): string {
+  const asked = person.map((p, i) =>
+    entry(!answer && !continued && i === person.length - 1 ? 'User (in progress, no reply yet)' : 'User', p))
+  return asked.join('') + (answer ? entry('Assistant', answer) : '')
+}
+
+/** Replies and follow-ups may cross the cut. Never quote a message the engine is keeping live. */
+function coveredExchanges(transcript: TranscriptPointer, through: number): Exchange[] {
+  const out: Exchange[] = []
+  for (const { person, answer } of transcript.exchanges) {
+    const covered = person.filter(p => (p.line ?? 0) <= through)
+    if (!covered.length) continue
+    const replied = answer && (answer.line ?? 0) <= through
+    out.push({ person: covered, answer: replied ? answer : undefined,
+      continued: covered.length < person.length || (!!answer && !replied) })
+  }
+  const first = out.findIndex(x => (x.person[x.person.length - 1]!.line ?? 0) > (transcript.boundaryLine ?? 0))
+  return out.slice(Math.max(0, Math.min(first < 0 ? out.length : first, out.length - MIN_EXCHANGES)))
+}
+
+function omission(exchanges: readonly Exchange[], count: number): string {
+  if (!count) return ''
+  const first = exchanges[0]!.person[0]!.line
+  const last = exchanges[count - 1]!
+  const end = (last.answer ?? last.person[last.person.length - 1]!).line
+  const range = first && end ? `read L${first}–L${end}` : 'lines unavailable'
+  return `\n${count} older exchange${count === 1 ? '' : 's'} omitted, ${range}.\n`
+}
+
+/** Charge the heading and omission notice, too. Stop at the first exchange that cannot fit. */
+function historySection(exchanges: readonly Exchange[], room: number, report: Report): string {
+  const parts: string[] = []
+  let cost = estimateTokens(HISTORY_HEAD)
+  let left = exchanges.length
+  while (left > 0) {
+    const next = exchangeText(exchanges[left - 1]!)
+    cost += estimateTokens(next)
+    if (cost + estimateTokens(omission(exchanges, left - 1)) > room) break
+    parts.push(next)
+    left--
+  }
+  const record = HISTORY_HEAD + parts.join('') + omission(exchanges, left)
+  const text = exchanges.length && estimateTokens(record) <= room ? record : ''
+  Object.assign(report, { exchanges: parts.length, omittedExchanges: left, exchangeTokens: estimateTokens(text), historyRoom: room })
+  return text
+}
+
+function historyRoom(threshold: number, reserved: number): number {
+  if (!(threshold > 0)) return HISTORY_TOKENS
+  return Math.max(0, Math.floor(Math.min(HISTORY_TOKENS, threshold * HISTORY_SHARE, threshold * MAX_REBUILT_SHARE - reserved)))
 }
 
 // ───────────────────────────── compacting ─────────────────────────────
@@ -334,9 +376,9 @@ function exchangeMessages(exchanges: readonly Exchange[], verbatim: readonly Ses
 /** `coveredLine` with a prepared summary: the last line of the transcript it was written from. */
 type Summary = { text: string; source: 'prepared' | 'immediate'; anchor: number; coveredLine?: number; lastSeen?: string }
 
-function summaryMessage(text: string, hasExchanges: boolean): SessionMessage {
-  const body = text.startsWith(CONTINUATION_HEAD) ? text : `${CONTINUATION_HEAD} The summary below covers the earlier portion of the conversation.\n\n${text}`
-  return { role: 'user', text: `${body}\n\n${hasExchanges ? EXCHANGES_FIRST : BEHIND_BOUNDARY} ${CONTINUE}`, toolUses: [] }
+function summaryMessage(text: string, history: string): SessionMessage {
+  const body = text.startsWith(CONTINUATION_HEAD) ? text : `${CONTINUATION_HEAD}\n\n${text}`
+  return { role: 'user', text: `${body}\n\n${HISTORY_NOTE}${history}\n\n${CONTINUE}`, toolUses: [] }
 }
 
 /** The line of the first message of `lines` from `from` on that has one. */
@@ -358,19 +400,17 @@ export function assemble(msgs: readonly SessionMessage[], summary: Summary, repo
   const verbatim = msgs.slice(cut)
   const firstLine = lineFrom(transcript?.lines ?? [], cut) ?? Infinity
   const sent = sentBeforeVerbatim(transcript, summary.coveredLine, firstLine)
-  const isTyped = (m: SessionMessage, i: number) => (transcript?.lines[cut + i] === undefined ? looksTyped(m) : transcript.typed[cut + i] === true)
-  const hasPerson = sent.length > 0 || verbatim.some(isTyped) || (transcript?.queued ?? []).some(q => q.line > firstLine)
-  const exchanges = hasPerson ? [] : (transcript?.exchanges ?? exchangesOf(msgs)).slice(-KEPT_EXCHANGES)
-  const before = [...exchangeMessages(exchanges, verbatim, firstLine), ...sent.map(q => built('user', SENT, q))]
-  if (before[before.length - 1]?.role === 'assistant' && verbatim[0]?.role === 'assistant') {
-    before.push({ role: 'user', text: `${NOTE_HEAD}Your work goes on below.`, toolUses: [] })
-  }
-  const head = summaryMessage(summary.text, exchanges.length > 0)
+  const before = sent.map(q => built('user', SENT, q))
+  const through = Math.min(summary.coveredLine ?? Infinity, firstLine - 1)
+  const exchanges = transcript ? coveredExchanges(transcript, through) : exchangesOf(msgs.slice(0, cut))
+  const reserved = messageTokens(summaryMessage(summary.text, '')) + sumTokens(before) + sumTokens(verbatim)
+  const room = historyRoom(Number(report.threshold), reserved)
+  const head = summaryMessage(summary.text, historySection(exchanges, room, report))
   Object.assign(report, {
     messagesBefore: msgs.length, anchor: summary.anchor, verbatimStart: cut,
     anchorFromLastSeen: summary.lastSeen ?? null,
     summaryTokens: messageTokens(head),
-    exchanges: exchanges.length, exchangeTokens: sumTokens(before), sentBeforeVerbatim: sent.length,
+    sentBeforeVerbatim: sent.length,
     verbatimMessages: verbatim.length, verbatimTokens: sumTokens(verbatim),
     transcriptPath: transcript?.path ?? null,
   })
@@ -515,13 +555,13 @@ async function publishThreshold($: EngineInterface): Promise<void> {
 }
 
 /** Runs scripts/transcript-lines.js and aligns its rows; a reason string when it cannot. */
-async function readTranscript($: EngineInterface, msgs: readonly SessionMessage[]): Promise<TranscriptPointer | string> {
+async function readTranscript($: EngineInterface, msgs: readonly SessionMessage[], coveredLine = 0): Promise<TranscriptPointer | string> {
   try {
     const script = `${$.plugin.root}/scripts/transcript-lines.js`
-    const run = await $.process.run(['node', script, await $.session.id(), await $.session.cwd()], { timeoutMs: TRANSCRIPT_LINES_TIMEOUT_MS })
+    const run = await $.process.run(['node', script, await $.session.id(), await $.session.cwd(), String(coveredLine)], { timeoutMs: TRANSCRIPT_LINES_TIMEOUT_MS })
     if (run.exitCode !== 0) return `transcript-lines exited ${run.exitCode}: ${run.stderr.trim().slice(0, 200)}`
     if (run.isStdoutTruncated) return 'transcript-lines output over 4 MiB'
-    const { rows, ...out } = JSON.parse(run.stdout) as { rows: TranscriptRow[] } & Pick<TranscriptPointer, 'path' | 'queued' | 'exchanges'>
+    const { rows, ...out } = JSON.parse(run.stdout) as { rows: TranscriptRow[] } & Pick<TranscriptPointer, 'path' | 'boundaryLine' | 'queued' | 'exchanges'>
     const aligned = alignRows(msgs, rows)
     return { ...out, lines: aligned.map(r => r?.line), typed: aligned.map(r => r?.typed === true) }
   } catch (err) {
@@ -546,47 +586,23 @@ async function preparedPath($: EngineInterface): Promise<string | undefined> {
   return `${home}/${PREPARED_DIR}/${await $.session.id()}.prepared.json`
 }
 
-/** The shell-prepared summary for this session, when one is on disk; undefined otherwise. */
-async function readPrepared($: EngineInterface): Promise<Prepared | undefined> {
+/** The same one-shot claim as the shell restore. No ready text crosses the process boundary twice. */
+async function takePrepared($: EngineInterface, report: Report): Promise<Prepared | undefined> {
   const path = await preparedPath($)
-  if (!path) return undefined
-  try {
-    if (!(await $.fs.exists(path))) return undefined
-    return JSON.parse(await $.fs.read(path)) as Prepared
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * The prepared file once its preparation stops running. The wait runs in scripts/precompact-wait.js,
- * which owns when to give up: a $.clock wait would spend the hook's 10 s budget, a process the hook
- * waits on does not.
- */
-async function awaitPrepared($: EngineInterface, prep: Prepared | undefined, report: Report): Promise<Prepared | undefined> {
-  if (prep?.status !== 'running') return prep
-  const path = await preparedPath($)
-  if (!path) return prep
+  if (!path || !(await $.fs.exists(path))) return undefined
+  const script = `${$.plugin.root}/scripts/precompact-wait.js`
   const startedAt = await $.clock.now()
   try {
-    const script = `${$.plugin.root}/scripts/precompact-wait.js`
-    const run = await $.process.run(['node', script, path], { timeoutMs: PREPARED_WAIT_PROCESS_MS })
-    report.preparedWaitResult = run.stdout.trim()
+    const run = await $.process.run(['node', script, path, '--claim'], { timeoutMs: PREPARED_WAIT_PROCESS_MS })
+    if (run.exitCode !== 0 || run.isStdoutTruncated || !run.stdout) throw new Error('prepared claim failed')
+    const prep = JSON.parse(run.stdout) as Prepared
+    report.preparedWaitResult = prep.status
+    return prep
   } catch (err) {
     report.preparedWaitError = String(err).slice(0, 200)
-  }
-  report.preparedWaitMs = (await $.clock.now()) - startedAt
-  return readPrepared($)
-}
-
-/** Marks the prepared file consumed so a second compaction cannot reuse the same summary. */
-async function clearPrepared($: EngineInterface): Promise<void> {
-  const path = await preparedPath($)
-  if (!path) return
-  try {
-    await $.fs.write(path, JSON.stringify({ status: 'consumed', consumedAt: Date.now() }, null, 2))
-  } catch {
-    /* the watcher removes a marker older than the compaction boundary this leaves in the transcript */
+    return undefined
+  } finally {
+    report.preparedWaitMs = (await $.clock.now()) - startedAt
   }
 }
 
@@ -623,15 +639,16 @@ async function writeReport($: EngineInterface, report: Report): Promise<string |
 }
 
 async function compact($: EngineInterface, e: SessionCompactInput, next: Next<'session.compact'>): Promise<SessionCompactResult> {
-  const threshold = await readThreshold($)
-  const report: Report = { trigger: e.trigger, threshold }
-  const prep = await awaitPrepared($, await readPrepared($), report)
-  const transcript = await readTranscript($, e.messages)
+  const report: Report = { trigger: e.trigger }
+  const prep = await takePrepared($, report)
+  report.threshold = await readThreshold($)
+  const transcript = await readTranscript($, e.messages, prep?.coveredLine)
   const pointer = typeof transcript === 'string' ? undefined : transcript
-  const ready = prep?.status === 'ready' && !!prep.summary && typeof prep.coveredLine === 'number'
+  const ready = prep?.status === 'ready' && !!prep.summary?.trim() && Number.isSafeInteger(prep.coveredLine)
+  const stale = ready && pointer && prep!.coveredLine! < (pointer.boundaryLine ?? 0)
 
   let summary: Summary
-  if (ready && pointer) {
+  if (ready && pointer && !stale) {
     const anchor = anchorFromCovered(pointer.lines, prep!.coveredLine!)
     summary = { text: prep!.summary!, source: 'prepared', anchor, coveredLine: prep!.coveredLine, lastSeen: prep!.lastSeen }
     report.coveredLine = prep!.coveredLine
@@ -639,12 +656,12 @@ async function compact($: EngineInterface, e: SessionCompactInput, next: Next<'s
     report.preparedStatus = prep?.status ?? 'absent'
     if (prep?.reason) report.preparedReason = prep.reason
     if (ready && !pointer) report.preparedFallback = 'transcript-unavailable'
+    if (stale) report.preparedFallback = 'before-last-boundary'
     const anchor = immediateAnchor(e.messages)
     const text = await summarizeNow($, withQueued(e.messages, anchor, pointer), report)
     // Core's compaction stands untouched and no handled marker is written, so the after-compact
     // shell hook runs its full restore: nothing is put back twice.
     if (!text) {
-      await clearPrepared($)
       $.ui.log(`super-compact: no summary (${report.immediateFailure ?? 'unknown'}); core compaction stands`)
       return next(e)
     }
@@ -655,7 +672,6 @@ async function compact($: EngineInterface, e: SessionCompactInput, next: Next<'s
   if (typeof transcript === 'string') report.linePointersUnavailable = transcript
   const messages = assemble(e.messages, summary, report, pointer)
   await persistSummary($, e.messages, summary.text, pointer, report)
-  await clearPrepared($)
   await writeReport($, report)
   return { messages, tokensBefore: sumTokens(e.messages) }
 }

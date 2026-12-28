@@ -6,8 +6,7 @@
  * Runs against a synthetic transcript under a throwaway HOME. Pins: the path is resolved from the
  * cwd with every non-alphanumeric char replaced by '-'; a session filed under another project dir
  * is still found; line numbers are 1-based JSONL lines; only rows after the last compaction boundary
- * are printed, so the output of a very long session stays small; what the person typed is marked; the last
- * five exchanges come from the whole file; a row without
+ * are printed, so the output of a very long session stays small; what the person typed is marked; the covered span and at least five exchanges come from originals across boundaries; a row without
  * text carries its tool id; each assistant content block row stands alone; head is the first 120 chars
  * with whitespace collapsed; a message a person queued comes whole, a queued notification does not; a
  * missing transcript exits 1.
@@ -111,7 +110,26 @@ const autonomous = (n) => Array.from({ length: n }, (_, i) => [...compaction(cop
 same("they are found across many compactions without a word of the person", [...old, ...autonomous(7)], ["1:q1=>2:to q1", "3:q2=>4:to q2"]);
 const many = Array.from({ length: 6 }, (_, i) => [person(`n${i}`), text(`m${i}`, `to n${i}`)]).flat();
 const late = exchangesFor([...old, ...autonomous(7), ...many]);
-check("the newest five are taken, from the newest spans alone", late.length === 5 && late[0].includes("n1=>") && late[4].includes("n5=>"), JSON.stringify(late));
+check("all six exchanges in the current span are kept", late.length === 6 && late[0].includes("n0=>") && late[5].includes("n5=>"), JSON.stringify(late));
+const lateRows = JSON.parse(run([EX_SID, CWD]).out);
+check("the latest boundary and both original timestamps are present", lateRows.boundaryLine === 47 &&
+  lateRows.exchanges[0].person[0].timestamp === many[0].timestamp && lateRows.exchanges[0].answer.timestamp === many[1].timestamp);
+const beforeLate = JSON.parse(run([EX_SID, CWD, "53"]).out);
+check("new live exchanges do not displace covered ones", beforeLate.exchanges[0].person[0].line === 1);
+
+// Each boundary can carry a different copy whose original precedes the four-span window.
+// Four genuine new pairs plus one mistaken copy would wrongly suppress the full read.
+for (let i = 0; i < 4; i++) {
+  const first = [person("original"), text("r", "original answer")];
+  const rebuilt = [person("[L1] (already handled) original"), text("s", "[L2] original answer", "<synthetic>")];
+  const spans = Array.from({ length: 4 }, (_, k) => [
+    ...compaction(k === i ? rebuilt : []), person(`real${k}`), text(`a${k}`, `reply${k}`),
+  ]).flat();
+  const got = exchangesFor([...first, ...spans]);
+  check(`rebuilt rows after window boundary ${i + 1} cannot fill the fifth slot`, got.length === 5 &&
+    got[0] === "1:original=>2:original answer" && got.slice(1).every((x, k) => x.includes(`real${k}=>`)), JSON.stringify(got));
+}
+
 same("in a session forked after a compaction the built messages are the originals", [...compaction([person("[L90] (already handled) q1"), text("s", "[L91] to q1", "<synthetic>")]), person("new")], ["3:q1=>4:to q1", "5:new=>open"]);
 // A rebuild that could not read the transcript has no [L{n}]: the replies stand plain, as <synthetic>.
 same("in a fork of a session whose rebuild had no pointers, an answered question stays answered", [...compaction([person("(already handled) q1"), text("s", "to q1", "<synthetic>"), person("(already handled) q2"), text("s", "to q2", "<synthetic>")])], ["3:q1=>4:to q1", "5:q2=>6:to q2"]);

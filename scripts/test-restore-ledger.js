@@ -237,7 +237,12 @@ check("stale handled marker ignored and removed", hk.ctx.startsWith("# Restored:
 // ── 4c'''. path 2 (no mod): a ready prepared summary leads the restore once, then is consumed ──
 
 const preparedFile = path.join(markerDir, `${SID}.prepared.json`);
-fs.writeFileSync(preparedFile, JSON.stringify({ status: "ready", summary: "## A\nPREPARED_SUMMARY_BODY\n## B\nx", coveredLine: 1 }));
+fs.writeFileSync(preparedFile, JSON.stringify({ status: "ready", summary: "STALE_BODY", coveredLine: 1 }));
+hk = runHook(SID, transcript);
+check("a stale claim is consumed without restoring it", !fs.readFileSync(restoreFile, "utf8").includes("STALE_BODY") &&
+  JSON.parse(fs.readFileSync(preparedFile, "utf8")).status === "consumed");
+const coveredLine = fs.readFileSync(transcript, "utf8").trimEnd().split("\n").length;
+fs.writeFileSync(preparedFile, JSON.stringify({ status: "ready", summary: "## A\nPREPARED_SUMMARY_BODY\n## B\nx", coveredLine }));
 hk = runHook(SID, transcript);
 const preparedRestore = fs.readFileSync(restoreFile, "utf8");
 check("path 2: the prepared summary leads the restore", preparedRestore.includes("PREPARED_SUMMARY_BODY"));

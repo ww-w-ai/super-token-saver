@@ -62,7 +62,8 @@ const path = require("path");
 const { deriveCachePath } = require("./preprocess.js");
 const { CACHE_BASE } = require("./lib/cache-paths.js");
 const codex = require("./lib/codex-transcript.js");
-const { AGENT_MESSAGE, LIMITS, TASK_NOTICE, copyFilter, fitNewestFirst, queuedText, startOf, textBlocks } = require("./lib/visible-text.js");
+const { claimPrepared } = require("./precompact-wait.js");
+const { isBoundary, AGENT_MESSAGE, LIMITS, TASK_NOTICE, copyFilter, fitNewestFirst, queuedText, startOf, textBlocks } = require("./lib/visible-text.js");
 
 /**
  * Estimated tokens of restore text the hook will hand back at most. Tokens, not characters: a
@@ -197,6 +198,7 @@ function classify(obj) {
 function readSegment(transcriptPath, fromLine) {
   const entries = [];
   let last = fromLine;
+  let boundaryLine = 0;
   const isCopy = copyFilter();
   let lineNum = 0;
   codex.forEachLine(transcriptPath, (line) => {
@@ -209,13 +211,14 @@ function readSegment(transcriptPath, fromLine) {
     } catch {
       return;
     }
+    if (isBoundary(obj)) boundaryLine = lineNum;
     if (obj.isSidechain || isCopy(obj) || lineNum <= fromLine) return;
     const c = classify(isCopy.record);
     if (!c) return;
     const ts = obj.timestamp || (obj.message && obj.message.timestamp) || "";
     entries.push({ lineNum, ts, role: c.role, text: c.text });
   });
-  return { entries, last };
+  return { entries, last, boundaryLine };
 }
 
 // ───────────────────────────── ledger files ─────────────────────────────
@@ -329,13 +332,13 @@ function appendSegment(transcriptPath) {
   const p = ledgerPaths(transcriptPath);
   migrateLedgerIfStale(p);
   const from = readCursor(p.cursor);
-  const { entries, last } = readSegment(p.parsePath, from);
+  const { entries, last, boundaryLine } = readSegment(p.parsePath, from);
   if (entries.length === 0) {
     if (last > from) {
       fs.mkdirSync(p.cacheDir, { recursive: true });
       fs.writeFileSync(p.cursor, String(last));
     }
-    return { paths: p, segment: "" };
+    return { paths: p, segment: "", boundaryLine };
   }
   const sid = shortSid(p.sessionId);
   const first = entries[0].ts;
@@ -350,7 +353,7 @@ function appendSegment(transcriptPath) {
   }
   fs.appendFileSync(p.ledger, segment + "\n");
   fs.writeFileSync(p.cursor, String(last));
-  return { paths: p, segment };
+  return { paths: p, segment, boundaryLine };
 }
 
 const SEGMENT_HEAD = /^### ▶ segment (\d+) — /m;
@@ -741,22 +744,6 @@ const VALUED = new Set(["--budget", "--out", "--prepared-json"]);
 /** Title of the section a path-2 run prepends: the summary the preparation fork wrote before compaction. */
 const PREPARED_SECTION_TITLE = "## Prepared summary (written shortly before this compaction)";
 
-/**
- * The ready summary inside a prepared.json, for path 2 (CC, super-compact mod off): the shell fork
- * wrote the summary but no mod rebuilt the conversation, so it is prepended to the restore here.
- * Any other status, or a missing/unreadable file, yields "" and the restore is the ledger alone
- * (path 3, unchanged).
- */
-function preparedSummary(file) {
-  if (!file) return "";
-  try {
-    const m = JSON.parse(fs.readFileSync(file, "utf8"));
-    return m && m.status === "ready" && typeof m.summary === "string" ? m.summary.trim() : "";
-  } catch {
-    return "";
-  }
-}
-
 function parseArgs(argv) {
   const opts = { transcript: null, append: false, hook: false, handled: false, budget: DEFAULT_BUDGET, out: null, preparedJson: null };
   for (let i = 0; i < argv.length; i++) {
@@ -787,11 +774,13 @@ function main() {
     process.stderr.write(`Error: file not found: ${abs}\n`);
     process.exit(1);
   }
-  const p = opts.append ? appendSegment(abs).paths : ledgerPaths(abs);
+  const marker = claimPrepared(opts.preparedJson);
+  const { paths: p, boundaryLine } = opts.append ? appendSegment(abs) : { paths: ledgerPaths(abs) };
   let sections = collectSections(p, opts.budget);
-  // Path 2 (mod off): the preparation fork wrote a summary but nothing rebuilt the conversation, so the
-  // prepared summary leads the restore. Path 3 passes no --prepared-json and this is a no-op.
-  const prepared = preparedSummary(opts.preparedJson);
+  // A shell-only restore has no summarizer. Use the ledger alone for a stale claim.
+  const prepared = marker?.status === "ready" && typeof marker.summary === "string" &&
+    Number.isSafeInteger(marker.coveredLine) && marker.coveredLine >= (boundaryLine ?? readSegment(p.parsePath, 0).boundaryLine)
+    ? marker.summary.trim() : "";
   if (prepared) sections = [{ title: PREPARED_SECTION_TITLE, blocks: [prepared] }, ...sections];
   const rendered = renderSections(sections);
   if (rendered.text.trim() === "") {

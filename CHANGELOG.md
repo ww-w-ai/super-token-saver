@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Claude Code compaction now quotes earlier exchanges inside the summary with their dates, speakers and original lines. Rebuilt copies no longer displace the user's words. Newer messages stay live.
+- History keeps the covered span or the last five exchanges, whichever is longer, newest first within a window-aware budget. Omitted exchanges have a count and line range.
+- Prepared summaries are claimed once before use. Claude Code writes a new summary when the prepared one predates the latest compaction.
+
 ## [3.10.2] - 2026-12-26
 
 ### Changed: more room after a compaction in Claude Code

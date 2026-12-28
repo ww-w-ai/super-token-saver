@@ -3,8 +3,8 @@
  * precompact-wait.js — waits until a prepared-summary marker leaves the "running" state.
  *
  * Two callers, one rule:
- *   - hooks/super-compact.ts (Claude Code with the mod) runs it through $.process.run when
- *     compaction arrives while precompact-prepare.js is still writing the summary. A hook's own
+ *   - hooks/super-compact.ts (Claude Code with the mod) runs it with --claim to take a ready
+ *     summary, waiting first if precompact-prepare.js is still writing it. A hook's own
  *     budget is 10 s and a $.clock wait spends it; a process the hook waits on does not.
  *   - the PreCompact hook (`--hook`), on Claude Code without the mod and on Codex, where nothing
  *     else can hold compaction back. It reads the session id from the hook's stdin.
@@ -17,6 +17,7 @@
  *
  * Usage: node precompact-wait.js <markerPath>      prints "ready", "failed", "dead", "running"
  *                                                  (timed out), "absent", "consumed"
+ *        node precompact-wait.js <markerPath> --claim   prints the claimed marker as JSON
  *        node precompact-wait.js --hook             PreCompact hook; prints nothing
  * Always exits 0: a failed wait must never block compaction.
  */
@@ -78,6 +79,30 @@ function waitFor(marker) {
   });
 }
 
+/**
+ * Serialize readers of the same generation with an exclusive temporary file. Recheck after
+ * acquiring it: another reader may already have renamed its file over the marker. Only return
+ * the summary after the atomic replacement, even when the caller later falls back to core.
+ */
+function claimPrepared(marker) {
+  if (!marker) return undefined;
+  const m = readMarker(marker);
+  if (m?.status !== "ready") return m;
+  const tmp = `${marker}.consume-${m.armedAt ?? 0}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({ status: "consumed", consumedAt: Date.now() }), { flag: "wx" });
+  } catch (err) {
+    if (err.code === "EEXIST") return undefined;
+    throw err;
+  }
+  if (JSON.stringify(readMarker(marker)) !== JSON.stringify(m)) {
+    fs.unlinkSync(tmp);
+    return undefined;
+  }
+  fs.renameSync(tmp, marker);
+  return m;
+}
+
 function hookMarker() {
   let input = {};
   try { input = JSON.parse(fs.readFileSync(0, "utf8")); } catch { /* no input, nothing to wait for */ }
@@ -93,9 +118,12 @@ async function main() {
     return;
   }
   const marker = args[0];
-  process.stdout.write(`${marker ? await waitFor(marker) : "absent"}\n`);
+  const result = marker ? await waitFor(marker) : "absent";
+  if (args[1] === "--claim") {
+    process.stdout.write(JSON.stringify(claimPrepared(marker) ?? { status: "absent" }));
+  } else process.stdout.write(`${result}\n`);
 }
 
 if (require.main === module) main().catch(() => {});
 
-module.exports = { state, waitBudgetMs, WAIT_CAP_MS };
+module.exports = { claimPrepared, state, waitBudgetMs, WAIT_CAP_MS };

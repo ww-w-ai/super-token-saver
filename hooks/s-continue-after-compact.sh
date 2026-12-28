@@ -3,7 +3,7 @@
 #
 # super-compact paths: ① (CC, mod on) the mod rebuilt the conversation and left a handled marker —
 # this hook consumes it and injects only a pointer to restore.md. ② (CC, mod off) the preparation fork left
-# a ready prepared.json but nothing rebuilt the conversation — this hook passes --prepared-json so
+# a ready prepared.json but nothing rebuilt the conversation — restore-ledger claims it once so
 # restore-ledger.js leads the restore with that summary. ③ (Codex / prepare failed) no marker, no
 # prepared summary — restore-ledger.js reads the dropped turns from the transcript as-is.
 #
@@ -115,31 +115,9 @@ def restored(handled):
     if run.returncode != 0:
         return None
     text = run.stdout.strip()
-    if text and not handled:
-        consume_prepared()
     # An empty restore is a failure, not a result: announcing one that carried
     # nothing is worse than falling back to asking for it.
     return text if text else None
-
-
-def consume_prepared():
-    """Marks a ready prepared summary consumed once a restore has carried it.
-
-    The mod does this itself (path 1). Without it (path 2: Claude Code before 2.1.287, Codex) the
-    file stayed "ready" until the watcher next saw the context under half the threshold, so a
-    compaction before that would have led with the same, older summary again. A running or failed
-    marker is left alone: the watcher retries those.
-    """
-    try:
-        with open(prepared_marker) as f:
-            if json.load(f).get("status") != "ready":
-                return
-        tmp = f"{prepared_marker}.tmp-{os.getpid()}"
-        with open(tmp, "w") as f:
-            json.dump({"status": "consumed", "consumedAt": int(time.time() * 1000)}, f)
-        os.replace(tmp, prepared_marker)
-    except Exception:
-        pass
 
 
 def instruction():

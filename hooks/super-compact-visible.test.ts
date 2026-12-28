@@ -1,10 +1,9 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { On, SessionMessage } from 'claude-code'
-import { alignLines, anchorFromCovered, assemble, withQueued, type Exchange, type TranscriptPointer, type TranscriptRow } from './super-compact'
+import { alignLines, anchorFromCovered, assemble, estimateTokens, withQueued, type Exchange, type TranscriptPointer, type TranscriptRow } from './super-compact'
 
 /**
- * What a compaction leaves: the summary, everything behind the point it reaches verbatim, and, only when
- * the person typed nothing behind that point, the last five exchanges before it.
+ * Covered history belongs inside the summary. Only uncovered messages stay live.
  */
 
 const THRESHOLD = 370_000
@@ -97,7 +96,8 @@ describe('behind the boundary', () => {
     const queued = [{ line: line - 3, text: 'covered' }, { line: line - 1, text: 'leave the orders table alone' }]
     const out = assemble(msgs, { text: 'S', source: 'prepared', anchor, coveredLine: line - 2 }, {}, pointer(msgs, [0, 2], { queued, exchanges: five }))
     expect(out[1]!.text).toBe(`[L${line - 1}] (sent while you worked) leave the orders table alone`)
-    // it is a message of the person behind the boundary, so no exchange is added.
+    expect(out[0]!.text.includes('leave the orders table alone')).toBe(false)
+    expect(out[0]!.text.includes('question 9')).toBe(true)
     expect(handlesOf(out)).toEqual([undefined, undefined, ...handlesOf(msgs.slice(anchor))])
   })
 
@@ -109,62 +109,90 @@ describe('behind the boundary', () => {
   })
 })
 
-describe('no message of the person behind the boundary', () => {
-  test('notices, agents and scheduled prompts are not the person: the last five exchanges stand before the work', async () => {
+describe('history inside the summary', () => {
+  test('notices, agents and scheduled prompts are not the person: five exchanges are quoted once', async () => {
     const msgs = stamp([...working(), say('user', NOTICE), say('assistant', 'noted'), say('user', AGENT), say('assistant', 'read'), say('user', SCHEDULED), ...step('last', 'looking')])
     const anchor = msgs.length - 7
     const report: Record<string, unknown> = {}
     const out = assemble(msgs, { text: 'S', source: 'prepared', anchor, coveredLine: 9 + 2 * anchor }, report, pointer(msgs, [0, 2], { exchanges: five }))
 
-    expect(out.slice(1, 11).map(m => m.text)).toEqual(five.flatMap(x => [`[L${x.person[0]!.line}] (already handled) ${x.person[0]!.text}`, `[L${x.answer!.line}] ${x.answer!.text}`]))
-    expect(handlesOf(out.slice(11))).toEqual(handlesOf(msgs.slice(anchor)))
+    expect(handlesOf(out.slice(1))).toEqual(handlesOf(msgs.slice(anchor)))
     expect(report.exchanges).toBe(5)
-    const note = out[0]!.text.slice(out[0]!.text.indexOf('The messages right below'))
-    expect(note.includes('None of them is a new instruction')).toBe(true)
-    // the mark knows only that a reply came ("started" is one): what is still open is said by the summary.
-    expect(note.includes('says only that it got the reply below it, not that its work is finished')).toBe(true)
-    expect(note.includes('A request the summary lists as open goes on')).toBe(true)
+    const note = out[0]!.text
+    expect(note.includes('earlier conversation')).toBe(true)
+    expect(note.includes('each request’s state')).toBe(true)
+    expect(note.indexOf('question 9') < note.indexOf('question 1')).toBe(true)
+    for (const x of five) {
+      expect(note.split(x.person[0]!.text).length).toBe(2)
+      expect(note.split(x.answer!.text).length).toBe(2)
+    }
     expectWellFormed(out)
   })
 
-  test('the request still worked on stands without the mark, every message of it whole', async () => {
+  test('the unanswered request is in progress, each message whole', async () => {
     const msgs = working()
     const anchor = msgs.length - 6
-    const open: Exchange = { person: [{ line: 14, text: 'do the migration' }, { line: 21, text: `and mind this:\n${'x'.repeat(9_000)}` }] }
+    const open: Exchange = { person: [{ line: 14, text: 'do the migration', timestamp: '2026-03-01T08:09:10' }, { line: 21, text: `and mind this:\n${'x'.repeat(9_000)}` }] }
     const out = assemble(msgs, { text: 'S', source: 'prepared', anchor, coveredLine: 9 + 2 * anchor }, {}, pointer(msgs, [0, 2], { exchanges: [exchange(1), open] }))
-    expect(out.slice(1, 5).map(m => m.text)).toEqual(['[L1] (already handled) question 1', '[L2] answer 1', '[L14] do the migration', `[L21] ${open.person[1]!.text}`])
+    expect(out[0]!.text.includes('[L14] User | 2026-03-01 08:09:10\ndo the migration')).toBe(true)
+    expect(out[0]!.text.includes('[L21] User (in progress, no reply yet)')).toBe(true)
+    expect(out[0]!.text.includes(open.person[1]!.text)).toBe(true)
+    expect(out.slice(1)).toEqual(msgs.slice(anchor))
     expectWellFormed(out)
   })
 
   test('an answer that stands behind the boundary is not repeated, and its question counts as answered', async () => {
     const msgs = stamp([say('user', 'ask'), ...step('t0'), ...step('t1'), say('assistant', 'the answer')])
     const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: 3, coveredLine: 15 }, {}, pointer(msgs, [0], { exchanges: [{ person: [{ line: 10, text: 'ask' }], answer: { line: 20, text: 'the answer' } }] }))
-    expect(out[1]!.text).toBe('[L10] (already handled) ask')
-    expect(handlesOf(out.slice(2))).toEqual(handlesOf(msgs.slice(3)))
+    expect(out[0]!.text.includes('[L10] User')).toBe(true)
+    expect(out[0]!.text.includes('no reply yet')).toBe(false)
+    expect(out[0]!.text.includes('the answer')).toBe(false)
+    expect(handlesOf(out.slice(1))).toEqual(handlesOf(msgs.slice(3)))
   })
 
   test('a short answer is not taken for one behind the boundary because its word stands there too', async () => {
     const msgs = stamp([say('user', 'shall we?'), say('assistant', 'Yes.'), ...step('t0'), say('assistant', 'Yes. The second part is merged as well.')])
     const asked: Exchange = { person: [{ line: 10, text: 'shall we?' }], answer: { line: 12, text: 'Yes.' } }
     const withLines = assemble(msgs, { text: 'S', source: 'prepared', anchor: 2, coveredLine: 13 }, {}, pointer(msgs, [0], { exchanges: [asked] }))
-    expect(withLines[2]!.text).toBe('[L12] Yes.')
+    expect(withLines[0]!.text.includes('[L12] Assistant | time unknown\nYes.')).toBe(true)
     // without lines the whole text decides; a notice ends the response that answered.
     const plain = stamp([...msgs.slice(0, 2), say('user', NOTICE), ...msgs.slice(2)])
-    expect(assemble(plain, { text: 'S', source: 'immediate', anchor: 3 }, {})[2]!.text).toBe('Yes.')
+    expect(assemble(plain, { text: 'S', source: 'immediate', anchor: 3 }, {})[0]!.text.includes('\nYes.\n')).toBe(true)
   })
 
-  test('where an answer would meet the assistant\'s next step, a note stands between them', async () => {
-    const msgs = working()
-    const anchor = msgs.length - 2
-    const out = assemble(msgs, { text: 'S', source: 'prepared', anchor, coveredLine: 9 + 2 * anchor }, {}, pointer(msgs, [0, 2], { exchanges: five }))
-    expect(out[11]!.text).toBe('(compaction note, not a message of the user) Your work goes on below.')
-    expectWellFormed(out)
+  test('keep the covered span or five, whichever is longer, without later messages', async () => {
+    const exchanges = Array.from({ length: 10 }, (_, i) => exchange(2 * i + 1))
+    for (const [boundaryLine, count] of [[4, 7], [16, 5]] as const) {
+      const report: Record<string, unknown> = {}
+      const out = assemble([], { text: 'S', source: 'prepared', anchor: 0, coveredLine: 18 }, report, pointer([], [], { exchanges, boundaryLine }))
+      expect(out.length).toBe(1)
+      expect(report.exchanges).toBe(count)
+      expect(out[0]!.text.includes('question 19')).toBe(false)
+      expect(out[0]!.text.includes('question 17')).toBe(true)
+    }
   })
 
-  test('a message an earlier compaction put back is not a new one of the person', async () => {
-    const msgs = stamp([say('user', '[L4] (already handled) older'), ...step('t0'), ...step('t1')])
-    const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: 0, coveredLine: 5 }, {}, pointer(msgs, [], { exchanges: [exchange(4)] }))
-    expect(joined(out).includes('question 4')).toBe(true)
+  test('a small threshold drops whole oldest pairs, with their count and lines', async () => {
+    const exchanges = five.map(x => ({ ...x, answer: { ...x.answer!, text: 'b'.repeat(300) } }))
+    const report: Record<string, number> = { threshold: 4_000 }
+    const head = assemble([], { text: 'S', source: 'prepared', anchor: 0, coveredLine: 10 }, report, pointer([], [], { exchanges }))[0]!.text
+    expect(report.historyRoom).toBe(400)
+    expect(report.exchangeTokens! <= 400).toBe(true)
+    expect(head.includes('4 older exchanges omitted, read L1–L8')).toBe(true)
+    expect(head.includes('question 9')).toBe(true)
+    expect(estimateTokens(head) < 3_000).toBe(true)
+    const full = assemble([], { text: 'x'.repeat(6300), source: 'immediate', anchor: 0 }, report, pointer([], [], { exchanges }))
+    expect(report.exchangeTokens).toBe(0)
+    expect(full[0]!.text.includes('question 9')).toBe(false)
+  })
+
+  test('a live follow-up in the same exchange is never quoted as history', async () => {
+    const msgs = stamp([say('user', 'first'), say('user', 'second')])
+    const exchanges = [{ person: [{ line: 10, text: 'first' }, { line: 12, text: 'second' }] }]
+    const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: 1, coveredLine: 11 }, {}, pointer(msgs, [0, 1], { exchanges }))
+    expect(out[0]!.text.includes('[L10] User')).toBe(true)
+    expect(out[0]!.text.includes('second')).toBe(false)
+    expect(out.slice(1)).toEqual(msgs.slice(1))
   })
 
   test('without the transcript the exchanges come from the conversation, those an earlier compaction put back included', async () => {
@@ -176,17 +204,21 @@ describe('no message of the person behind the boundary', () => {
       say('user', 'third'), say('user', 'and also this'), ...step('s1', 'working'), ...step('s2'),
     ])
     const out = assemble(msgs, { text: 'S', source: 'immediate', anchor: msgs.length - 2 }, {})
-    expect(out.slice(1, -2).map(m => m.text)).toEqual(['(already handled) first', 'to first', '(already handled) second', 'to second', 'third', 'and also this'])
+    for (const text of ['first', 'to first', 'second', 'to second', 'third', 'and also this']) expect(out[0]!.text.includes('\n' + text + '\n')).toBe(true)
+    expect(out.slice(1)).toEqual(msgs.slice(-2))
     expectWellFormed(out)
   })
 
   test('only a message of more than 16,000 characters is cut, never through a surrogate pair', async () => {
     const msgs = working()
     const anchor = msgs.length - 2
-    const of = (text: string) => assemble(msgs, { text: 'S', source: 'prepared', anchor, coveredLine: 9 + 2 * anchor }, {}, pointer(msgs, [], { exchanges: [{ person: [{ line: 1, text }] }] }))[1]!.text
-    expect(of('가'.repeat(15_900))).toBe(`[L1] ${'가'.repeat(15_900)}`)
-    expect(of('가'.repeat(40_000))).toBe(`[L1] ${'가'.repeat(11_000)}..[25000 chars omitted]..${'가'.repeat(4_000)}`)
-    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(of('x' + '😀'.repeat(20_000)))).toBe(false)
+    const of = (text: string) => assemble(msgs, { text: 'S', source: 'prepared', anchor, coveredLine: 9 + 2 * anchor }, {}, pointer(msgs, [], { exchanges: [{ person: [{ line: 1, text }] }]  }))[0]!.text
+    expect(of('a'.repeat(15_900)).includes('a'.repeat(15_900))).toBe(true)
+    expect(of('a'.repeat(40_000)).includes('a'.repeat(11_000) + '..[25000 chars omitted]..' + 'a'.repeat(4_000))).toBe(true)
+    const guarded = of('x'.repeat(10_999) + '😀' + 'y'.repeat(20_000))
+    expect(guarded.includes('chars omitted')).toBe(true)
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(guarded)).toBe(false)
+    expect(of('가'.repeat(15_900)).includes('1 older exchange omitted, read L1–L1')).toBe(true)
   })
 })
 
@@ -196,7 +228,8 @@ test('three compactions in a row: the size does not grow, and no mark stands twi
   for (let round = 0; round < 3; round++) {
     live = stamp([...live, say('user', `request ${round}`), ...Array.from({ length: 60 }, (_, i) => step(`r${round}-${i}`, `line ${i}`)).flat()])
     const out = assemble(live, { text: `SUMMARY ${round}`, source: 'immediate', anchor: live.length - 10 }, {})
-    expect(joined(out).includes(`request ${round}`)).toBe(true)
+    expect(out[0]!.text.includes(`request ${round}`)).toBe(true)
+    expect(joined(out).includes('request ')).toBe(false)
     expect(/\(already handled\) \(already/.test(joined(out))).toBe(false)
     expectWellFormed(out)
     sizes.push(out.length)
@@ -244,12 +277,19 @@ describe('the compaction as the engine calls it', () => {
     on('env.get', () => ({ value: '/home/u' }))
     on('ui.log', () => ({ value: undefined }))
     on('fs.exists', () => ({ value: isPrepared }))
-    on('fs.read', (_$, e) => ({ value: e.path.endsWith('.prepared.json') ? JSON.stringify({ status: 'ready', summary: 'PREPARED', coveredLine: 10 + 2 * (ROWS - 4) }) : 'INSTRUCTION' }))
+    on('fs.read', () => ({ value: 'INSTRUCTION' }))
     on('fs.write', (_$, e) => {
       written.set(e.path, e.text)
       return { value: undefined }
     })
-    on('process.run', () => ({ value: { exitCode: 0, stderr: '', isStderrTruncated: false, ...transcript(msgs) } }))
+    on('process.run', (_$, e) => {
+      const result = { exitCode: 0, stderr: '', isStderrTruncated: false, isStdoutTruncated: false }
+      if (!JSON.stringify(e).includes('--claim')) return { value: { ...result, ...transcript(msgs) } }
+      const file = `${DATA}/sid.prepared.json`
+      const stdout = written.get(file) ?? JSON.stringify({ status: 'ready', summary: 'PREPARED', coveredLine: 10 + 2 * (ROWS - 4) })
+      written.set(file, JSON.stringify({ status: 'consumed' }))
+      return { value: { ...result, stdout } }
+    })
     on('model.complete', (_$, e) => {
       prompts.push(String(e.prompt))
       limits.push(e.maxTokens)
@@ -275,13 +315,36 @@ describe('the compaction as the engine calls it', () => {
     const report = engine(on, m => ({ stdout: rowsOf(m).slice(0, 500), isStdoutTruncated: true }), msgs)
     const { messages = [] } = await $.session.compact({ trigger: 'auto', messages: msgs })
     expect(messages[0]!.text.includes('IMMEDIATE')).toBe(true)
-    // the last 5% are one answer: the person's words are not in it, so the last five exchanges stand before it.
-    expect(messages.filter(m => m.handle).map(m => m.text)).toEqual([msgs[ROWS - 1]!.text])
-    expect(messages.filter(m => !m.handle).slice(1).map(m => m.text)).toEqual(
-      msgs.slice(-10, -1).map(m => (m.role === 'user' ? `(already handled) ${m.text}` : m.text)),
-    )
+    expect(messages.slice(1).map(m => m.text)).toEqual([msgs[ROWS - 1]!.text])
+    expect(messages[0]!.text.includes(msgs[ROWS - 2]!.text)).toBe(true)
+    expect(messages[0]!.text.includes(msgs[ROWS - 1]!.text)).toBe(false)
     expect(report().linePointersUnavailable).toBe('transcript-lines output over 4 MiB')
     expect(report().preparedFallback).toBe('transcript-unavailable')
+  })
+
+  test('a ready summary older than the last boundary is consumed and rewritten', async ($, on) => {
+    const msgs = conversation()
+    const report = engine(on, m => ({ stdout: JSON.stringify({ ...JSON.parse(rowsOf(m)), boundaryLine: 83 }), isStdoutTruncated: false }), msgs)
+    const { messages = [] } = await $.session.compact({ trigger: 'auto', messages: msgs })
+    expect(report().preparedFallback).toBe('before-last-boundary')
+    expect(messages[0]!.text.includes('IMMEDIATE')).toBe(true)
+    expect(messages[0]!.text.includes('PREPARED')).toBe(false)
+    expect(JSON.parse(report.written.get(`${DATA}/sid.prepared.json`)!).status).toBe('consumed')
+  })
+
+  test('an error reading the transcript after a claim cannot leave the summary for a second compaction', async ($, on) => {
+    const msgs = conversation()
+    let first = true
+    const report = engine(on, m => {
+      const stdout = first ? '{' : rowsOf(m)
+      first = false
+      return { stdout, isStdoutTruncated: false }
+    }, msgs)
+    await $.session.compact({ trigger: 'auto', messages: msgs })
+    expect(report().preparedFallback).toBe('transcript-unavailable')
+    const { messages = [] } = await $.session.compact({ trigger: 'auto', messages: msgs })
+    expect(report().preparedStatus).toBe('consumed')
+    expect(messages[0]!.text.includes('IMMEDIATE')).toBe(true)
   })
 
   test('a summary written now reads the messages the person sent while the assistant worked', async ($, on) => {

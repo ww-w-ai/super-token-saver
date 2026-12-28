@@ -1,7 +1,7 @@
 /**
  * What the person saw in a transcript, and how a restore fits it into its room. Shared by
  * preprocess.js, restore.js, restore-ledger.js and transcript-lines.js; the limits themselves are in
- * visible-limits.js. The super-compact module has its own rule: it puts back only what its summary does not cover.
+ * visible-limits.js. The super-compact module has its own rule: it quotes covered exchanges inside its summary.
  */
 
 const LIMITS = require("./visible-limits.js");
@@ -98,19 +98,17 @@ const headKey = (role, text) => `${role}\u0000${text.replace(/\s+/g, " ").trim()
  * the host closed without a reply.
  *
  * `isMidFile`: the reading starts at a boundary with originals before it, which this filter has not seen.
- * Every built or older row behind that boundary is then a copy.
+ * Every boundary in the window may repeat those originals. A full read resolves forks.
  */
 function copyFilter({ isMidFile = false } = {}) {
   const seen = new Set();
   const heads = new Set();
   let boundaryTs = "";
   let behind = false;
-  let boundaries = 0;
   const filter = (obj) => {
     filter.record = obj;
     filter.isPlainReply = false;
     if (isBoundary(obj)) {
-      boundaries++;
       boundaryTs = obj.timestamp || "";
       behind = true;
       return false;
@@ -124,7 +122,7 @@ function copyFilter({ isMidFile = false } = {}) {
     const key = `${queued ? "queued" : role}\u0000${text}`;
     const head = headKey(role, built === null ? text : built);
     const older = Boolean(boundaryTs && obj.timestamp && obj.timestamp < boundaryTs);
-    const isUnseenCopy = isMidFile && boundaries === 1 && behind;
+    const isUnseenCopy = isMidFile && behind;
     const isSynthetic = role === "assistant" && message.model === "<synthetic>";
     let copy = false;
     if (built !== null) {

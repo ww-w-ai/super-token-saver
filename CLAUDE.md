@@ -159,38 +159,38 @@ the fork began — every later line is newer than the summary. **The summary ins
 | prepare at the arm point | fork → `prepared.json` | same |
 | preparation still running | the mod waits | the `PreCompact` hook waits |
 | compaction | the mod: prepared summary; else summarizes then and there; else core untouched | engine default |
-| after-compact shell hook | handled marker → pointer to `restore.md` only; no marker → full ledger restore | ready prepared summary leads the restore (`restore-ledger.js --prepared-json`), then is marked consumed; else the ledger as-is |
+| after-compact shell hook | handled marker → pointer to `restore.md` only; no marker → full ledger restore | `restore-ledger.js --prepared-json` claims a ready summary before restoring it; else the ledger as-is |
 | machine messages (teammate reports, subagent notices) | their content in the summary; behind its boundary verbatim | summary layer when prepared, else re-injected verbatim |
 
 **The mod is Claude Code-only** (2.1.287+). `hooks/hooks.json` lists `hooks/super-compact.ts` under
 `modules` beside the shell `hooks` (older Claude Code strips the unknown key; `claude plugin
 validate` reads both). It handles `/compact` and auto-compaction alike and rebuilds the conversation
-as follows. The owner's rule (2026-12-26): the covered part is in the summary, so nothing of it comes back
-beside it.
-1. The summary of everything up to its boundary (section A = before the last compaction, section B = since
-   then). Its instruction asks for every open request, decision and standing directive in the person's own
-   words, because their messages do not come back.
-2. Only when the person typed nothing behind the boundary (an autonomous run; notices, agents' messages and
-   scheduled prompts are not theirs): the last `KEPT_EXCHANGES` (5) exchanges before it, their words whole
-   with the answer to each, `[L{n}]` in front. `scripts/transcript-lines.js` finds them in the transcript,
-   across earlier compactions, so a rebuild never has to be read back.
-3. Everything behind the boundary, verbatim, tool results included.
+as follows.
+
+1. One continuation message contains sections A and B and a record of earlier exchanges.
+   The [instruction](scripts/super-compact-prompt.txt) dates quotes and states what remains open.
+   The record labels speakers, local times, original lines and the request awaiting a reply.
+   Missing transcript metadata is marked unknown.
+2. [Transcript lines](scripts/transcript-lines.js) finds originals across compactions. A partial
+   read skips copies behind every boundary and a short result triggers a full read, which also
+   recovers a fork's only copies. Keep the covered span or five exchanges, whichever is longer.
+   Fit newest first within 20,000 estimated tokens and 10% of the engine threshold. Reserve the
+   summary and live turns first, leaving at least 25% free when possible. Give the count and line
+   range of omitted exchanges when the notice fits.
+3. Only messages after the cutoff stay live, including tool results.
+
+Both the mod and the shell restore use [the same claim](scripts/precompact-wait.js). The ready
+marker becomes consumed before either receives its text. A claim older than the last boundary
+requires a fresh summary in the mod. The shell alone restores the ledger in that case.
 
 The boundary is behind the last message known to be covered (`coveredLine`): one whose transcript row is not
 found counts as not covered. It moves back only to the call of a tool result that
-arrived behind it (`verbatimStart`). Replayed on 12 compactions of one autonomous session: 100K tokens put
-back before, 42K now, of which 26K are the tool traffic behind the boundary.
+arrived behind it (`verbatimStart`).
 With no prepared summary the boundary is the start of the last 5% of the conversation and the module
 summarizes the rest itself (`$.model.complete` on the session's model; a 400/413 refusal splits the request in two,
 the older half carried as a continuation summary). When that fails too it returns `next(e)`
 untouched and writes no handled marker.
 
-- **A restored past user message must never read as a new request.** The exchanges of point 2 are real
-  `user` messages, so one that got a reply carries `(already handled)`. The mark cannot know whether the work is
-  finished ("started" is a reply too), so the summary message says that the summary's open requests go on and
-  the rest is history. One without a reply has no mark and is the request being worked on. The hook restore
-  and `restore.js` open with the same statement. A restore path without it made the model re-run old user
-  turns after an auto-compact.
 - **Messages sent while the assistant works are attachments, which the engine leaves out of what it hands
   the mod.** It writes one again by itself only behind the first verbatim message. So a summary written at
   the compaction gets them in its request (`withQueued`), and one that stands between `coveredLine` and the
