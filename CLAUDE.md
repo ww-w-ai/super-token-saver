@@ -178,7 +178,7 @@ as follows.
 3. Only messages after the cutoff stay live, including tool results.
 
 Both the mod and the shell restore use [the same claim](scripts/precompact-wait.js). The ready
-marker becomes consumed before either receives its text. A claim older than the last boundary
+marker becomes consumed before either receives its text. A claim before the latest boundary or beyond the transcript end
 requires a fresh summary in the mod. The shell alone restores the ledger in that case.
 
 The boundary is behind the last message known to be covered (`coveredLine`): one whose transcript row is not

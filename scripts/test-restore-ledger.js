@@ -242,6 +242,10 @@ hk = runHook(SID, transcript);
 check("a stale claim is consumed without restoring it", !fs.readFileSync(restoreFile, "utf8").includes("STALE_BODY") &&
   JSON.parse(fs.readFileSync(preparedFile, "utf8")).status === "consumed");
 const coveredLine = fs.readFileSync(transcript, "utf8").trimEnd().split("\n").length;
+fs.writeFileSync(preparedFile, JSON.stringify({ status: "ready", summary: "PAST_EOF", coveredLine: coveredLine + 1 }));
+hk = runHook(SID, transcript);
+check("reject a claim past the actual end of the transcript", !fs.readFileSync(restoreFile, "utf8").includes("PAST_EOF") &&
+  JSON.parse(fs.readFileSync(preparedFile, "utf8")).status === "consumed");
 fs.writeFileSync(preparedFile, JSON.stringify({ status: "ready", summary: "## A\nPREPARED_SUMMARY_BODY\n## B\nx", coveredLine }));
 hk = runHook(SID, transcript);
 const preparedRestore = fs.readFileSync(restoreFile, "utf8");

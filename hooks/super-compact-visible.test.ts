@@ -86,6 +86,10 @@ describe('behind the boundary', () => {
     for (const [msgs, lines] of [[start, [10, 12, undefined]], [[...start, ...step('t0')], [10, 12, undefined, 16, 18]]] as const) {
       const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: anchorFromCovered(lines, 12), coveredLine: 12 }, {}, pointer(msgs, [0], { lines }))
       expect(out.slice(1)).toEqual(msgs.slice(2))
+      const exchanges = [{ person: [{ line: 14, text: newest.text }] }]
+      const immediate = assemble(msgs, { text: 'S', source: 'immediate', anchor: 2 }, {}, pointer(msgs, [0], { lines, exchanges }))
+      expect(immediate[0]!.text.includes(newest.text)).toBe(false)
+      expect(immediate.slice(1)).toEqual(msgs.slice(2))
     }
   })
 
@@ -312,7 +316,7 @@ describe('the compaction as the engine calls it', () => {
     return Object.assign(report, { written, prompts, limits })
   }
   const rowsOf = (msgs: readonly SessionMessage[]) =>
-    JSON.stringify({ path: '/p/sid.jsonl', rows: msgs.map((m, i) => ({ line: 10 + 2 * i, role: m.role, head: m.text.slice(0, 120), ...(m.role === 'user' ? { typed: true } : {}) })), queued: [{ line: 13, text: 'sent in between' }], exchanges: [] })
+    JSON.stringify({ path: '/p/sid.jsonl', lineCount: 10 + 2 * msgs.length, rows: msgs.map((m, i) => ({ line: 10 + 2 * i, role: m.role, head: m.text.slice(0, 120), ...(m.role === 'user' ? { typed: true } : {}) })), queued: [{ line: 13, text: 'sent in between' }], exchanges: [] })
 
   test('with the list of lines, the prepared summary is used and everything past its last line stands behind it', async ($, on) => {
     const msgs = conversation()
@@ -343,6 +347,15 @@ describe('the compaction as the engine calls it', () => {
     expect(messages[0]!.text.includes('IMMEDIATE')).toBe(true)
     expect(messages[0]!.text.includes('PREPARED')).toBe(false)
     expect(JSON.parse(report.written.get(`${DATA}/sid.prepared.json`)!).status).toBe('consumed')
+  })
+
+  test('a claim from a longer transcript cannot swallow the current live tail', async ($, on) => {
+    const msgs = conversation().slice(0, ROWS - 10)
+    const report = engine(on, m => ({ stdout: rowsOf(m), isStdoutTruncated: false }), msgs)
+    const { messages = [] } = await $.session.compact({ trigger: 'auto', messages: msgs })
+    expect(report().preparedFallback).toBe('past-transcript-end')
+    expect(messages[0]!.text.includes('IMMEDIATE')).toBe(true)
+    expect(messages[messages.length - 1]!.handle).toBe(msgs[msgs.length - 1]!.handle)
   })
 
   test('an error reading the transcript after a claim cannot leave the summary for a second compaction', async ($, on) => {

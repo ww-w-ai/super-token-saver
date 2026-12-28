@@ -117,6 +117,7 @@ export type Exchange = { person: readonly Said[]; answer?: Said; continued?: boo
 export type TranscriptPointer = {
   path: string
   boundaryLine?: number
+  lineCount?: number
   lines: readonly (number | undefined)[]
   typed: readonly boolean[]
   queued: readonly { line: number; text: string }[]
@@ -421,14 +422,26 @@ function sentBeforeVerbatim(transcript: TranscriptPointer | undefined, coveredLi
   return (transcript?.queued ?? []).filter(q => q.line > coveredLine && q.line < firstLine)
 }
 
+/** If the first live row is unaligned, stop at the last known covered row. */
+function historyThrough(pointer: TranscriptPointer, cut: number, live: number, covered?: number): number {
+  let end = pointer.lines[cut] === undefined ? Infinity : pointer.lines[cut]! - 1
+  if (live && end === Infinity) {
+    let i = cut - 1
+    while (i >= 0 && pointer.lines[i] === undefined) i--
+    end = pointer.lines[i] ?? pointer.boundaryLine ?? 0
+  }
+  return Math.min(covered ?? Infinity, end)
+}
+
 export function assemble(msgs: readonly SessionMessage[], summary: Summary, report: Report, transcript?: TranscriptPointer): SessionMessage[] {
   const cut = verbatimStart(msgs, summary.anchor, lastCompactionIndex(msgs) + 1)
   const verbatim = msgs.slice(cut)
   const firstLine = lineFrom(transcript?.lines ?? [], cut) ?? Infinity
   const sent = sentBeforeVerbatim(transcript, summary.coveredLine, firstLine)
   const before = sent.map(q => built('user', SENT, q))
-  const through = Math.min(summary.coveredLine ?? Infinity, firstLine - 1)
-  const exchanges = transcript ? coveredExchanges(transcript, through) : exchangesOf(msgs, cut)
+  const exchanges = transcript
+    ? coveredExchanges(transcript, historyThrough(transcript, cut, verbatim.length, summary.coveredLine))
+    : exchangesOf(msgs, cut)
   const reserved = messageTokens(summaryMessage(summary.text, '')) + sumTokens(before) + sumTokens(verbatim)
   const room = historyRoom(Number(report.threshold), reserved)
   const head = summaryMessage(summary.text, historySection(exchanges, room, report))
@@ -587,7 +600,7 @@ async function readTranscript($: EngineInterface, msgs: readonly SessionMessage[
     const run = await $.process.run(['node', script, await $.session.id(), await $.session.cwd(), String(coveredLine)], { timeoutMs: TRANSCRIPT_LINES_TIMEOUT_MS })
     if (run.exitCode !== 0) return `transcript-lines exited ${run.exitCode}: ${run.stderr.trim().slice(0, 200)}`
     if (run.isStdoutTruncated) return 'transcript-lines output over 4 MiB'
-    const { rows, ...out } = JSON.parse(run.stdout) as { rows: TranscriptRow[] } & Pick<TranscriptPointer, 'path' | 'boundaryLine' | 'queued' | 'exchanges'>
+    const { rows, ...out } = JSON.parse(run.stdout) as { rows: TranscriptRow[] } & Pick<TranscriptPointer, 'path' | 'boundaryLine' | 'lineCount' | 'queued' | 'exchanges'>
     const aligned = alignRows(msgs, rows)
     return { ...out, lines: aligned.map(r => r?.line), typed: aligned.map(r => r?.typed === true) }
   } catch (err) {
@@ -664,6 +677,12 @@ async function writeReport($: EngineInterface, report: Report): Promise<string |
   return path
 }
 
+function staleCoverage(pointer: TranscriptPointer, line: number): string | undefined {
+  if (line < (pointer.boundaryLine ?? 0)) return 'before-last-boundary'
+  if (line > (pointer.lineCount ?? 0)) return 'past-transcript-end'
+  return undefined
+}
+
 async function compact($: EngineInterface, e: SessionCompactInput, next: Next<'session.compact'>): Promise<SessionCompactResult> {
   const report: Report = { trigger: e.trigger }
   const prep = await takePrepared($, report)
@@ -671,7 +690,7 @@ async function compact($: EngineInterface, e: SessionCompactInput, next: Next<'s
   const transcript = await readTranscript($, e.messages, prep?.coveredLine)
   const pointer = typeof transcript === 'string' ? undefined : transcript
   const ready = prep?.status === 'ready' && !!prep.summary?.trim() && Number.isSafeInteger(prep.coveredLine)
-  const stale = ready && pointer && prep!.coveredLine! < (pointer.boundaryLine ?? 0)
+  const stale = ready && pointer && staleCoverage(pointer, prep!.coveredLine!)
 
   let summary: Summary
   if (ready && pointer && !stale) {
@@ -682,7 +701,7 @@ async function compact($: EngineInterface, e: SessionCompactInput, next: Next<'s
     report.preparedStatus = prep?.status ?? 'absent'
     if (prep?.reason) report.preparedReason = prep.reason
     if (ready && !pointer) report.preparedFallback = 'transcript-unavailable'
-    if (stale) report.preparedFallback = 'before-last-boundary'
+    if (stale) report.preparedFallback = stale
     const anchor = immediateAnchor(e.messages)
     const text = await summarizeNow($, withQueued(e.messages, anchor, pointer), report)
     // Core's compaction stands untouched and no handled marker is written, so the after-compact

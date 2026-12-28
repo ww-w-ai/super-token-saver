@@ -213,7 +213,7 @@ function readSegment(transcriptPath, fromLine) {
     const ts = obj.timestamp || (obj.message && obj.message.timestamp) || "";
     entries.push({ lineNum, ts, role: c.role, text: c.text });
   });
-  return { entries, last, boundaryLine };
+  return { entries, last, boundaryLine, lineCount: lineNum };
 }
 
 // ───────────────────────────── ledger files ─────────────────────────────
@@ -327,13 +327,13 @@ function appendSegment(transcriptPath) {
   const p = ledgerPaths(transcriptPath);
   migrateLedgerIfStale(p);
   const from = readCursor(p.cursor);
-  const { entries, last, boundaryLine } = readSegment(p.parsePath, from);
+  const { entries, last, boundaryLine, lineCount } = readSegment(p.parsePath, from);
   if (entries.length === 0) {
     if (last > from) {
       fs.mkdirSync(p.cacheDir, { recursive: true });
       fs.writeFileSync(p.cursor, String(last));
     }
-    return { paths: p, segment: "", boundaryLine };
+    return { paths: p, segment: "", boundaryLine, lineCount };
   }
   const sid = shortSid(p.sessionId);
   const first = entries[0].ts;
@@ -348,7 +348,7 @@ function appendSegment(transcriptPath) {
   }
   fs.appendFileSync(p.ledger, segment + "\n");
   fs.writeFileSync(p.cursor, String(last));
-  return { paths: p, segment, boundaryLine };
+  return { paths: p, segment, boundaryLine, lineCount };
 }
 
 const SEGMENT_HEAD = /^### ▶ segment (\d+) — /m;
@@ -758,6 +758,14 @@ function parseArgs(argv) {
   return opts;
 }
 
+function validSummary(marker, segment) {
+  if (marker?.status !== "ready" || typeof marker.summary !== "string" ||
+      !Number.isSafeInteger(marker.coveredLine)) return "";
+  const { boundaryLine, lineCount } = segment.lineCount === undefined
+    ? readSegment(segment.paths.parsePath, 0) : segment;
+  return marker.coveredLine >= boundaryLine && marker.coveredLine <= lineCount ? marker.summary.trim() : "";
+}
+
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (!opts.transcript) {
@@ -770,12 +778,11 @@ function main() {
     process.exit(1);
   }
   const marker = claimPrepared(opts.preparedJson);
-  const { paths: p, boundaryLine } = opts.append ? appendSegment(abs) : { paths: ledgerPaths(abs) };
+  const segment = opts.append ? appendSegment(abs) : { paths: ledgerPaths(abs) };
+  const p = segment.paths;
   let sections = collectSections(p, opts.budget);
   // A shell-only restore has no summarizer. Use the ledger alone for a stale claim.
-  const prepared = marker?.status === "ready" && typeof marker.summary === "string" &&
-    Number.isSafeInteger(marker.coveredLine) && marker.coveredLine >= (boundaryLine ?? readSegment(p.parsePath, 0).boundaryLine)
-    ? marker.summary.trim() : "";
+  const prepared = validSummary(marker, segment);
   if (prepared) sections = [{ title: PREPARED_SECTION_TITLE, blocks: [prepared] }, ...sections];
   const rendered = renderSections(sections);
   if (rendered.text.trim() === "") {

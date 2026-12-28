@@ -197,7 +197,7 @@ function readRows(file, coveredLine = Infinity) {
     const text = obj && queuedText(obj);
     if (text) queued.push({ line, text });
   }
-  return { boundaryLine, rows, queued, exchanges: recent(exchanges) };
+  return { boundaryLine, lineCount: n, rows, queued, exchanges: recent(exchanges) };
 }
 
 function main() {

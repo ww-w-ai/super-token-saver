@@ -112,7 +112,7 @@ const many = Array.from({ length: 6 }, (_, i) => [person(`n${i}`), text(`m${i}`,
 const late = exchangesFor([...old, ...autonomous(7), ...many]);
 check("all six exchanges in the current span are kept", late.length === 6 && late[0].includes("n0=>") && late[5].includes("n5=>"), JSON.stringify(late));
 const lateRows = JSON.parse(run([EX_SID, CWD]).out);
-check("the latest boundary and both original timestamps are present", lateRows.boundaryLine === 47 &&
+check("the latest boundary and both original timestamps are present", lateRows.boundaryLine === 47 && lateRows.lineCount === old.length + 7 * 7 + many.length &&
   lateRows.exchanges[0].person[0].timestamp === many[0].timestamp && lateRows.exchanges[0].answer.timestamp === many[1].timestamp);
 const beforeLate = JSON.parse(run([EX_SID, CWD, "53"]).out);
 check("new live exchanges do not displace covered ones", beforeLate.exchanges[0].person[0].line === 1);
@@ -135,7 +135,10 @@ for (let i = 0; i < 4; i++) {
 
 same("in a session forked after a compaction the built messages are the originals", [...compaction([person("[L90] (already handled) q1"), text("s", "[L91] to q1", "<synthetic>")]), person("new")], ["3:q1=>4:to q1", "5:new=>open"]);
 // A rebuild that could not read the transcript has no [L{n}]: the replies stand plain, as <synthetic>.
-same("in a fork of a session whose rebuild had no pointers, an answered question stays answered", [...compaction([person("(already handled) q1"), text("s", "to q1", "<synthetic>"), person("(already handled) q2"), text("s", "to q2", "<synthetic>")])], ["3:q1=>4:to q1", "5:q2=>6:to q2"]);
+const plainCopies = [person("(already handled) q1"), text("s", "to q1", "<synthetic>"), person("(already handled) q2"), text("s", "to q2", "<synthetic>")];
+const fork = compaction(plainCopies);
+check("rebuilt replies retain timestamps from before their boundary", plainCopies.every(row => row.timestamp < fork[0].timestamp));
+same("in a fork of a session whose rebuild had no pointers, an answered question stays answered", fork, ["3:q1=>4:to q1", "5:q2=>6:to q2"]);
 const apiError = { ...text("s", "API Error", "<synthetic>"), isApiErrorMessage: true };
 same("there a host's line is no answer, and texts below a question without the mark do not answer it", [
   ...compaction([person("(already handled) q1"), apiError, text("msg_1", "No response requested.", "<synthetic>"), text("s", "to q1", "<synthetic>"), person("q2"), text("s", "line 1", "<synthetic>")]),
