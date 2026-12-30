@@ -89,6 +89,9 @@ const RESPONSE_END = { role: "user", text: "", toolUses: [] };
 function readRollout(file) {
   let line = 0;
   let number = 0;
+  // A repeat may replay the same work, but a preparation belongs to just one interval.
+  let previous = 0;
+  let latest = 0;
   let before = { span: [], compacted: undefined, talked: 0 };
   let span = [];
   let hasWork = false;
@@ -99,6 +102,8 @@ function readRollout(file) {
     const [, kind, item] = ROW_KIND.exec(json.slice(0, 300)) ?? [];
     if (isResponseEnd(kind, item)) say(RESPONSE_END, line, false);
     if (kind === "compacted") {
+      previous = latest;
+      latest = line;
       number++;
       before = { span: hasWork ? span : [...before.span, ...span], compacted: json, talked: talk.messages.length };
       span = [];
@@ -114,9 +119,9 @@ function readRollout(file) {
     say(m.message.toolUses.length ? { ...m.message, toolUses: [{ tool_use_id: m.message.toolUses[0].tool_use_id }] } : m.message, line, m.isTyped);
   });
   // Work behind the newest `compacted` row: that row belongs to an earlier compaction.
-  if (hasWork || !before.compacted) return { span, compacted: undefined, talk, number: number + 1 };
+  if (hasWork || !before.compacted) return { span, compacted: undefined, talk, number: number + 1, after: latest, through: line };
   const cut = (list) => list.slice(0, before.talked);
-  return { span: before.span, compacted: before.compacted, talk: { messages: cut(talk.messages), lines: cut(talk.lines), typed: cut(talk.typed) }, number };
+  return { after: previous, through: latest - 1, span: before.span, compacted: before.compacted, talk: { messages: cut(talk.messages), lines: cut(talk.lines), typed: cut(talk.typed) }, number };
 }
 
 /** The texts Codex kept whole in the conversation it goes on with. */
@@ -155,8 +160,8 @@ function withoutKept(m, kept) {
  * what compact-rules.js puts there. `prepared` is the ready marker of precompact-prepare.js, if there is one.
  * Returns { text, report, number }, the text "" when there is neither a summary nor anything in the span.
  */
-function restoreText({ rollout, prepared, guide }) {
-  const { span, compacted, talk, number } = readRollout(rollout);
+function restoreText({ rollout, prepared, guide, snapshot = readRollout(rollout) }) {
+  const { span, compacted, talk, number } = snapshot;
   const rows = span.map(({ line, json }) => ({ line, ...messageOf(payloadOf(json)) })).filter((r) => r.message);
   const report = {};
   if (!rows.length && !prepared) return { text: "", report, number };

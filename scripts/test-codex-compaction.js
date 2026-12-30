@@ -383,12 +383,29 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
   }
 
   const two = [meta(), turn(), ...exchanges, says("FIRST_SPAN"), compacted(asked), ...covered, ...work, compacted(asked)];
+  for (const end of [0, 2.5, "3", lineOf(two, two.find(r => r.type === "compacted")), two.length, two.length + 1]) {
+    const stale = restore(two, { covered: end });
+    check(`reject coverage outside the current span (${end})`, !stale.includes("OUR_SUMMARY") && stale.includes("No summary of super-token-saver was ready"));
+  }
   const twoOut = restore(two, { covered: lineOf(two, covered[2]) });
   check("the second compaction: only its own span, the exchanges from before the first", !twoOut.includes("FIRST_SPAN") && twoOut.includes("STEP_AFTER") && twoOut.includes("ANSWER_6"));
   const late = [...two, user("typed after the compaction")];
   check("a message that already stands behind the compaction is not put back", !restore(late, { covered: lineOf(two, covered[2]) }).includes("typed after the compaction"));
-  const again = restore([...two, compacted(asked)], { covered: lineOf(two, covered[2]) });
-  check("a second compaction with no work since the first: the summary and what came after it stand there all the same", times(again, "OUR_SUMMARY") === 1 && again.includes("STEP_AFTER") && !again.includes("FIRST_SPAN") && !again.includes("Read this file in full"), again.slice(0, 400));
+  const again = restore([...two.slice(0, -1), ...filler, compacted(asked), compacted(asked)], { covered: lineOf(two, covered[2]) });
+  check("back-to-back compactions keep recent work but never reuse the previous summary", !again.includes("OUR_SUMMARY") && again.includes("STEP_99 ") && !again.includes("FIRST_SPAN"));
+  const ledger = path.join(__dirname, "restore-ledger.js");
+  const invoke = (...args) => spawnSync(process.execPath, [ledger, ROLLOUT, "--append", "--hook", "--prepared-json", marker, ...args],
+    { encoding: "utf8", env: { ...process.env, HOME, CODEX_HOME: CHOME } });
+  write(two);
+  fs.writeFileSync(marker, JSON.stringify({ version, status: "ready", host: "codex", transcript: ROLLOUT, coveredLine: lineOf(two, covered[2]), summary: "ONCE" }));
+  const lock = marker + ".consume-0";
+  fs.writeFileSync(lock, "");
+  const concurrent = invoke();
+  check("a second reader cannot take a claim in progress", concurrent.status === 0 && !concurrent.stdout.includes("ONCE") && JSON.parse(fs.readFileSync(marker, "utf8")).status === "ready");
+  fs.unlinkSync(lock);
+  const failed = invoke("--out", ROOT);
+  const retry = invoke();
+  check("even a failed output claims the summary before rendering", failed.status !== 0 && retry.status === 0 && !retry.stdout.includes("ONCE") && JSON.parse(fs.readFileSync(marker, "utf8")).status === "consumed");
   const bare = [meta(), turn(), compacted([])];
   check("a summary is shown even when nothing stands beside it", restore(bare, { covered: 2 }).includes("OUR_SUMMARY"));
   check("the text says that a message behind it is newer", out.includes("a user message that stands after it is newer than everything in it"));

@@ -63,7 +63,8 @@ const path = require("path");
 const { deriveCachePath } = require("./preprocess.js");
 const { CACHE_BASE } = require("./lib/cache-paths.js");
 const codex = require("./lib/codex-transcript.js");
-const { restoreText } = require("./lib/codex-conversation.js");
+const { claimPrepared } = require("./precompact-wait.js");
+const { readRollout, restoreText } = require("./lib/codex-conversation.js");
 const { isOwn } = require("./lib/plugin-version.js");
 const { AGENT_MESSAGE, LIMITS, TASK_NOTICE, copyFilter, fitNewestFirst, queuedText, startOf, textBlocks } = require("./lib/visible-text.js");
 
@@ -743,9 +744,9 @@ function hookContext(p, rendered, { handled = false } = {}) {
  * Codex: what the hook injects, the three parts of compact-rules.js. The prepared summary is kept beside
  * the ledger as the module keeps it on Claude Code, for the next session's /s-continue.
  */
-function codexContext(p, rendered, prepared) {
+function codexContext(p, rendered, prepared, snapshot) {
   const guide = `${lookupGuide(p.original, true)}\n\nIf a detail is still missing, the full restore is on disk:\n${fileIndex(p.restore, rendered.text, rendered.index)}`;
-  const { text, number } = restoreText({ rollout: p.original, prepared, guide });
+  const { text, number } = restoreText({ rollout: p.original, prepared, guide, snapshot });
   if (text && prepared) {
     const dir = path.join(p.cacheDir, "super-compact");
     fs.mkdirSync(dir, { recursive: true });
@@ -761,15 +762,12 @@ const VALUED = new Set(["--budget", "--out", "--prepared-json"]);
 /** Title of the section that leads restore.md when a summary was ready: the summary the preparation fork wrote before compaction. */
 const PREPARED_SECTION_TITLE = "## Prepared summary (written shortly before this compaction)";
 
-/** The marker of precompact-prepare.js when it holds a ready summary of this version, trimmed; null for any other. */
-function readPrepared(file) {
-  if (!file) return null;
-  try {
-    const m = JSON.parse(fs.readFileSync(file, "utf8"));
-    return isOwn(m) && m.status === "ready" && typeof m.summary === "string" && m.summary.trim() ? { ...m, summary: m.summary.trim() } : null;
-  } catch {
-    return null;
-  }
+/** Validate the claimed summary before it can reach restore.md, the archive or the hook. */
+function validPrepared(m, p, snapshot) {
+  if (!isOwn(m) || m.status !== "ready" || typeof m.summary !== "string" || !m.summary.trim()) return null;
+  if (p.isCodex && (m.host !== "codex" || m.transcript !== p.original ||
+      !Number.isSafeInteger(m.coveredLine) || m.coveredLine <= snapshot.after || m.coveredLine > snapshot.through)) return null;
+  return { ...m, summary: m.summary.trim() };
 }
 
 function parseArgs(argv) {
@@ -797,6 +795,7 @@ function main() {
     process.stderr.write("Usage: node restore-ledger.js <transcript.jsonl> [--append] [--hook [--handled]] [--budget TOKENS] [--out <file>]\n");
     process.exit(1);
   }
+  const marker = opts.handled ? undefined : claimPrepared(opts.preparedJson, opts.transcript);
   const abs = path.resolve(opts.transcript);
   if (!fs.existsSync(abs)) {
     process.stderr.write(`Error: file not found: ${abs}\n`);
@@ -804,7 +803,8 @@ function main() {
   }
   const p = opts.append ? appendSegment(abs).paths : ledgerPaths(abs);
   let sections = collectSections(p, opts.budget);
-  const prepared = readPrepared(opts.preparedJson);
+  const snapshot = p.isCodex && (marker?.status === "ready" || (opts.hook && !opts.handled)) ? readRollout(p.original) : null;
+  const prepared = validPrepared(marker, p, snapshot);
   if (prepared) sections = [{ title: PREPARED_SECTION_TITLE, blocks: [prepared.summary] }, ...sections];
   const rendered = renderSections(sections);
   if (rendered.text.trim() === "") {
@@ -815,7 +815,7 @@ function main() {
     fs.mkdirSync(p.cacheDir, { recursive: true });
     fs.writeFileSync(p.restore, rendered.text);
   }
-  const inCodex = opts.hook && p.isCodex && !opts.handled ? codexContext(p, rendered, prepared) : "";
+  const inCodex = opts.hook && p.isCodex && !opts.handled ? codexContext(p, rendered, prepared, snapshot) : "";
   const out = inCodex || (opts.hook ? hookContext(p, rendered, { handled: opts.handled }) : rendered.text);
   if (opts.out) fs.writeFileSync(opts.out, out);
   else process.stdout.write(out);

@@ -78,24 +78,9 @@ transcript = payload.get("transcript_path") or ""
 HANDLED_MAX_AGE = 300
 _super_dir = os.path.join(os.path.expanduser("~"), ".claude", "super-token-saver-data", ".super-compact")
 handled_marker = os.path.join(_super_dir, f"{sid}.json") if sid else ""
-# Paths 2 and 3: the summary the preparation fork left. In path 1 the mod overwrote it with status
+# Paths 2 and 3: restore-ledger claims the preparation once before rendering. In path 1 the mod overwrote it with status
 # "consumed" and wrote the handled marker, so this is only read when no mod ran.
 prepared_marker = os.path.join(_super_dir, f"{sid}.prepared.json") if sid else ""
-
-
-def is_ours(marker):
-    """False for a Codex summary made from another rollout: the session was resumed in another home, and the
-    summary's coveredLine counts the lines of a file this session does not write."""
-    try:
-        with open(marker) as f:
-            m = json.load(f)
-        return m.get("host") != "codex" or m.get("transcript", transcript) == transcript
-    except Exception:
-        return True
-
-
-if prepared_marker and not is_ours(prepared_marker):
-    prepared_marker = ""
 
 
 def consume_handled():
@@ -129,31 +114,9 @@ def restored(handled):
     if run.returncode != 0:
         return None
     text = run.stdout.strip()
-    if text and not handled:
-        consume_prepared()
     # An empty restore is a failure, not a result: announcing one that carried
     # nothing is worse than falling back to asking for it.
     return text if text else None
-
-
-def consume_prepared():
-    """Marks a ready prepared summary consumed once a restore has carried it.
-
-    The mod does this itself (path 1). Without it (Claude Code before 2.1.287, Codex) the
-    file stayed "ready" until the watcher next saw the context under half the threshold, so a
-    compaction before that would have led with the same, older summary again. A running or failed
-    marker is left alone: the watcher retries those.
-    """
-    try:
-        with open(prepared_marker) as f:
-            if json.load(f).get("status") != "ready":
-                return
-        tmp = f"{prepared_marker}.tmp-{os.getpid()}"
-        with open(tmp, "w") as f:
-            json.dump({"status": "consumed", "consumedAt": int(time.time() * 1000)}, f)
-        os.replace(tmp, prepared_marker)
-    except Exception:
-        pass
 
 
 def instruction():
