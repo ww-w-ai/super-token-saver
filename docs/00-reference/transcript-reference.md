@@ -12,7 +12,7 @@ How Claude Code transcripts work — for any skill or tool that needs to analyze
 
 - `PROJECT_HASH`: working directory path with non-alphanumeric chars replaced by `-`
   - e.g., `/Users/example/Projects/demo` → `-Users-example-Projects-demo`
-- `SESSION_ID`: UUID v4 (e.g., `d33768ff-cddd-4cae-9545-86dc22c5381d`)
+- `SESSION_ID`: UUID v4 (e.g., `11111111-2222-4333-8444-555555555555`)
 - Each file is append-only JSONL (one JSON object per line)
 
 Generate PROJECT_HASH:
@@ -89,8 +89,8 @@ Assistant responses. `content` is always an array of content blocks:
     "id": "msg_...",
     "usage": {
       "input_tokens": 168,
-      "cache_creation_input_tokens": 686539,
-      "cache_read_input_tokens": 7210415,
+      "cache_creation_input_tokens": 1000,
+      "cache_read_input_tokens": 5000,
       "output_tokens": 1803
     },
     "content": [...]

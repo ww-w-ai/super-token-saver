@@ -11,19 +11,17 @@ import '../scripts/lib/visible-limits.js'
 import '../scripts/lib/compact-rules.js'
 
 /**
- * Super compaction in Claude Code's own message shape: the Claude Code adapter of
- * scripts/lib/compact-rules.js, which holds the rules of what stands after a compaction (KEPT_EXCHANGES,
- * IMMEDIATE_TAIL_FRACTION and the assembling) for Codex as well.
+ * Super compaction in Claude Code's own message shape.
  *
  * The summary is prepared by a shell fork, not by this module. precompact-watch.js (a PostToolUse /
  * Stop hook) measures the context and, the first time it comes near the auto-compact threshold (armPoint there),
  * starts precompact-prepare.js, which forks the session off its transcript on disk and writes
- *   <data>/.super-compact/<session id>.prepared.json  { version, status:"ready", summary, lastSeen, coveredLine }
+ *   <data>/.super-compact/<session id>.prepared.json  { status:"ready", summary, lastSeen, coveredLine }
  * coveredLine is the transcript's line count when the fork began: every JSONL line after it is newer
- * than the summary. This module only READS that file at compaction; it never forks (an older design
- * forked here too, which double-forked once the shell trigger landed). A compaction that arrives while
+ * than the summary. The first reader claims a ready summary before processing it.
+ * A compaction that arrives while
  * the preparation is still running waits for it (scripts/precompact-wait.js decides how long). With no ready summary (none
- * started, failed, still running, made by another version of the plugin, or a /compact before the preparation) the module summarizes the conversation
+ * started, failed, still running, or a /compact before the preparation) the module summarizes the conversation
  * itself at that moment, all but its last IMMEDIATE_TAIL_FRACTION, with the same instruction
  * (PROMPT_FILE); a request refused as too long is split in two. When that fails too, core's
  * compaction stands untouched and no handled marker is written, so the shell restore runs.
@@ -34,22 +32,15 @@ import '../scripts/lib/compact-rules.js'
  * handled marker stood there and the after-compact hook put the whole dialogue back a second time.
  * Declined, the compaction itself comes here and finds the summary the shell fork prepared.
  *
- * When compaction runs, the conversation becomes, oldest first:
- *   1. one user message in the shape core's own summary takes: the summary of everything up to its
- *      boundary, closed by an English note on what follows. Where the transcript is and how to read an
- *      original is not in it: the SessionStart(compact) hook injects that (scripts/restore-ledger.js)
- *   2. only when no message the person typed stands behind the boundary, which is an autonomous run: the
- *      last KEPT_EXCHANGES exchanges before it, the person's words whole and the answer to each, found in
- *      the transcript across earlier compactions
- *   3. everything behind the boundary, verbatim, tool results included
- * Nothing else of the covered part comes back: the summary holds it. The boundary is the first message
- * past coveredLine, with the messages of unknown line right in front of it (anchorFromCovered), or the start
- * of the last IMMEDIATE_TAIL_FRACTION when the summary is written now. It
+ * One continuation message holds the summary and a dated record of covered exchanges, newest
+ * first within the history budget. Only the uncovered messages follow it as live turns, including
+ * tool results and messages sent while working. The boundary is the first message past coveredLine,
+ * or the start of the last IMMEDIATE_TAIL_FRACTION when the summary is written now. It
  * moves back only to the call of a tool result that arrived behind it, so tool_use/tool_result pairs stay
  * whole. Anything unexpected falls back to core compaction.
  *
- * Claude Code 2.1.287+ only: older builds and Codex never load a hooks module, and the shell
- * after-compact hook (s-continue-after-compact.sh) puts the text back there. When this module rebuilt the conversation it
+ * Claude Code 2.1.287+ only: older builds and Codex never load a hooks module and keep the shell
+ * after-compact restore (s-continue-after-compact.sh). When this module rebuilt the conversation it
  * writes HANDLED_DIR/<session id>.json; the shell hook reads that file, consumes it, and injects
  * only a pointer instead of a second restore. Each compaction's summary is also persisted to
  * <session cache>/super-compact/<n>.md so the next session's /s-continue can load it as a handoff.
@@ -68,17 +59,15 @@ const PREPARED_WAIT_PROCESS_MS = 5 * 60_000 + 15_000
 const IMMEDIATE_TIMEOUT_MS = 5 * 60_000
 /** A summary request refused as too long is split in two, at most this many levels deep. */
 const IMMEDIATE_MAX_SPLITS = 3
-/** Well over the 13,500 to 16,100 tokens real summaries take: a cut one loses its last item, the work in flight. */
+/** Leave room for the last section, which describes work in progress. */
 const IMMEDIATE_MAX_TOKENS = 32_000
 /** The summary instruction, shared with scripts/precompact-prepare.js. */
 const PROMPT_FILE = 'scripts/super-compact-prompt.txt'
 
-/** The prepared summary file precompact-prepare.js writes; this module only reads it. */
+/** A ready summary reaches this module only after the marker was consumed. */
 type Prepared = {
-  /** The plugin version that made it; none before the stamp. */
-  version?: string
-  /** `other-version` is never in the file: readPrepared says it of one this version did not make. */
   status: 'running' | 'ready' | 'failed' | 'consumed' | 'other-version'
+  transcript?: string
   summary?: string
   lastSeen?: string
   /** The transcript's line count when the fork began: the anchor is the first message past it. */
@@ -95,10 +84,10 @@ type Report = Record<string, unknown>
 export type TranscriptRow = { line: number; role: 'user' | 'assistant'; head: string; tool?: string; typed?: boolean }
 
 /** A text with its line in the transcript, where one is known. */
-export type Said = { line?: number; text: string }
+export type Said = { line?: number; liveLine?: number; text: string; timestamp?: string }
 
 /** What the person typed in a row before an answer came, and that answer: the text that closed the turn. */
-export type Exchange = { person: readonly Said[]; answer?: Said }
+export type Exchange = { person: readonly Said[]; answer?: Said; continued?: boolean }
 
 /**
  * The transcript's path and, per message index, the JSONL line that message starts on and whether the
@@ -107,6 +96,8 @@ export type Exchange = { person: readonly Said[]; answer?: Said }
  */
 export type TranscriptPointer = {
   path: string
+  boundaryLine?: number
+  lineCount?: number
   lines: readonly (number | undefined)[]
   typed: readonly boolean[]
   queued: readonly { line: number; text: string }[]
@@ -114,8 +105,6 @@ export type TranscriptPointer = {
 }
 
 const PRECOMPUTE_DECLINED = 'super-compact prepares its own summary'
-
-// ───────────────────────────── the shared rules ─────────────────────────────
 
 /** `coveredLine` with a prepared summary: the last line of the transcript it was written from. */
 type Summary = { text: string; source: 'prepared' | 'immediate'; anchor: number; coveredLine?: number; lastSeen?: string }
@@ -129,6 +118,7 @@ const rules = (
     superTokenSaverCompactRules: {
       CONTINUATION_HEAD: string
       SENT: string
+      staleCoverage(pointer: TranscriptPointer, line: number): string | undefined
       anchorFromCovered(lines: Lines, coveredLine: number): number
       assemble(msgs: Messages, summary: Summary, report: Report, transcript?: TranscriptPointer): SessionMessage[]
       built(role: SessionMessage['role'], mark: string, said: Said): SessionMessage
@@ -142,7 +132,7 @@ const rules = (
     }
   }
 ).superTokenSaverCompactRules
-const { CONTINUATION_HEAD, SENT, built, isContinuationSummary, isToolResult, lineFrom, renderMessage, sumTokens } = rules
+const { staleCoverage, CONTINUATION_HEAD, SENT, built, isContinuationSummary, isToolResult, lineFrom, renderMessage, sumTokens } = rules
 export const { anchorFromCovered, assemble, estimateTokens, immediateAnchor } = rules
 
 const collapse = (t: string) => t.replace(/\s+/g, ' ').trim()
@@ -214,7 +204,6 @@ export function withQueued(msgs: readonly SessionMessage[], until: number, trans
 }
 
 // ───────────────────────────── immediate summary ─────────────────────────────
-
 /** The request: the conversation to summarize, then the shared instruction. */
 export function summaryRequest(msgs: readonly SessionMessage[], instruction: string): string {
   const body = msgs.map(renderMessage).join('\n\n')
@@ -312,16 +301,15 @@ async function publishThreshold($: EngineInterface): Promise<void> {
 }
 
 /** Runs scripts/transcript-lines.js and aligns its rows; a reason string when it cannot. */
-async function readTranscript($: EngineInterface, msgs: readonly SessionMessage[]): Promise<TranscriptPointer | string> {
+async function readTranscript($: EngineInterface, msgs: readonly SessionMessage[], coveredLine = 0): Promise<TranscriptPointer | string> {
   try {
     const script = `${$.plugin.root}/scripts/transcript-lines.js`
-    const run = await $.process.run(['node', script, await $.session.id(), await $.session.cwd()], { timeoutMs: TRANSCRIPT_LINES_TIMEOUT_MS })
+    const run = await $.process.run(['node', script, await $.session.id(), await $.session.cwd(), String(coveredLine)], { timeoutMs: TRANSCRIPT_LINES_TIMEOUT_MS })
     if (run.exitCode !== 0) return `transcript-lines exited ${run.exitCode}: ${run.stderr.trim().slice(0, 200)}`
     if (run.isStdoutTruncated) return 'transcript-lines output over 4 MiB'
-    const { rows, ...out } = JSON.parse(run.stdout) as { rows: TranscriptRow[] } & Pick<TranscriptPointer, 'path' | 'queued' | 'exchanges'>
+    const { rows, ...out } = JSON.parse(run.stdout) as { rows: TranscriptRow[] } & Pick<TranscriptPointer, 'path' | 'boundaryLine' | 'lineCount' | 'queued' | 'exchanges'>
     const aligned = alignRows(msgs, rows)
-    // Rows that fit no message are those of another conversation: nothing can be told from their lines.
-    if (aligned.every(r => r === undefined)) return 'no message found in the transcript'
+    if (msgs.length && !aligned.some(Boolean)) return 'no message matched the transcript'
     return { ...out, lines: aligned.map(r => r?.line), typed: aligned.map(r => r?.typed === true) }
   } catch (err) {
     return `transcript-lines failed: ${err}`
@@ -345,50 +333,23 @@ async function preparedPath($: EngineInterface): Promise<string | undefined> {
   return `${home}/${PREPARED_DIR}/${await $.session.id()}.prepared.json`
 }
 
-/** The shell-prepared summary for this session, when one is on disk; undefined otherwise. One of another version is not handed on. */
-async function readPrepared($: EngineInterface): Promise<Prepared | undefined> {
+/** The same one-shot claim as the shell restore. No ready text crosses the process boundary twice. */
+async function takePrepared($: EngineInterface, report: Report): Promise<Prepared | undefined> {
   const path = await preparedPath($)
-  if (!path) return undefined
-  try {
-    if (!(await $.fs.exists(path))) return undefined
-    const prep = JSON.parse(await $.fs.read(path)) as Prepared
-    if (prep.status === 'consumed') return prep
-    const { version } = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)) as { version: string }
-    return prep.version === version ? prep : { status: 'other-version' }
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * The prepared file once its preparation stops running. The wait runs in scripts/precompact-wait.js,
- * which owns when to give up: a $.clock wait would spend the hook's 10 s budget, a process the hook
- * waits on does not.
- */
-async function awaitPrepared($: EngineInterface, prep: Prepared | undefined, report: Report): Promise<Prepared | undefined> {
-  if (prep?.status !== 'running') return prep
-  const path = await preparedPath($)
-  if (!path) return prep
+  if (!path || !(await $.fs.exists(path))) return undefined
+  const script = `${$.plugin.root}/scripts/precompact-wait.js`
   const startedAt = await $.clock.now()
   try {
-    const script = `${$.plugin.root}/scripts/precompact-wait.js`
-    const run = await $.process.run(['node', script, path], { timeoutMs: PREPARED_WAIT_PROCESS_MS })
-    report.preparedWaitResult = run.stdout.trim()
+    const run = await $.process.run(['node', script, path, '--claim'], { timeoutMs: PREPARED_WAIT_PROCESS_MS })
+    if (run.exitCode !== 0 || run.isStdoutTruncated || !run.stdout) throw new Error('prepared claim failed')
+    const prep = JSON.parse(run.stdout) as Prepared
+    report.preparedWaitResult = prep.status
+    return prep
   } catch (err) {
     report.preparedWaitError = String(err).slice(0, 200)
-  }
-  report.preparedWaitMs = (await $.clock.now()) - startedAt
-  return readPrepared($)
-}
-
-/** Marks the prepared file consumed so a second compaction cannot reuse the same summary. */
-async function clearPrepared($: EngineInterface): Promise<void> {
-  const path = await preparedPath($)
-  if (!path) return
-  try {
-    await $.fs.write(path, JSON.stringify({ status: 'consumed', consumedAt: Date.now() }, null, 2))
-  } catch {
-    /* the watcher removes a marker older than the compaction boundary this leaves in the transcript */
+    return undefined
+  } finally {
+    report.preparedWaitMs = (await $.clock.now()) - startedAt
   }
 }
 
@@ -425,15 +386,16 @@ async function writeReport($: EngineInterface, report: Report): Promise<string |
 }
 
 async function compact($: EngineInterface, e: SessionCompactInput, next: Next<'session.compact'>): Promise<SessionCompactResult> {
-  const threshold = await readThreshold($)
-  const report: Report = { trigger: e.trigger, threshold }
-  const prep = await awaitPrepared($, await readPrepared($), report)
-  const transcript = await readTranscript($, e.messages)
+  const report: Report = { trigger: e.trigger }
+  const prep = await takePrepared($, report)
+  report.threshold = await readThreshold($)
+  const transcript = await readTranscript($, e.messages, prep?.coveredLine)
   const pointer = typeof transcript === 'string' ? undefined : transcript
-  const ready = prep?.status === 'ready' && !!prep.summary && typeof prep.coveredLine === 'number'
+  const ready = prep?.status === 'ready' && !!prep.summary?.trim() && Number.isSafeInteger(prep.coveredLine)
+  const stale = ready && pointer && (prep?.transcript && prep.transcript !== pointer.path ? 'other-transcript' : staleCoverage(pointer, prep!.coveredLine!))
 
   let summary: Summary
-  if (ready && pointer) {
+  if (ready && pointer && !stale) {
     const anchor = anchorFromCovered(pointer.lines, prep!.coveredLine!)
     summary = { text: prep!.summary!, source: 'prepared', anchor, coveredLine: prep!.coveredLine, lastSeen: prep!.lastSeen }
     report.coveredLine = prep!.coveredLine
@@ -441,12 +403,12 @@ async function compact($: EngineInterface, e: SessionCompactInput, next: Next<'s
     report.preparedStatus = prep?.status ?? 'absent'
     if (prep?.reason) report.preparedReason = prep.reason
     if (ready && !pointer) report.preparedFallback = 'transcript-unavailable'
+    if (stale) report.preparedFallback = stale
     const anchor = immediateAnchor(e.messages)
     const text = await summarizeNow($, withQueued(e.messages, anchor, pointer), report)
     // Core's compaction stands untouched and no handled marker is written, so the after-compact
     // shell hook runs its full restore: nothing is put back twice.
     if (!text) {
-      await clearPrepared($)
       $.ui.log(`super-compact: no summary (${report.immediateFailure ?? 'unknown'}); core compaction stands`)
       return next(e)
     }
@@ -457,7 +419,6 @@ async function compact($: EngineInterface, e: SessionCompactInput, next: Next<'s
   if (typeof transcript === 'string') report.linePointersUnavailable = transcript
   const messages = assemble(e.messages, summary, report, pointer)
   await persistSummary($, e.messages, summary.text, pointer, report)
-  await clearPrepared($)
   await writeReport($, report)
   return { messages, tokensBefore: sumTokens(e.messages) }
 }

@@ -24,7 +24,7 @@ Pick by what the work needs from the main session. Start sizes are one measured 
 - Keep all built-in tools. They add ~9.5K; restricted workers fail and the work falls back to main.
 - Explore has no CLAUDE.md and cannot write files: put required rules in its prompt; take results as text.
 - `claude -p` with no setting sources drops hooks, plugins, permission rules, and the default model: pass `--model` and `--permission-mode`; exchange results through files. Not `--bare` (OAuth is not read).
-- A teammate idle over 5 minutes lost its cache; waking it rewrites its whole context (measured 300-520K). Spawn a fresh agent instead.
+- A teammate idle over 5 minutes lost its cache; waking it rewrites its whole context. Spawn a fresh agent instead.
 - Don't make a subagent poll a long command (`until` loops). Run it in the background, end the subagent, collect in main.
 
 ### Delegate to SubTask (`run_in_background: true`)

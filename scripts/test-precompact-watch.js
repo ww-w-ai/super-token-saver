@@ -23,6 +23,7 @@ const path = require("path");
 const { spawn, spawnSync } = require("child_process");
 
 const W = require("./precompact-watch.js");
+// Synthetic sessions never inherit the test runner's Codex command line.
 const P = require("./precompact-prepare.js");
 const { version } = require("../.claude-plugin/plugin.json");
 const WATCH = path.join(__dirname, "precompact-watch.js");
@@ -322,20 +323,20 @@ check("a running marker is never cleared", decide() === "below" && fs.existsSync
   const run = () => W.decide({ input: { ...stopInput, session_id: sid, transcript_path: file }, env: {}, home: HOME, now: (clock += 1000), launch: () => launches++ });
   const observed = () => (JSON.parse(fs.readFileSync(W.observedPath(HOME), "utf8"))["|claude-opus-5-5"] ?? {}).preTokens;
 
-  write(242405);
+  write(240000);
   check("under the computed threshold nothing arms", run() === "below");
-  write(65000, { trigger: "auto", preTokens: 242405 });
+  write(65000, { trigger: "auto", preTokens: 240000 });
   run();
-  check("an auto-compaction at 242,405 is recorded for the model", observed() === 242405, `got ${observed()}`);
-  write(Math.ceil(0.9 * 242405));
-  check("the next crossing arms at 90% of the observed point", run() === "armed" && JSON.parse(fs.readFileSync(obsMarker, "utf8")).threshold === 242405);
+  check("an auto-compaction at 240,000 is recorded for the model", observed() === 240000, `got ${observed()}`);
+  write(Math.ceil(0.9 * 240000));
+  check("the next crossing arms at 90% of the observed point", run() === "armed" && JSON.parse(fs.readFileSync(obsMarker, "utf8")).threshold === 240000);
 
   fs.rmSync(obsMarker, { force: true });
   write(230000);
   run();
   write(40000, { trigger: "manual", preTokens: 100000 });
   run();
-  check("a manual compaction does not move the observed point", observed() === 242405, `got ${observed()}`);
+  check("a manual compaction does not move the observed point", observed() === 240000, `got ${observed()}`);
 
   write(500000);
   run();
@@ -346,21 +347,21 @@ check("a running marker is never cleared", decide() === "below" && fs.existsSync
   // Idle compaction: trigger "auto" too, started about 54 minutes after the last request.
   const at = (iso, row) => ({ ...row, timestamp: iso });
   const writeTimed = (tokens, quietMin) => fs.writeFileSync(file, [
-    at("2026-10-30T11:52:58.000Z", asst("m-last", [{ type: "text", text: "" }], usage(0, 280000, 0, 0))),
-    at(new Date(Date.parse("2026-10-30T11:52:58.000Z") + quietMin * 60_000 + 75_590).toISOString(),
-      { type: "system", subtype: "compact_boundary", compactMetadata: { trigger: "auto", preTokens: 280441, durationMs: 75590 } }),
+    at("2026-10-30T11:30:00.000Z", asst("m-last", [{ type: "text", text: "" }], usage(0, 280000, 0, 0))),
+    at(new Date(Date.parse("2026-10-30T11:30:00.000Z") + quietMin * 60_000 + 60_000).toISOString(),
+      { type: "system", subtype: "compact_boundary", compactMetadata: { trigger: "auto", preTokens: 280500, durationMs: 60000 } }),
     asst("m-" + tokens, [{ type: "text", text: "" }], usage(0, tokens, 0, 0)),
   ].map((r) => JSON.stringify(r)).join("\n") + "\n");
   write(280000);
   run();
-  writeTimed(70000, 53.5);
+  writeTimed(70000, 55);
   run();
-  check("an idle compaction (53.5 min quiet) is not recorded", observed() === undefined, `got ${observed()}`);
+  check("an idle compaction (55 min quiet) is not recorded", observed() === undefined, `got ${observed()}`);
   write(280000);
   run();
   writeTimed(70000, 2);
   run();
-  check("the same compaction 2 min after the last request is recorded", observed() === 280441, `got ${observed()}`);
+  check("the same compaction 2 min after the last request is recorded", observed() === 280500, `got ${observed()}`);
 }
 
 // ── 8 hooks at once, real processes ──
@@ -458,7 +459,7 @@ process.stdout.write(JSON.stringify(out));`);
   const codexMarker = W.markerPath(HOME, sid);
   fs.rmSync(codexMarker, { force: true });
   const hosts = [];
-  const run = () => W.decide({ input: { hook_event_name: "PostToolUse", session_id: sid, transcript_path: rollout, cwd: CWD }, env: { CODEX_HOME: CHOME }, home: HOME, now: Date.now(), launch: (a) => hosts.push(a.host) });
+  const run = () => W.decide({ readLaunch: () => ({}), input: { hook_event_name: "PostToolUse", session_id: sid, transcript_path: rollout, cwd: CWD }, env: { CODEX_HOME: CHOME }, home: HOME, now: Date.now(), launch: (a) => hosts.push(a.host) });
   writeRollout(Math.floor(0.9 * 479600) - 600);
   check("a Codex session under 90% stays below", run() === "below");
   writeRollout(Math.ceil(0.9 * 479600));
@@ -522,6 +523,17 @@ process.stdout.write(JSON.stringify({ type: "turn.completed", usage: { input_tok
   const now = 1_000_000_000;
   check("a running preparation is waited for up to 5 minutes", Wt.waitBudgetMs(now - 60_000, now) === 5 * 60_000 && Wt.waitBudgetMs(undefined, now) === 5 * 60_000);
   check("never past its fork's own timeout since arming", Wt.waitBudgetMs(now - 9 * 60_000, now) === 75_000 && Wt.waitBudgetMs(now - 20 * 60_000, now) === 0);
+  const claim = () => JSON.parse(spawnSync(process.execPath, [WAIT, waitMarker, "--claim"], { encoding: "utf8" }).stdout);
+  fs.writeFileSync(waitMarker, JSON.stringify({ version: "old", status: "ready", summary: "never" }));
+  check("a module claim cannot expose an earlier plugin's summary", claim().status === "other-version" && Wt.state(waitMarker) === "consumed");
+  const ready = { version, status: "ready", summary: "read once", coveredLine: 9, armedAt: 123 };
+  fs.writeFileSync(waitMarker, JSON.stringify(ready));
+  check("the first reader receives the ready summary", claim().summary === ready.summary);
+  check("even if that reader stops, no second reader can restore it", Wt.state(waitMarker) === "consumed" && !claim().summary);
+  fs.writeFileSync(waitMarker, JSON.stringify(ready));
+  fs.writeFileSync(`${waitMarker}.consume-123`, "");
+  check("a competing claim never exposes the summary", !claim().summary);
+  check("a missing marker has no claim", Wt.claimPrepared(path.join(ROOT, "absent")) === undefined);
   const hookOut = spawnSync(process.execPath, [WAIT, "--hook"], { input: JSON.stringify({ session_id: "no-such-session" }), encoding: "utf8" });
   check("the PreCompact hook prints nothing and exits 0 with no marker", hookOut.status === 0 && hookOut.stdout === "");
 }

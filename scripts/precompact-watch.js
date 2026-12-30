@@ -47,7 +47,7 @@ const { isOwn, version } = require("./lib/plugin-version.js");
 
 /**
  * The summary is prepared when the tokens left to the threshold fall to 10% of it or to 30,000, whichever
- * is more (the owner's rule), but never under half of the threshold, so that a very small window does not
+ * is more, but never under half of the threshold, so that a very small window does not
  * start right after a compaction.
  */
 const ARM_LEAD_FRACTION = 0.1;
@@ -383,8 +383,7 @@ function autoCompactThreshold({ env, settings, model }) {
 // The engine's `auto` covers a prompt refused as too long as well as the threshold, so a model can
 // compact under the threshold this script computes. The point such a compaction ran at is recorded
 // per model and caps the computed threshold from then on. Idle compaction records `auto` too and is
-// left out by its quiet time: the two compactions first taken for an early limit (claude-opus-4-8 at
-// 242,405 and 434,694 against 517,000) both started about 53 minutes after the last request.
+// ignored because the quiet interval tells us nothing about the threshold.
 
 /**
  * How long the conversation had been quiet when the boundary's compaction started: from the last
@@ -435,8 +434,8 @@ function writeJson(file, value) {
 }
 
 /** Records this measurement and the transcript the hook named. */
-function recordSeen({ home, sid, transcript, tokens, model, codex, now, prev }) {
-  writeJson(seenPath(home, sid), { tokens, model: model ?? prev?.model ?? null, at: now, transcript, scanned: fs.statSync(transcript).size, codex });
+function recordSeen({ home, sid, transcript, tokens, model, codex, threshold, now, prev }) {
+  writeJson(seenPath(home, sid), { threshold, tokens, model: model ?? prev?.model ?? null, at: now, transcript, scanned: fs.statSync(transcript).size, codex });
 }
 
 /** A learned value belongs to its environment and model: accounts can have different windows. */
@@ -564,9 +563,9 @@ function measureClaude({ input, transcript, env, home, sid, now, compaction }) {
  * The launch of the session's Codex, looked up once per turn. `start` is what was noted when the session started under
  * this very Codex. It is never made up for here: a config read now may not be the one the session was started with.
  */
-function launchOf({ input, sid, home, kept }) {
+function launchOf({ input, sid, home, kept, readLaunch }) {
   const isSameTurn = typeof kept?.launch?.isRead === "boolean" && input.turn_id && kept.turn === input.turn_id;
-  const launch = isSameTurn ? kept.launch : runningLaunch();
+  const launch = isSameTurn ? kept.launch : readLaunch();
   const start = readJson(startPath(home, sid));
   return { ...launch, start: start && start.pid === launch.pid ? start : undefined };
 }
@@ -576,12 +575,12 @@ function launchOf({ input, sid, home, kept }) {
  * `codex` is what is kept for the next call: what Codex was started with, and the size of the first request of
  * the span.
  */
-function measureCodex({ input, transcript, env, home, sid, now, compaction, prev }) {
+function measureCodex({ input, transcript, env, home, sid, now, compaction, prev, readLaunch }) {
   const measured = measureTranscript(transcript, codexContextTokens);
   const model = input.model ?? measured.model ?? prev?.model ?? undefined;
   const tokens = measured.tokens + Math.min(CODEX_RESULT_TOKENS, pendingToolTokens(input, measured.rows));
   const kept = prev?.codex;
-  const launch = launchOf({ input, sid, home, kept });
+  const launch = launchOf({ input, sid, home, kept, readLaunch });
   let prefix = compaction ? undefined : kept?.prefix;
   const point = (prefixOf) => codexPoint({ env, home, cwd: input.cwd, transcript, model, window: measured.window, launch, prefix: prefixOf });
   const computed = point(() => (prefix ??= codexPrefixes(transcript).current));
@@ -594,7 +593,7 @@ function measureCodex({ input, transcript, env, home, sid, now, compaction, prev
  * The decision for one hook call. Returns what happened: "below", "rearmed", "armed", "retried",
  * "held" (a marker already covers this compaction) or a skip reason.
  */
-function decide({ input, env, home, now, launch }) {
+function decide({ input, env, home, now, launch, readLaunch = runningLaunch }) {
   if (env.SUPER_COMPACT_FORK) return "skip:fork";
   if (input.agent_id) return "skip:subagent";
   const sid = input.session_id;
@@ -607,9 +606,9 @@ function decide({ input, env, home, now, launch }) {
   const newest = compactionSince(transcript, prev?.transcript === transcript ? prev.scanned ?? Infinity : Infinity);
   const compaction = newest && prev && newest.at > prev.at ? newest : undefined;
   const { tokens, model, codex, threshold, source } = host === "codex"
-    ? measureCodex({ input, transcript, env, home, sid, now, compaction, prev })
+    ? measureCodex({ input, transcript, env, home, sid, now, compaction, prev, readLaunch })
     : measureClaude({ input, transcript, env, home, sid, now, compaction });
-  recordSeen({ home, sid, transcript, tokens, model, codex, now, prev });
+  recordSeen({ home, sid, transcript, tokens, model, codex, threshold, now, prev });
 
   const file = markerPath(home, sid);
   const isCleared = clearUsed({ file, transcript, newest, threshold, tokens });
@@ -676,4 +675,10 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { contextTokens, codexContextTokens, isCodexRollout, measureTranscript, pendingToolTokens, autoCompactThreshold, decide, isDead, isRetryable, markerPath, seenPath, startPath, enginePath, observedPath, armPoint, writeJson, MAX_ATTEMPTS };
+/** Use the last measured point even when no preparation was ready. */
+function lastThreshold(home, sid, transcript) {
+  const seen = readJson(seenPath(home, sid));
+  return seen?.transcript === transcript ? seen.threshold : undefined;
+}
+
+module.exports = { lastThreshold, contextTokens, codexContextTokens, isCodexRollout, measureTranscript, pendingToolTokens, autoCompactThreshold, decide, isDead, isRetryable, markerPath, seenPath, startPath, enginePath, observedPath, armPoint, writeJson, MAX_ATTEMPTS };

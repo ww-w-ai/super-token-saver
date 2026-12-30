@@ -77,7 +77,7 @@ Claude Code는 응답할 때마다 그 계정의 5시간 사용률과 주간 사
 
 ### 계정 가리기
 
-기록마다 주간 초기화 시각이 붙어 있어서, 이걸로 계정을 구분할 수 있습니다. 이 계정은 4/23에 전체 사용자 초기화가 있을 때 초기화 시각이 23:00 UTC에서 06:00 UTC로 바뀌었습니다. 그 앞뒤 시각을 기준으로 이 계정의 기록만 골랐습니다.
+계정별로 기록을 나누고 한도가 초기화될 때마다 구간을 나눕니다.
 
 ---
 
@@ -112,31 +112,28 @@ Claude Code가 아닌 다른 제품에서도 한도가 바뀌었습니다. Claud
 
 ## 3. 전체 초기화
 
-2026년에 @ClaudeDevs가 알려 준 한도 초기화는 12번이었고, 9/22의 "원할 때 쓰는 초기화"까지 더하면 13번입니다. 이 계정의 기록에서 주간 %가 주 중간에 0 근처로 떨어진 시점도 함께 적었습니다. 기록은 실제로 사용할 때만 남기 때문에, 떨어진 것이 보인 시각은 실제로 초기화된 시각보다 늦을 수 있습니다.
+2026년에 @ClaudeDevs가 알려 준 한도 초기화는 12번이었고, 9/22의 "원할 때 쓰는 초기화"까지 더하면 13번입니다.
 
-| 날짜 (UTC) | 내용 | 출처 | 이 계정 기록 |
-|---|---|---|---|
-| 04-16 20:02 | Opus 4.7에서 긴 문맥 요청의 한도를 잘못 계산하던 버그를 고친 뒤 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2044868953206612154) | — |
-| 04-23 21:15 | Claude Code 품질 문제에 대한 사후 분석을 내면서 전체 구독자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2047371123185287223), [사후 분석 글](https://www.anthropic.com/engineering/april-23-postmortem) | 초기화 시각 변경 |
-| 04-27 | — | — | 36% → 0% (07:22 ~ 15:20 사이) |
-| 05-06 16:20 | 5시간 한도를 2배로 늘린다고 발표하면서 함께 초기화함 | [Reddit](https://www.reddit.com/r/ClaudeAI/comments/1t5hxcs/did_claude_just_double_usage_limits_for_everyone) (공식 글에는 초기화 언급 없음) | — |
-| 05-15 18:00 | 전체 사용자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2055347539923308703) | — |
-| 06-01 17:35 | 서브에이전트가 너무 많이 동시에 뜨던 버그를 고친 뒤 Pro·Max를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2061501787769893055) | 65% → 6% |
-| 06-09 21:48 | Fable 5를 출시한 날 전체 사용자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2064464557951852643) | 76% → 0% |
-| 06-13 02:24 | 전체 사용자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2065621176735646006) | — |
-| 06-19 02:50 | 주간 한도가 잘못 표시되던 버그(사용자 약 3%에 영향)를 고친 뒤 해당 사용자만 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2067802163498352929) | — |
-| 06-20 00:05 | 모든 플랜의 전체 사용자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2068122937308426676) | — |
-| 07-01 21:16 | Fable 5를 다시 배포하면서 전체 사용자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2072429181565288665) | 64% → 3% |
-| 07-09 18:01 | 전체 사용자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2075279141352706215) | — |
-| 07-16 03:58 | 전체 사용자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2077603834453770467) | — |
-| 07-29 | — | — | 98% → 5% (7/28 08:53 ~ 7/29 06:47 사이) |
-| 09-01 18:35 | Fable 5.1을 출시하면서 전체 사용자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2094856679250919746) | 76% → 0% |
-| 09-02 | `/limit-reset` 기능이 등장함. 5시간 한도만 일주일에 한 번 초기화할 수 있음 | [Reddit](https://www.reddit.com/r/ClaudeAI/comments/1w5r094/this_is_new_limitreset_resets_your_session_limit) | — |
-| 09-04 20:00 | 전체 초기화함. Pro 사용자는 못 받았다는 제보가 많음 | [Reddit](https://www.reddit.com/r/ClaudeAI/comments/1w7ffob/we_got_a_limits_reset) | 7% → 0% |
-| 09-22 | 10/22까지 원할 때 한 번 쓸 수 있는 초기화를 줌 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2102438803013333469) | 9/27에 사용 |
+| 날짜 (UTC) | 내용 | 출처 |
+|---|---|---|
+| 04-16 20:02 | Opus 4.7에서 긴 문맥 요청의 한도를 잘못 계산하던 버그를 고친 뒤 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2044868953206612154) |
+| 04-23 21:15 | Claude Code 품질 문제에 대한 사후 분석을 내면서 전체 구독자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2047371123185287223), [사후 분석 글](https://www.anthropic.com/engineering/april-23-postmortem) |
+| 05-06 16:20 | 5시간 한도를 2배로 늘린다고 발표하면서 함께 초기화함 | [Reddit](https://www.reddit.com/r/ClaudeAI/comments/1t5hxcs/did_claude_just_double_usage_limits_for_everyone) (공식 글에는 초기화 언급 없음) |
+| 05-15 18:00 | 전체 사용자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2055347539923308703) |
+| 06-01 17:35 | 서브에이전트가 너무 많이 동시에 뜨던 버그를 고친 뒤 Pro·Max를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2061501787769893055) |
+| 06-09 21:48 | Fable 5를 출시한 날 전체 사용자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2064464557951852643) |
+| 06-13 02:24 | 전체 사용자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2065621176735646006) |
+| 06-19 02:50 | 주간 한도가 잘못 표시되던 버그(사용자 약 3%에 영향)를 고친 뒤 해당 사용자만 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2067802163498352929) |
+| 06-20 00:05 | 모든 플랜의 전체 사용자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2068122937308426676) |
+| 07-01 21:16 | Fable 5를 다시 배포하면서 전체 사용자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2072429181565288665) |
+| 07-09 18:01 | 전체 사용자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2075279141352706215) |
+| 07-16 03:58 | 전체 사용자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2077603834453770467) |
+| 09-01 18:35 | Fable 5.1을 출시하면서 전체 사용자를 초기화함 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2094856679250919746) |
+| 09-02 | `/limit-reset` 기능이 등장함. 5시간 한도만 일주일에 한 번 초기화할 수 있음 | [Reddit](https://www.reddit.com/r/ClaudeAI/comments/1w5r094/this_is_new_limitreset_resets_your_session_limit) |
+| 09-04 20:00 | 전체 초기화함. Pro 사용자는 못 받았다는 제보가 많음 | [Reddit](https://www.reddit.com/r/ClaudeAI/comments/1w7ffob/we_got_a_limits_reset) |
+| 09-22 | 10/22까지 원할 때 한 번 쓸 수 있는 초기화를 줌 | [@ClaudeDevs](https://x.com/ClaudeDevs/status/2102438803013333469) |
 
 - 전체 초기화는 모델을 출시한 날이나 버그를 고친 뒤에 몰려 있었습니다. 6/1~7/16 사이에는 7번 있었고, 그 뒤 9/1까지는 한 번도 없었습니다.
-- 이 계정 기록에만 나타나는 주 중간 초기화가 두 번 있습니다(4/27, 7/29). 원인은 확인하지 못했습니다. 4월 중순부터 말까지는 계정마다 초기화 시각이 바뀌었다는 제보가 여러 건 있습니다.
 
 ---
 

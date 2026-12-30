@@ -3,8 +3,7 @@
 #
 # super-compact paths: ① (Claude Code, mod on) the mod rebuilt the conversation and left a handled
 # marker — this hook consumes it and injects only a pointer to restore.md. ② (Codex) this hook injects
-# what the mod builds on Claude Code: the prepared summary, the last exchanges when the person typed
-# nothing after it, and everything after it word for word. ③ (Claude Code, mod off) restore-ledger.js
+# what the mod builds on Claude Code: the prepared summary, dated exchanges within the history budget, and everything after it word for word. ③ (Claude Code, mod off) restore-ledger.js
 # reads the dropped turns from the transcript, led by the prepared summary when one is ready.
 #
 # Auto-compact keeps the session id and keeps writing the SAME transcript, so the pre-compact
@@ -14,7 +13,7 @@
 #
 # This hook USED to emit an instruction telling the model to run the s-continue skill. That was
 # not enough: the instruction landed in context, said "there is no exception", and was skipped
-# anyway — measured, in a real autonomous run. An instruction the model may decline is not a
+# anyway. An instruction the model may decline is not a
 # guarantee. So the hook now does the restore itself and injects the RESULT. There is nothing
 # left to comply with.
 #
@@ -28,7 +27,7 @@
 # an autonomous run, so it spends tokens: human turns, the model's own replies, teammate messages
 # and subagent completion notices come back verbatim; only tool traffic is left out. The window is
 # "everything since this ledger last appended", not "since the last compaction boundary" — the
-# boundary record is written AFTER this hook runs (measured 112 ms after), and reading it as the
+# boundary record is written AFTER this hook runs, and reading it as the
 # last boundary once handed back the segment before the one that had just been dropped.
 #
 # The restore itself does not fit in a hook's output: Claude Code caps additionalContext at 10,000
@@ -97,12 +96,10 @@ def consume_handled():
 
 def restored(handled):
     """The hook context from the ledger (under 9,000 chars), or None if anything went wrong."""
-    if not transcript or not os.path.isfile(transcript):
-        return None
     cmd = ["node", restore_js, transcript, "--append", "--hook"]
     if handled:
         cmd.append("--handled")
-    elif prepared_marker and os.path.isfile(prepared_marker):
+    if prepared_marker and os.path.isfile(prepared_marker):
         cmd += ["--prepared-json", prepared_marker]
     try:
         run = subprocess.run(
@@ -133,7 +130,7 @@ def instruction():
 
 The restore that normally runs here failed, so the pre-compact turns are NOT in context. The
 summary above is a paraphrase written by a model, and a paraphrase of an instruction is not that
-instruction: standing orders ("keep going until morning", "do not narrow the scope"), the exact
+instruction: standing orders, the exact
 wording of a decision, and the numbers behind a finding are precisely what it flattens.
 
 **Before your first substantive action, rerun the automatic restore yourself, against this

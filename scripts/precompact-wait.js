@@ -3,8 +3,8 @@
  * precompact-wait.js — waits until a prepared-summary marker leaves the "running" state.
  *
  * Two callers, one rule:
- *   - hooks/super-compact.ts (Claude Code with the mod) runs it through $.process.run when
- *     compaction arrives while precompact-prepare.js is still writing the summary. A hook's own
+ *   - hooks/super-compact.ts (Claude Code with the mod) runs it with --claim to take a ready
+ *     summary, waiting first if precompact-prepare.js is still writing it. A hook's own
  *     budget is 10 s and a $.clock wait spends it; a process the hook waits on does not.
  *   - the PreCompact hook (`--hook`), on Claude Code without the mod and on Codex, where nothing
  *     else can hold compaction back. It reads the session id from the hook's stdin.
@@ -18,6 +18,7 @@
  *
  * Usage: node precompact-wait.js <markerPath>      prints "ready", "failed", "dead", "running"
  *                                                  (timed out), "absent", "consumed", "other-version"
+ *        node precompact-wait.js <markerPath> --claim   prints the claimed marker as JSON
  *        node precompact-wait.js --hook             PreCompact hook; prints nothing
  * Always exits 0: a failed wait must never block compaction.
  */
@@ -90,7 +91,7 @@ function claimPrepared(marker, transcript) {
   if (!marker) return undefined;
   const m = readMarker(marker);
   if (m?.status !== "ready") return m;
-  if (m.transcript && m.transcript !== transcript) return undefined;
+  if (transcript && m.transcript && m.transcript !== transcript) return undefined;
   const tmp = `${marker}.consume-${Number.isSafeInteger(m.armedAt) ? m.armedAt : 0}`;
   try {
     fs.writeFileSync(tmp, JSON.stringify({ status: "consumed", consumedAt: Date.now() }), { flag: "wx" });
@@ -103,7 +104,7 @@ function claimPrepared(marker, transcript) {
     return undefined;
   }
   fs.renameSync(tmp, marker);
-  return m;
+  return isOwn(m) ? m : { status: "other-version" };
 }
 
 function hookMarker() {
@@ -121,7 +122,10 @@ async function main() {
     return;
   }
   const marker = args[0];
-  process.stdout.write(`${marker ? await waitFor(marker) : "absent"}\n`);
+  const result = marker ? await waitFor(marker) : "absent";
+  if (args[1] === "--claim") {
+    process.stdout.write(JSON.stringify(claimPrepared(marker) ?? { status: "absent" }));
+  } else process.stdout.write(`${result}\n`);
 }
 
 if (require.main === module) main().catch(() => {});

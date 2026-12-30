@@ -14,6 +14,8 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const W = require("./precompact-watch.js");
+// Synthetic sessions never inherit the test runner's Codex command line.
+const decide = (args) => W.decide({ ...args, readLaunch: () => ({ isRead: false, unread: require("./lib/codex-launch.js").NOT_FOUND }) });
 
 let failures = 0;
 function check(name, cond, detail) {
@@ -39,7 +41,7 @@ const picture = (id) => item({ type: "function_call_output", call_id: id, output
 function atToolEnd(rows, response = "ok") {
   fs.rmSync(path.join(ROOT, ".claude"), { recursive: true, force: true });
   fs.writeFileSync(ROLLOUT, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
-  const result = W.decide({
+  const result = decide({
     input: { hook_event_name: "PostToolUse", session_id: "s", transcript_path: ROLLOUT, cwd: ROOT, turn_id: "t", tool_use_id: "b", tool_response: response },
     env: { SUPER_TOKEN_SAVER_CODEX_SYSTEM: path.join(ROOT, "etc") }, home: ROOT, now: (clock += 1000), launch: () => {},
   });

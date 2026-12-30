@@ -73,11 +73,11 @@ To remove the 2,200 hidden tokens in CC's built-in git instructions ([details](#
 
 **New in v3.8.0.** Keep working while your next continuation is prepared.
 
-When 10% of Claude Code's auto-compact threshold is left (at least 30,000 tokens), a background fork pre-writes a continuation summary while you work. When compaction fires, the prepared summary, about 13,000 to 16,000 tokens in a long session, replaces the engine's lossy summary. Everything said and done after the point it reaches stays word for word, tool traffic included. What the summary covers is not repeated beside it, so the session starts with more room. During an autonomous run, when you typed nothing after that point, your last five exchanges come back whole as well, each with an `[L{n}]` pointer to its line in the transcript.
+A background fork prepares a summary as Claude Code or Codex approaches its own auto-compact limit. It starts when 10% of the threshold or 30,000 tokens remain, whichever comes first, and never before halfway. When compaction starts, the plugin uses that summary once. Messages and tool results after the cutoff stay intact.
 
-The session restarts small instead of ballooning: the plugin puts back about 42,000 tokens, replayed on 12 compactions of one long autonomous session. The summary is ready ahead of time, so you don't wait for auto-compact. Bounding the session while retaining context saves tokens and makes long sessions convenient.
+Earlier exchanges appear inside the summary as dated history with transcript line numbers. You can see what you asked and which requests are still open. The plugin keeps the covered exchanges since the previous compaction, reaching back for at least five when available. It keeps the newest exchanges within 20,000 estimated tokens, less in small windows, and points to omitted lines. If the latest exchange alone is too large, the record keeps both ends of long messages with each original line number.
 
-The summary carries into the next session through `/s-continue`. Codex sessions are handled the same way through after-compact restore. It's automatic, needs zero configuration, and falls back to Claude Code's own compaction if anything goes wrong.
+The summary carries into the next session through `/s-continue`. Codex keeps its own summary alongside the prepared summary. If preparation is unavailable, Codex uses its native summary, the last 5% verbatim and the dated history. Claude Code falls back to its own compaction when necessary.
 
 ---
 
@@ -456,8 +456,8 @@ With git-lite enabled, the plugin actually **saves** ~1,920 tokens per session (
 
 Apache-2.0
 
-## Antigravity · 3.10.2
+## Antigravity · 3.10.3
 
 Includes s-compact, s-continue, usage-view and report-limit for Claude Code and Codex data. No native Antigravity transcript parser, hooks or status-line installer.
 
-[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.10.2/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)
+[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.10.3/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)

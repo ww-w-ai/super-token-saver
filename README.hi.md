@@ -64,6 +64,12 @@ CC के built-in git instructions से 2,200 hidden tokens trim करने
 
 ---
 
+## 🗜️ super-compact · Claude Code & Codex
+
+दोनों होस्ट अपनी compaction सीमा के पास एक ही नियम से सारांश तैयार करते हैं। पिछली compaction से तारीख सहित इतिहास में उपलब्ध और बजट में समाने पर कम से कम पांच संवाद होते हैं, सबसे नए पहले। सारांश के बाहर के संदेश और टूल परिणाम बने रहते हैं; तैयार सारांश एक बार इस्तेमाल होता है। Codex अपना सारांश भी रखता है; तैयारी न होने पर वही सारांश, अंतिम 5% शब्दशः और इतिहास इस्तेमाल होते हैं।
+
+---
+
 ## 🧠 Feature 1: Smart Session Architecture
 
 **इसे install करें और cost-optimized work patterns automatically शुरू हो जाते हैं।**
@@ -233,7 +239,6 @@ Max Plan users rate limit पर hit होते हैं और wonder कर
 
 **उस window के sessions में drill करने के लिए किसी भी cell पर click करें।** उस time slot में हर session, cost, message count, token breakdown, और हर conversation के actual first/last messages के साथ। "Top Token Conversations" expand करें यह देखने के लिए कि कौन से specific exchanges ने सबसे ज़्यादा जलाया — हर entry prompt text, cost alert tags, और optimization hints दिखाती है:
 
-![Session detail panel](docs/images/usage-view-session-drilldown.png)
 
 **AI-powered analysis (optional)।** जब आप `/usage-view` `--no-ai` के बिना run करते हैं, तो एक AI analyst आपके पूरे dashboard data को पढ़ता है — API pricing reference baked in — और एक written report produce करता है: cost drivers, anomalies, optimization recommendations। आपकी OS language में automatically display (23 languages, RTL included; charts/tables always stay LTR):
 

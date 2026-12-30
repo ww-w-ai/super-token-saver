@@ -13,16 +13,11 @@
  * path: unattended, after auto-compact, during an autonomous run. Both keep what the person saw whole
  * (lib/visible-text.js); this one also keeps what the agents reported, or the run loses its thread.
  *
- * What an autonomous stretch actually consists of, measured on one 9-hour compaction segment:
- * 7 human turns (14 KB), 58 assistant replies (16 KB), 20 teammate messages (54 KB), 7 subagent
- * completion notices (3 KB), and 244 tool calls with their results. compact.txt drops the
- * teammate messages and notices as machine noise. This path keeps all of it verbatim and
- * drops only the tool traffic, which is what compaction exists to shed.
+ * Keep teammate reports and completion notices so an autonomous task can resume. Drop tool traffic.
  *
  * Why no compaction boundary is required: the boundary record is written by Claude Code AFTER the
- * SessionStart(compact) hook runs — measured 112 ms after, and the hook read the file before it
- * landed, took the previous boundary as the last one, and handed back the wrong segment. So the
- * window is not "since the last boundary". It is "since the cursor": the line this ledger last
+ * SessionStart(compact) hook runs. Reading the latest boundary would pick the previous segment.
+ * The window therefore starts at the cursor, the line this ledger last
  * appended up to. On the first compaction that is the top of the transcript. The boundary, when
  * present, is only rendered as a visible marker.
  *
@@ -65,8 +60,8 @@ const { CACHE_BASE } = require("./lib/cache-paths.js");
 const codex = require("./lib/codex-transcript.js");
 const { claimPrepared } = require("./precompact-wait.js");
 const { readRollout, restoreText } = require("./lib/codex-conversation.js");
-const { isOwn } = require("./lib/plugin-version.js");
-const { AGENT_MESSAGE, LIMITS, TASK_NOTICE, copyFilter, fitNewestFirst, queuedText, startOf, textBlocks } = require("./lib/visible-text.js");
+const { staleCoverage } = require("./lib/compact-rules.js");
+const { isBoundary, AGENT_MESSAGE, LIMITS, TASK_NOTICE, copyFilter, fitNewestFirst, queuedText, startOf, textBlocks } = require("./lib/visible-text.js");
 
 /**
  * Estimated tokens of restore text the hook will hand back at most. Tokens, not characters: a
@@ -201,6 +196,7 @@ function classify(obj) {
 function readSegment(transcriptPath, fromLine) {
   const entries = [];
   let last = fromLine;
+  let boundaryLine = 0;
   const isCopy = copyFilter();
   let lineNum = 0;
   codex.forEachLine(transcriptPath, (line) => {
@@ -213,13 +209,14 @@ function readSegment(transcriptPath, fromLine) {
     } catch {
       return;
     }
+    if (isBoundary(obj)) boundaryLine = lineNum;
     if (obj.isSidechain || isCopy(obj) || lineNum <= fromLine) return;
     const c = classify(isCopy.record);
     if (!c) return;
     const ts = obj.timestamp || (obj.message && obj.message.timestamp) || "";
     entries.push({ lineNum, ts, role: c.role, text: c.text });
   });
-  return { entries, last };
+  return { entries, last, boundaryLine, lineCount: lineNum };
 }
 
 // ───────────────────────────── ledger files ─────────────────────────────
@@ -333,13 +330,13 @@ function appendSegment(transcriptPath) {
   const p = ledgerPaths(transcriptPath);
   migrateLedgerIfStale(p);
   const from = readCursor(p.cursor);
-  const { entries, last } = readSegment(p.parsePath, from);
+  const { entries, last, boundaryLine, lineCount } = readSegment(p.parsePath, from);
   if (entries.length === 0) {
     if (last > from) {
       fs.mkdirSync(p.cacheDir, { recursive: true });
       fs.writeFileSync(p.cursor, String(last));
     }
-    return { paths: p, segment: "" };
+    return { paths: p, segment: "", boundaryLine, lineCount };
   }
   const sid = shortSid(p.sessionId);
   const first = entries[0].ts;
@@ -354,7 +351,7 @@ function appendSegment(transcriptPath) {
   }
   fs.appendFileSync(p.ledger, segment + "\n");
   fs.writeFileSync(p.cursor, String(last));
-  return { paths: p, segment };
+  return { paths: p, segment, boundaryLine, lineCount };
 }
 
 const SEGMENT_HEAD = /^### ▶ segment (\d+) — /m;
@@ -746,7 +743,8 @@ function hookContext(p, rendered, { handled = false } = {}) {
  */
 function codexContext(p, rendered, prepared, snapshot) {
   const guide = `${lookupGuide(p.original, true)}\n\nIf a detail is still missing, the full restore is on disk:\n${fileIndex(p.restore, rendered.text, rendered.index)}`;
-  const { text, number } = restoreText({ rollout: p.original, prepared, guide, snapshot });
+  const threshold = require("./precompact-watch.js").lastThreshold(require("os").homedir(), p.sessionId, p.original);
+  const { text, number } = restoreText({ rollout: p.original, prepared, guide, snapshot, threshold });
   if (text && prepared) {
     const dir = path.join(p.cacheDir, "super-compact");
     fs.mkdirSync(dir, { recursive: true });
@@ -763,11 +761,12 @@ const VALUED = new Set(["--budget", "--out", "--prepared-json"]);
 const PREPARED_SECTION_TITLE = "## Prepared summary (written shortly before this compaction)";
 
 /** Validate the claimed summary before it can reach restore.md, the archive or the hook. */
-function validPrepared(m, p, snapshot) {
-  if (!isOwn(m) || m.status !== "ready" || typeof m.summary !== "string" || !m.summary.trim()) return null;
-  if (p.isCodex && (m.host !== "codex" || m.transcript !== p.original ||
-      !Number.isSafeInteger(m.coveredLine) || m.coveredLine <= snapshot.after || m.coveredLine > snapshot.through)) return null;
-  return { ...m, summary: m.summary.trim() };
+function validPrepared(m, segment, snapshot) {
+  if (m?.status !== "ready" || typeof m.summary !== "string" || !m.summary.trim() || !Number.isSafeInteger(m.coveredLine)) return null;
+  const p = segment.paths;
+  if (p.isCodex && (m.host !== "codex" || m.transcript !== p.original)) return null;
+  const bounds = snapshot ?? (segment.lineCount === undefined ? readSegment(p.parsePath, 0) : segment);
+  return staleCoverage(bounds, m.coveredLine) ? null : { ...m, summary: m.summary.trim() };
 }
 
 function parseArgs(argv) {
@@ -791,20 +790,21 @@ function parseArgs(argv) {
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));
+  const marker = claimPrepared(opts.preparedJson, opts.transcript);
   if (!opts.transcript) {
     process.stderr.write("Usage: node restore-ledger.js <transcript.jsonl> [--append] [--hook [--handled]] [--budget TOKENS] [--out <file>]\n");
     process.exit(1);
   }
-  const marker = opts.handled ? undefined : claimPrepared(opts.preparedJson, opts.transcript);
   const abs = path.resolve(opts.transcript);
   if (!fs.existsSync(abs)) {
     process.stderr.write(`Error: file not found: ${abs}\n`);
     process.exit(1);
   }
-  const p = opts.append ? appendSegment(abs).paths : ledgerPaths(abs);
+  const segment = opts.append ? appendSegment(abs) : { paths: ledgerPaths(abs) };
+  const p = segment.paths;
   let sections = collectSections(p, opts.budget);
   const snapshot = p.isCodex && (marker?.status === "ready" || (opts.hook && !opts.handled)) ? readRollout(p.original) : null;
-  const prepared = validPrepared(marker, p, snapshot);
+  const prepared = opts.handled ? null : validPrepared(marker, segment, snapshot);
   if (prepared) sections = [{ title: PREPARED_SECTION_TITLE, blocks: [prepared.summary] }, ...sections];
   const rendered = renderSections(sections);
   if (rendered.text.trim() === "") {

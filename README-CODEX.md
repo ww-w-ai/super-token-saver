@@ -68,14 +68,9 @@ codex plugin marketplace upgrade ww-w-ai
 
 ## Restored after compaction, without being asked
 
-The plugin writes a summary in the background shortly before Codex compacts, at the point set for your
-session: your config, profile, project and model. After the compaction the model goes on with that summary
-and everything that came after it, word for word, tool results included. When you typed nothing after it, as
-in an autonomous run, your last five exchanges stand before the work. If Codex compacts while the summary is
-still being written, it waits for it.
+Both Claude Code and Codex prepare a summary under the same rule as each approaches its own compaction limit. The dated history covers exchanges since the previous compaction, reaching back at least five when available within budget, newest first. Messages and tool results outside the summary remain intact; a prepared summary is used once.
 
-Codex's own summary stays beside it, and Codex itself keeps your newest messages; those are not put back a
-second time. The full record of the session is kept on disk, and the model is told where to look things up.
+Codex keeps its native summary too. If preparation is unavailable, it uses the native summary, the last 5% verbatim and the history. The full session record remains on disk.
 
 `/s-continue` brings back your messages and the model's replies word for word, without the tool calls.
 One restore holds about 100K tokens: in a longer conversation the oldest messages keep only their
@@ -93,8 +88,8 @@ The skill names are the same on both hosts, so a command you learn in one works 
 
 Apache-2.0. See [LICENSE](./LICENSE).
 
-## Antigravity · 3.10.2
+## Antigravity · 3.10.3
 
 Includes s-compact, s-continue, usage-view and report-limit for Claude Code and Codex data. No native Antigravity transcript parser, hooks or status-line installer.
 
-[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.10.2/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)
+[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.10.3/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)

@@ -64,6 +64,12 @@ Hoạt động tự động sau khi cài đặt. Không cần cấu hình. Yêu 
 
 ---
 
+## 🗜️ super-compact · Claude Code & Codex
+
+Cả hai host chuẩn bị bản tóm tắt theo cùng quy tắc khi gần giới hạn nén riêng. Lịch sử có ngày từ lần nén trước gồm ít nhất năm lượt trao đổi nếu có và nằm trong ngân sách, mới nhất trước. Tin nhắn và kết quả công cụ chưa được tóm tắt vẫn được giữ; bản chuẩn bị được dùng một lần. Codex cũng giữ bản tóm tắt riêng; nếu không có bản chuẩn bị, hệ thống dùng bản đó, 5% cuối nguyên văn và lịch sử.
+
+---
+
 ## 🧠 Tính năng 1: Smart Session Architecture
 
 **Cài đặt xong và các mẫu làm việc tối ưu chi phí được kích hoạt tự động.**
@@ -232,7 +238,6 @@ Di chuột vào bất kỳ chấm nào để xem văn bản prompt thực tế, 
 
 **Nhấp vào bất kỳ ô nào để xem chi tiết các phiên trong cửa sổ đó.** Mỗi phiên trong khoảng thời gian đó, với chi phí, số tin nhắn, phân tích token, và các tin nhắn đầu/cuối thực tế từ mỗi cuộc trò chuyện. Mở rộng "Top Token Conversations" để xem những trao đổi cụ thể nào đốt nhiều nhất — mỗi mục hiển thị văn bản prompt, thẻ cảnh báo chi phí, và gợi ý tối ưu:
 
-![Bảng chi tiết phiên](docs/images/usage-view-session-drilldown.png)
 
 **Phân tích bằng AI (tùy chọn).** Khi bạn chạy `/usage-view` mà không có `--no-ai`, một nhà phân tích AI đọc toàn bộ dữ liệu bảng điều khiển của bạn — với tham chiếu giá API tích hợp — và tạo ra báo cáo bằng văn bản: nguyên nhân chi phí, bất thường, khuyến nghị tối ưu. Hiển thị bằng ngôn ngữ hệ điều hành của bạn tự động (23 ngôn ngữ, bao gồm RTL; biểu đồ/bảng luôn ở chế độ LTR):
 

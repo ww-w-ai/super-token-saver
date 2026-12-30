@@ -64,6 +64,12 @@ For å trimme 2 200 skjulte tokens fra CC-ens innebygde git-instruksjoner ([deta
 
 ---
 
+## 🗜️ super-compact · Claude Code & Codex
+
+Begge vertene forbereder et sammendrag etter samme regel nær sin egen komprimeringsgrense. Datert historikk siden forrige komprimering inneholder minst fem utvekslinger når de finnes og får plass i budsjettet, nyeste først. Meldinger og verktøyresultater utenfor sammendraget beholdes; det forberedte sammendraget brukes én gang. Codex beholder også sitt eget sammendrag; uten forberedelse brukes dette, de siste 5 % ordrett og historikken.
+
+---
+
 ## 🧠 Funksjon 1: Smart øktarkitektur
 
 **Installer det og kostnadsoptimaliserte arbeidsmønstre trer i kraft automatisk.**
@@ -241,7 +247,6 @@ Hold musepekeren over et punkt for å se den faktiske promptteksten, tokenantall
 
 **Klikk på en celle for å gå inn på det vinduets økter.** Hver økt i den tidsluka, med kostnad, meldingsantall, tokenfordeling og de faktiske første/siste meldingene fra hver samtale. Utvid "Top Token Conversations" for å se hvilke spesifikke utvekslinger som brente mest — hvert oppføring viser promptteksten, kostnadsvarselkoder og optimaliseringstips:
 
-![Øktdetalj-panel](docs/images/usage-view-session-drilldown.png)
 
 **AI-drevet analyse (valgfritt).** Når du kjører `/usage-view` uten `--no-ai`, leser en AI-analytiker alle dashborddata dine — med innebygd API-prisereferanse — og produserer en skriftlig rapport: kostnadsdrivere, anomalier, optimaliseringsanbefalinger. Vises automatisk på OS-språket ditt (23 språk, RTL inkludert; diagrammer/tabeller forblir alltid LTR):
 

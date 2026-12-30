@@ -64,6 +64,12 @@ Para remover 2.200 tokens ocultos das instruções git integradas do CC ([detalh
 
 ---
 
+## 🗜️ super-compact · Claude Code & Codex
+
+Os dois hosts preparam um resumo pela mesma regra perto de seus próprios limites de compactação. O histórico datado desde a compactação anterior inclui ao menos cinco trocas, quando disponíveis e dentro do orçamento, das mais recentes para as mais antigas. Mensagens e resultados de ferramentas não cobertos permanecem; o resumo preparado é usado uma vez. O Codex também mantém seu próprio resumo; sem preparação, usa esse resumo, os últimos 5% literalmente e o histórico.
+
+---
+
 ## 🧠 Recurso 1: Smart Session Architecture
 
 **Instale e os padrões de trabalho otimizados em custos entram em ação automaticamente.**
@@ -236,7 +242,6 @@ Passe o mouse sobre qualquer ponto para ver o texto real do prompt, a contagem d
 
 **Clique em qualquer célula para detalhar as sessões dessa janela.** Cada sessão naquele intervalo de tempo, com custo, contagem de mensagens, detalhamento de tokens e as primeiras/últimas mensagens reais de cada conversa. Expanda "Top Token Conversations" para ver quais trocas específicas queimaram mais — cada entrada mostra o texto do prompt, tags de alerta de custo e dicas de otimização:
 
-![Painel de detalhes da sessão](docs/images/usage-view-session-drilldown.png)
 
 **Análise alimentada por IA (opcional).** Quando você executa `/usage-view` sem `--no-ai`, um analista de IA lê todos os dados do seu painel — com referência de preços da API incorporada — e produz um relatório escrito: fatores de custo, anomalias, recomendações de otimização. Exibido automaticamente no idioma do seu sistema operacional (23 idiomas, RTL incluído; gráficos/tabelas sempre permanecem em LTR):
 

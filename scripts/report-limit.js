@@ -282,8 +282,7 @@ function buildAccountSection(account) {
   const { rows, tagFile } = blockedOnly
     ? loadAccountRows(keep, -Infinity, Infinity)
     : loadAccountRows(keep, range.start - FIVE_HOURS_S, range.end);
-  // An early reset ends the window where the next one starts (splitOverlaps): merged, one 5h
-  // label held 9.5 h of requests. /usage-view splits the same way.
+  // Split at early resets so requests from adjacent windows stay separate, as in /usage-view.
   const mapper = buildGlobalTsMapper(account === null ? undefined : keep, { splitOverlaps: true });
   assignWindows(rows, mapper.tsToWindow);
   const endOf = new Map(mapper.windows.map(w => [w.start, w.end]));

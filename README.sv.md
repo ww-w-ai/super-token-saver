@@ -64,6 +64,12 @@ För att ta bort 2 200 dolda tokens från CC:s inbyggda git-instruktioner ([deta
 
 ---
 
+## 🗜️ super-compact · Claude Code & Codex
+
+Båda värdarna förbereder en sammanfattning enligt samma regel nära sin egen komprimeringsgräns. Den daterade historiken sedan förra komprimeringen innehåller minst fem utbyten när de finns och ryms inom budgeten, nyast först. Meddelanden och verktygsresultat som inte täcks finns kvar; den förberedda sammanfattningen används en gång. Codex behåller även sin egen sammanfattning; utan förberedelse används den, de sista 5 % ordagrant och historiken.
+
+---
+
 ## 🧠 Funktion 1: Smart sessionsarkitektur
 
 **Installera det och kostnadsoptimerade arbetsmönster startar automatiskt.**
@@ -242,7 +248,6 @@ Hovra över en punkt för att se den faktiska prompttexten, tokenantal och fulls
 
 **Klicka på en cell för att gå in på det fönstrets sessioner.** Varje session i den tidsslotten, med kostnad, meddelandeantal, tokenuppdelning och de faktiska första/sista meddelandena från varje samtal. Expandera "Top Token Conversations" för att se vilka specifika utbyten som brände mest — varje post visar prompttexten, kostnadsvarningstaggar och optimeringstips:
 
-![Sessionsdetaljpanel](docs/images/usage-view-session-drilldown.png)
 
 **AI-driven analys (valfritt).** När du kör `/usage-view` utan `--no-ai` läser en AI-analytiker alla dina instrumentpanelsdata — med inbyggd API-prisreferens — och producerar en skriftlig rapport: kostnadsdrivare, anomalier, optimeringsrekommendationer. Visas automatiskt på ditt OS-språk (23 språk, RTL inkluderat; diagram/tabeller förblir alltid LTR):
 

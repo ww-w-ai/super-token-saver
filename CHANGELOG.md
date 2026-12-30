@@ -5,72 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.11.0] - 2026-12-31
 
-### Changed: super-compact on Codex works as on Claude Code
+### Compaction
 
-- After a compaction Codex gets the prepared summary and everything that came after it, word for word, tool
-  results included. When you typed nothing after it, your last five exchanges stand before the work. Before,
-  Codex was told to read a file with the whole earlier conversation, and tool results were missing. On one
-  real session of 479,000 tokens that file held 92,000 tokens; 54,000 are put back now, and the summary.
-- A message of yours that Codex keeps itself is not put back a second time.
-- The summary is prepared for the point at which Codex really compacts: the limit from the config of the
-  running session (its home, profile, trusted project, command line), the model's own limit, and 90% of the
-  whole window. Without a limit that point was taken 5% too low.
-- The size of the conversation includes the results of the last tool calls. Over 898 requests of real sessions
-  the median error fell from 1,175 tokens to 74. A picture or a sound counts as 2,000 tokens, as in Claude Code.
-- The summary is written by the provider and the model your session runs with, whatever set them: the config, the
-  command line, `/model` or the desktop app. It uses the login of your session: an access token, an organization or a
-  proxy counts as your session has it, not as your shell profile sets it, and `CODEX_API_KEY` counts only in `codex exec`
-  and `codex review`, the commands that read it. The run that writes it has the session's window and no lower limit.
-  Codex still shortens a conversation first that is already larger than the model's window.
-- Your conversation is sent for a summary only when the plugin could read where the session sends it. A hook notes the
-  provider's address when a session starts, is resumed, forked or cleared. The terminal, `codex exec`, a profile (`-p`),
-  the desktop app and the editor extension are read. No summary is prepared
-  - when no address was noted. **A Codex session that was already running when you updated the plugin has none: it gets no
-    summary from the new version until you start Codex again and resume it.** If Codex asks you to allow the plugin's
-    hooks after the update, allow them: without the one at the start there is no summary;
-  - on a local provider (`codex --oss`), or when the provider, its key or a login is not found;
-  - when the command line of Codex cannot be read, or holds an option or a `-c` key the plugin does not know or that
-    can change the address, the login or the model catalog: `openai_base_url`, `chatgpt_base_url`, `model_providers`,
-    `model_catalog_json`, `--ignore-user-config` and others. An option that a later Codex adds counts as unknown until
-    the plugin knows it;
-  - when the environment of Codex cannot be read, or holds the login of a workload (`OPENAI_IDENTITY_TOKEN_FILE` and
-    others);
-  - when another program than those above started the session, a remote control among them;
-  - when a config file or `.env` in the Codex home cannot be read, or what they say of the address or the login changed
-    since the start of the session. Any change of `.env` counts;
-  - when an administrator's settings for Codex could make it shorten the conversation first.
+- Codex and Claude Code now prepare a summary with the same lead time relative to each host’s compaction limit. Codex reads the running session’s options and counts pending tool results. Both hosts count images and audio without charging for base64 text.
+- Codex restores dated exchanges newest first, with original line numbers. It keeps the covered span or five exchanges, whichever is longer, within the history budget. Later work and tool results stay verbatim.
+- Both hosts claim each prepared summary once and reject stale coverage or another plugin version. Codex keeps its native summary. If preparation fails, it also restores recent history and the last 5% of work.
+- Codex uses the session’s model and provider. Preparation skips sessions whose destination or login cannot be established. Restart Codex and resume existing sessions after updating so the startup hook can record the configuration.
 
-  Codex's own summary stands then, and `~/.claude/super-token-saver-data/.super-compact/no-summary.log` names the
-  reason once per session.
-- Four things are not noticed. An address you edit in the config after starting Codex and before your first message,
-  and another login while a session runs: the summary is then asked for with the new one. The same holds for a provider
-  that your organization's cloud config changes meanwhile. And another program that
-  goes on with a session you began in the terminal, the desktop app or the editor, and sets an address of its own: the
-  summary is then asked for at the address of your config.
-- One thing stays different by choice: with no summary ready, Codex's own stands with the last 5% of the
-  conversation, while Claude Code writes one then.
-- Codex still writes its own summary, which stands beside this one: a plugin cannot replace it there.
+### Usage reports
+
+- Added prices for Fable 5.2, Opus 5.6, Sonnet 5.5 and 5.6, Haiku 5.5 and Mythos 5 through 5.2, including Haiku’s long-prompt rates.
+
+## [3.10.3] - 2026-12-29
 
 ### Fixed
 
-- In Claude Code a picture, a PDF, a sound or a plot in a notebook that a tool has just read, and a picture you send
-  while Claude works, no longer start the summary too early. Each was counted by the length of its file data;
-  it counts as 2,000 tokens now.
-- After an update of the plugin, a summary the earlier version had prepared is no longer used or waited for.
-  It is made again by the new version. If the compaction comes first, the summary is written then; in Codex
-  its own summary stands instead.
-- When none of the conversation's messages is found in the transcript, the whole conversation no longer comes
-  back beside its summary.
-- An answer that an earlier compaction had put back no longer stands twice after the next one.
-- In a forked session, Claude Code's own line "No response requested." is not taken for the answer to your
-  question.
-
-### Added
-
-- Prices of Fable 5.2, Opus 5.6, Sonnet 5.6, Sonnet 5.5, Haiku 5.5 and Mythos 5, 5.1 and 5.2. Haiku 5.5 costs
-  more for a request with a prompt over 100,000 tokens, and `/usage-view` counts it so.
+- Claude Code compaction now quotes earlier exchanges inside the summary with their dates, speakers and original lines. Rebuilt copies no longer displace the user's words. Newer messages stay live.
+- History keeps the covered span or the last five exchanges, whichever is longer, newest first within a window-aware budget. Omitted exchanges have a count and line range. Oversized messages in the newest exchange keep both ends and a line reference.
+- Prepared summaries are claimed once before use. Claude Code writes a new summary when the prepared one predates the latest compaction.
 
 ## [3.10.2] - 2026-12-26
 
@@ -78,9 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - What the summary covers is no longer put back beside it. After a compaction the conversation is the
   summary and everything that came after the point it reaches, word for word, tool results included. Before,
-  the earlier replies, agents' messages and tool steps came back as well. Replayed on 12 compactions of one
-  long autonomous session, the plugin puts back 42,000 tokens instead of 100,000, and the next compaction
-  comes after 25 minutes instead of 18.
+  the earlier replies, agents' messages and tool steps came back as well.
 - When you typed nothing after that point, as in an autonomous run, your last five exchanges stand before
   the work, your words whole with the answer to each, also when they are several compactions back.
 - The summary now carries your open requests, decisions and standing rules in your own words.
@@ -108,17 +60,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   config dir and model.
 - After a compaction the next summary is always prepared again. It was held back when more than half of
   the threshold was still filled.
-- A prepared summary is no longer refused when its closing line runs over several lines. In one long
-  session that was 36 of 122 summaries, each written a second time.
+- A prepared summary can end with a multi-line excerpt.
 - The conversation is no longer put back twice after a compaction that Claude Code had computed ahead.
 - Line numbers of restored messages no longer run ahead when a message holds a U+2028 line separator.
 
 ### Changed
 
 - The summary is prepared when 10% of the compaction point is left, and at least 30,000 tokens (before:
-  5%). Replayed on the last 12 compactions of one long session, it is ready in time for 11 of them
-  (before: 6). When it is not ready yet, the compaction waits for it as before.
-- Finding the lines of a 338 MB transcript takes 0.7 seconds instead of 2.8.
+  5%). Compaction waits if preparation is still running.
+- Look up recent spans before reading the full transcript.
 
 ## [3.10.0] - 2026-12-25
 
@@ -126,18 +76,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Your messages and every reply of Claude to you come back letter for letter, with their line breaks,
   code, tables and lists. Before, a long reply came back as its first and last 100 characters, and the
-  reports Claude wrote in the middle of a long autonomous turn came back as one line or not at all. On
-  the largest transcript tested (344 MB, 90 compactions), `/s-continue` brings back 26 of 26 reports of
-  the last three spans whole (3.9.7: 0 of 26).
+  reports Claude wrote in the middle of a long autonomous turn came back as one line or not at all.
 - Tool calls and their results are left out. A single message over 16,000 characters keeps its first
   11,000 and last 4,000.
 - One `/s-continue` restore holds about 100,000 tokens. In a longer conversation the oldest messages
-  keep only their start, then are left out, and the restore says how many. That transcript used to give
-  4.5 million tokens; it gives 102,000 now.
+  keep only their start, then are left out, and the restore says how many.
 - After a compaction the conversation may fill a bounded share of the auto-compact threshold; past it the
-  oldest messages give way first, and the summary says how many. The session restarts larger than with
-  3.9.7: in a simulation over 88 compactions of one long session, 96,000 tokens in the median with a
-  threshold of 367,000.
+  oldest messages give way first, and the summary says how many.
 - `/s-continue <numbers> : <topic>` brings the older turns that match the topic back whole.
 
 ### Fixed
@@ -146,8 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On a very long session the compaction lost its line pointers and the prepared summary, because the list
   of lines passed the 4 MiB a hook may read. The list now starts at the last compaction.
 - `/s-continue` no longer shows the copies a compaction writes into the transcript as further messages.
-- The restore after a compaction takes time linear in the transcript: 2.1 s instead of 6.4 s on the
-  largest one tested.
+- Restore time grows linearly with the transcript size.
 - Codex: an answer to a question of Codex, or a prompt built from tags, no longer counts as a machine
   note in older segments.
 
@@ -173,12 +117,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed: the rebuilt conversation after a super-compact compaction is smaller
 
-- One real session came back from compaction at 391K tokens, 155K of it ours. Each compaction folded
-  the previous compaction's abbreviated dialogue again, so it carried through four compactions and
-  `[L]` pointer chains ran up to 26 deep. The dialogue now starts behind the previous rebuild's block
-  (the new summary covers it) and a message already abbreviated keeps one `[L{n}]`, the line of its
-  original. Simulated on that session's own transcript: 155K -> 36K tokens (dialogue 90K -> 6K, tail
-  61K -> 26K); this was not measured on a live compaction.
+- Repeated compactions used to fold the previous abbreviated dialogue back into the result.
+  Skip the previous rebuild and keep a single pointer to the original line.
 - Abbreviation (the middle cut out with `...`, start and end kept) and summary (text the model writes)
   are now separate: the dialogue is abbreviated, sections A and B are the summary.
 - The dialogue holds at least 5 human turns (was 10). With fewer in the span it reaches into earlier
@@ -227,8 +167,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   '{"verbose":false,"disableAllHooks":true}'`, and an array reply is read from its `result` event.
   Reported in #11 by @SamStull9007.
 - The fork no longer runs the user's hooks. Hook output injected into the fork changed the prompt
-  it resumed, and the fork read 40.8K cached tokens of a 92K-token session instead of all of it
-  (#11, one measurement).
+  it resumed and reduced cache reuse (#11).
 - A reply with no result object is recorded as `unexpected output shape` and is not retried: it
   fails the same way every time, and each retry is a full-context fork.
 
@@ -246,8 +185,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed: idle compactions are no longer learned as a model's threshold
 
 - Idle compaction records the same `auto` trigger as a threshold compaction, so the watcher took it
-  for an early auto-compact limit and started preparing summaries too early (both cases measured so
-  far were idle compactions about 53 minutes after the last request). A compaction that started
+  for an early auto-compact limit and started preparing summaries too early. A compaction that started
   45+ minutes after the last request is no longer learned.
 
 ## [3.9.0] - 2026-10-30
@@ -273,14 +211,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added: super-compact preparation on Codex
 
 - At 95% of `model_auto_compact_token_limit`, Codex now forks the session (`codex exec … fork`) and
-  writes the same prepared summary; the after-compact restore leads with it. Measured: a 59K-token
-  fork finished in 28.5 s and read 50K tokens from cache.
+  writes the same prepared summary. The after-compact restore leads with it.
 
 ### Fixed: preparation starts in time when the engine compacts early
 
-- The engine can compact well under the threshold it reports. Measured: one session compacted at
-  242,405 tokens against a reported 517,000, so 95% never came. The point an auto-compaction really
-  ran at is now recorded per model and used as the threshold from then on.
+- The watcher records early automatic compaction thresholds per model.
 - A prepared summary used by the after-compact restore is marked consumed, so a later compaction
   does not lead with it again.
 
@@ -329,7 +264,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed: `/usage-view` splits a window a reset coupon cut short
 
 - A reset coupon starts a new limit window before the old one ends. `/usage-view` merged the two
-  into one window, so one 5h label held both windows' usage (measured: 13:10–22:40, 9.5 hours).
+  into one window, so one 5h label held both windows' usage.
   It now ends the first window where the next starts, as `/report-limit` does since 3.7.1.
 - Codex: the calendar of a lane of one day or less (e.g. 5h) tiled every window back from the
   latest reset, so after an early reset every earlier window was shifted. It now uses each
@@ -370,7 +305,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one percent is. `/report-limit` on Codex (`--host codex`) pairs every limit window Codex reports
   with the tokens spent inside it — requests, sessions, input, cached input, output, models — and
   opens the same pre-filled Discussion. The plan comes from Codex; it is not asked.
-- A window that resets early (measured: 49 s after reaching 100%) ends where the next window of
+- A window that resets early ends where the next window of
   the same lane starts, so each request is counted in one window per lane. Resets reported a few
   seconds apart are one window. A lane that stays at 0% is left out: its reset keeps moving and
   it says nothing about tokens per percent.
@@ -475,14 +410,11 @@ analysis path does not read Claude config folders.
 
 - When Codex restarts a session's running token total, the row that follows is a real call
   (its running total equals its own usage). It is now counted like a session's first row.
-  About 1.4% of a week's Codex tokens were missing.
 
 ### Codex and the rest of 3.7.0
 
-- Request dedup: none of the ways Claude Code double-counts occurs in Codex, checked on 5,788
-  rollouts. Forks point at their parent's history instead of copying it (0 copied rows), each
-  session id has one rollout, and a parent's running total excludes its subagents (53 of 53
-  parents), so parent and subagent rows are summed once each.
+- Count parent and subagent rows once each. A Codex fork points to the parent history, and
+  parent totals exclude subagents.
 - Account tabs: Codex CLI 0.157+ writes the login account into `session_meta`
   (`creator_account_id`). It is recorded as `accountChanges` with the same 12-digit hash, and two
   or more Codex accounts get one tab each. Codex tabs show each account's token total, since
@@ -513,7 +445,7 @@ analysis path does not read Claude config folders.
 The `SessionStart(source=compact)` hook used to re-inject a level-1 slice: the last 30 user turns,
 replies cut to 200 characters, teammate messages and subagent notifications dropped, and the window
 anchored on the last `compact_boundary` record. Two things went wrong on real autonomous runs.
-The hook fires before Claude Code writes the boundary (measured 112 ms before), so the window
+The hook fires before Claude Code writes the boundary, so the window
 landed on the previous boundary and a nine-hour segment came back as the segment before it. And
 the 200-character cut removed exactly what an autonomous run needs after compaction: the full
 teammate reports and the model's own decisions.
@@ -538,8 +470,8 @@ The levels existed to make the after-compact restore cheap; that restore now has
 
 `statusline-logger.sh` writes a `ratelimit.csv` under every cwd a session visits, so one session
 left a folder under several projects. `build-report.js` let the last-sorted folder win, and that
-folder had no `timeline.csv`, so the session's cost became zero — 97 main sessions and $7.2K over
-26 days on one account. The project now resolves from the transcript path (the same rule
+folder had no `timeline.csv`, so the session's cost became zero. The project now resolves from
+the transcript path (the same rule
 `analyze-usage.js` uses to place the cache). Sessions whose transcript is gone but whose cache
 survives are counted too. Verified against an independent JSONL sum to within 0.13% on every token
 type. Gate: `scripts/test-session-project-map.js`.
@@ -562,9 +494,7 @@ system message.
 
 ### Added
 
-- `docs/RATE-LIMIT-BURN-METHOD.md`: how 5-hour-window burn is measured from the plugin's own cache,
-  and the controlled result that cache-read tokens consume the window at the same rate on Opus 5 and
-  Fable 5.1 (0.013 pt per million). The Fable cost report gets a price-basis line and an appendix.
+- The Fable cost guide explains the price basis and how to compare subscription windows.
 - `claude-opus-4-8` in `scripts/model-pricing.json` (official price page).
 
 ## [3.4.0] - 2026-09-04
@@ -712,13 +642,11 @@ the Codex binary spells it out: `*: this event cannot emit additionalContext`.
 
 How deeply each selected session is read. Default 3, unchanged from before.
 
-| Level | User turns | Replies at each end | Replies in the middle | Measured |
-|---|---|---|---|---|
-| 1 | last 30, cut to 150 + 100 | first 6 + last 6, at 100 chars | 50 chars | 6.2 K tok |
-| 2 | last 30, as stored | first 12 + last 12, as stored | 50 chars | 9.4 K tok |
-| 3 | all | first 24 + last 24, as stored | 50 chars | 44.3 K tok |
-
-Measured on a 170-turn Claude Code session; a real Codex session came out 4.3 / 7.5 / 7.5 K.
+| Level | User turns | Replies at each end | Replies in the middle |
+|---|---|---|---|
+| 1 | last 30, cut to 150 + 100 | first 6 + last 6, at 100 chars | 50 chars |
+| 2 | last 30, as stored | first 12 + last 12, as stored | 50 chars |
+| 3 | all | first 24 + last 24, as stored | 50 chars |
 
 No turn and no reply is dropped at any level — the middle of a long turn is shortened, not removed,
 and the `-> N AI responses at lines X-Y` pointer above it still addresses the originals. The caps
@@ -740,7 +668,6 @@ prompt after an upgrade — so by the time any script called in, the new base al
 one small file, the migration was skipped, and every `compact.txt` and `handoff.md` stayed behind
 under the old name. Nothing was lost, but nothing was found either, and it failed silently.
 
-Measured on one real machine: **140 MB, 2,864 compact caches and 8 handoffs** orphaned.
 
 The move is now done entry by entry instead of as one directory rename. It is still a rename, so a
 large cache is never duplicated, and it is idempotent — anything already present in the new cache is
@@ -852,10 +779,10 @@ per-user language detection happens at runtime. Several skills still carried Kor
 baked into the parts Claude matches against — cleaned up here. No behavior or script
 changes; only trigger, description, and instruction text.
 
-- `cc-compact`: removed hardcoded personal Korean shorthand triggers from `description`/`when_to_use` (`세핸프`, `ㅅㅎㅍ`, `핸드오프`, `인계`, `세션 마무리`) so the trigger surface matches the all-English convention of the other skills.
+- `cc-compact` now uses English triggers consistently across skills.
 - `report-limit`: translated the inline unknown-model handling procedure to English; dropped the Korean example line under the plan prompt and the `💀` emoji from the description.
 - `usage-view`: translated the unknown-model user-facing message in the agent prompt template to English.
-- `cc-continue`: topic-restore examples changed from `PDCA 구현` to `PDCA implementation`.
+- `cc-continue` now uses English topic examples.
 
 ## [2.3.0] - 2026-07-22
 
@@ -930,7 +857,6 @@ changes; only trigger, description, and instruction text.
 - Refactor: `window-utils.js` adds `buildGlobalTsMapper` (raw `ts` → window via merged ratelimit boundaries); `build-report.js` replaces hour-floor normalize with ts-precision mapping
 - timeline CSV schema unchanged — automatic migration from existing data
 - 4/23 이전 hour-aligned data is handled by the same algorithm naturally
-- Verified on 52,671 timeline rows × 91 ratelimit windows: 781 boundary-hour reattributions, 0 invariant violations, 270/270 sessions within window boundary
 
 ## [1.6.2] - 2026-04-28
 

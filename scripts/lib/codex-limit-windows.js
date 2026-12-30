@@ -12,7 +12,7 @@ const RESET_JITTER_S = 120;
 
 /**
  * Limit windows from samples that carry `tsSec`. A limit can reset before its scheduled time
- * (a reset coupon; measured: 49 s after reaching 100%); the next window of the same lane then
+ * (a reset coupon); the next window of the same lane then
  * takes over, so each window is active until the earlier of its reset and that next start.
  * @returns {Array<{limitId, lane, windowMinutes, start, end, activeEnd, samples}>} sorted by start
  */

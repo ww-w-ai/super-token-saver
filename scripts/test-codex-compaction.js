@@ -24,6 +24,8 @@ const path = require("path");
 const { spawn, spawnSync } = require("child_process");
 
 const W = require("./precompact-watch.js");
+// Synthetic sessions never inherit the test runner's Codex command line.
+const decide = (args) => W.decide({ ...args, readLaunch: () => ({ isRead: false, unread: require("./lib/codex-launch.js").NOT_FOUND }) });
 const { noteStart } = require("./codex-session-start.js");
 const { environmentOf } = require("./lib/command-line.js");
 const { providerAddress } = require("./lib/codex-fork.js");
@@ -250,7 +252,7 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
   let started = 0;
   const hook = (rows, event = "PostToolUse") => {
     write(rows);
-    return W.decide({ input: { hook_event_name: event, session_id: SID, transcript_path: ROLLOUT, cwd: CWD }, env, home: HOME, now: (clock += 1000), launch: () => { started++; } });
+    return decide({ input: { hook_event_name: event, session_id: SID, transcript_path: ROLLOUT, cwd: CWD }, env, home: HOME, now: (clock += 1000), launch: () => { started++; } });
   };
   const reset = () => { for (const f of [marker, W.seenPath(HOME, SID), W.observedPath(HOME)]) fs.rmSync(f, { force: true }); };
   const at = (tokens, model) => [meta(), turn(model), usage(tokens), count(tokens)];
@@ -258,6 +260,7 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
   config("model_auto_compact_token_limit = 479600\n");
   reset();
   check("start: 10% before the point", hook(at(431000)) === "below" && hook(at(432000)) === "armed");
+  check("the history budget uses the measured limit for this rollout only", W.lastThreshold(HOME, SID, ROLLOUT) === 479600 && W.lastThreshold(HOME, SID, "/other") === undefined);
   for (const stamp of [undefined, "3.9.7"]) {
     fs.writeFileSync(marker, JSON.stringify({ version: stamp, status: "ready", summary: "OLD", coveredLine: 1, armedAt: clock, transcript: ROLLOUT }));
     const early = hook(at(431000));
@@ -343,10 +346,12 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
   check("the prepared summary stands there once", times(out, "OUR_SUMMARY") === 1, out.slice(0, 400));
   check("everything after it word for word, tool results included", out.includes("STEP_AFTER") && out.includes("NEW_CALL") && out.includes(longResult));
   check("nothing of what it covers", !out.includes("STEP_BEFORE") && !out.includes("OLD_CALL") && !out.includes("OLD_RESULT"));
-  check("the person typed nothing after it: the last five exchanges stand before the work",
-    [3, 4, 5, 6].every((i) => out.includes(`ANSWER_${i} done`) && out.indexOf(`ANSWER_${i}`) < out.indexOf("STEP_AFTER")) && out.includes("THE_LAST_REQUEST") && !out.includes("ANSWER_2"));
-  check("a message Codex kept itself comes back by its start only", out.includes("QUESTION_5") && !out.includes("END_5"));
-  check("an answered one is marked as such, the open one is not", /\(already handled\)[^\n]*QUESTION_6/.test(out) && !/\(already handled\)[^\n]*THE_LAST_REQUEST/.test(out));
+  check("the whole covered span stands newest first before the work",
+    asked.every((_, i) => times(out, `ANSWER_${i} done`) === 1 && out.indexOf(`ANSWER_${i}`) < out.indexOf(i ? `ANSWER_${i-1}` : "STEP_AFTER")));
+  check("history has dates, original lines and whole messages", /\[L3\] User \| 2026-12-\d\d /.test(out) && out.includes("END_5"));
+  check("the open request is marked in history", /User \(in progress, no reply yet\).*\nTHE_LAST_REQUEST/.test(out));
+  const small = require("./lib/codex-conversation.js").restoreText({ rollout: ROLLOUT, threshold: 4000, prepared: { summary: "S", coveredLine: lineOf(auto, covered[2]) } });
+  check("live work wins over history in a small window", small.report.historyRoom === 0 && !small.text.includes("ANSWER_6") && small.text.includes(longResult));
   check("the summary is used up", JSON.parse(fs.readFileSync(marker, "utf8")).status === "consumed");
   check("where the originals are, and no order to read a file first", out.includes(ROLLOUT) && !out.includes("Read this file in full"));
 
@@ -355,7 +360,7 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
 
   const typed = [meta(), turn(), ...exchanges, ...covered, says("STEP_AFTER"), user("TYPED_BEHIND now"), says("REPLY_BEHIND"), compacted([...asked, "TYPED_BEHIND now"])];
   const typedOut = restore(typed, { covered: lineOf(typed, covered[2]) });
-  check("the person typed after it: no older exchange comes back", !typedOut.includes("ANSWER_6") && typedOut.includes("TYPED_BEHIND") && typedOut.includes("REPLY_BEHIND"));
+  check("a live request follows the covered history once", typedOut.includes("ANSWER_6") && times(typedOut, "TYPED_BEHIND") === 1 && typedOut.includes("REPLY_BEHIND"));
 
   const tool = [meta(), turn(), ...exchanges, says("RUNNING"), call("t", "exec", { cmd: "THE_CALL" }), result("t", "THE_RESULT"), says("NEXT"), compacted(asked)];
   const toolOut = restore(tool, { covered: lineOf(tool, tool.find((r) => r.payload.call_id === "t")) });
@@ -388,7 +393,7 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
     check(`reject coverage outside the current span (${end})`, !stale.includes("OUR_SUMMARY") && stale.includes("No summary of super-token-saver was ready"));
   }
   const twoOut = restore(two, { covered: lineOf(two, covered[2]) });
-  check("the second compaction: only its own span, the exchanges from before the first", !twoOut.includes("FIRST_SPAN") && twoOut.includes("STEP_AFTER") && twoOut.includes("ANSWER_6"));
+  check("the second compaction: only its own span, the exchanges from before the first", !twoOut.includes("FIRST_SPAN") && twoOut.includes("STEP_AFTER") && twoOut.includes("ANSWER_6") && twoOut.includes("ANSWER_2") && !twoOut.includes("ANSWER_1"));
   const late = [...two, user("typed after the compaction")];
   check("a message that already stands behind the compaction is not put back", !restore(late, { covered: lineOf(two, covered[2]) }).includes("typed after the compaction"));
   const again = restore([...two.slice(0, -1), ...filler, compacted(asked), compacted(asked)], { covered: lineOf(two, covered[2]) });
@@ -474,7 +479,7 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
     if (edited !== undefined) config(edited);
     change(codex);
     const model = all.findLast((r) => r.type === "turn_context").payload.model;
-    const said = W.decide({
+    const said = decide({
       input: { hook_event_name: "PostToolUse", session_id: SID, transcript_path: ROLLOUT, cwd: CWD, turn_id: "t", model },
       env: { CODEX_HOME: CHOME, ...SYSTEM }, home: HOME, now: (clock += 1000), launch: (a) => spawnFork(a, shell),
     });
@@ -641,7 +646,7 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
   // Behind an earlier compaction: its summary, then the exchange it wrote again, on a line of its own.
   const say = (role, text) => ({ role, text, toolUses: [] });
   const msgs = [say("user", `${rules.CONTINUATION_HEAD} OLD`), say("user", "ask"), say("assistant", "The whole answer."), say("user", "<task-notification>done</task-notification>"), say("assistant", "going on")];
-  const exchanges = [{ person: [{ line: 5, text: "first" }], answer: { line: 6, text: "The first answer." } }, { person: [{ line: 11, text: "ask" }], answer: { line: 12, text: "The whole answer." } }];
+  const exchanges = [{ person: [{ line: 5, text: "first" }], answer: { line: 6, text: "The first answer." } }, { person: [{ line: 11, text: "ask" }], answer: { line: 12, liveLine: 104, text: "The whole answer." } }];
   const out = rules.assemble(msgs, { text: "S", anchor: 2 }, {}, { path: "/p", lines: msgs.map((_, i) => 100 + 2 * i), typed: msgs.map(() => false), queued: [], exchanges });
   const times = (needle) => out.filter((m) => m.text.includes(needle)).length;
   check("an answer an earlier compaction put back stands once, one that is not there comes back", times("The whole answer.") === 1 && times("The first answer.") === 1, out.map((m) => m.text));

@@ -5,7 +5,7 @@
  * What Codex does itself (0.177.1, compact.rs and compact_remote_v2.rs), and no hook can change: it writes a
  * summary of the whole conversation, encrypted when its server wrote it, and keeps the person's newest
  * messages whole, up to 64,000 tokens (20,000 with a summary written locally). The `compacted` row lists
- * them, and it is on disk before the hook runs. So a message found there comes back by its start only.
+ * them, and it is on disk before the hook runs. So a live message found there comes back by its start only.
  */
 
 const rules = require("./compact-rules.js");
@@ -64,9 +64,10 @@ function messageOf(p) {
 }
 
 /** The payload of a row; a line still being written has none. */
-const payloadOf = (json) => {
-  try { return JSON.parse(json).payload ?? {}; } catch { return {}; }
+const rowOf = (json) => {
+  try { return JSON.parse(json) ?? {}; } catch { return {}; }
 };
+const payloadOf = (json) => rowOf(json).payload ?? {};
 
 // ───────────────────────────── reading the rollout ─────────────────────────────
 
@@ -95,8 +96,8 @@ function readRollout(file) {
   let before = { span: [], compacted: undefined, talked: 0 };
   let span = [];
   let hasWork = false;
-  const talk = { messages: [], lines: [], typed: [] };
-  const say = (m, at, isTyped) => { talk.messages.push(m); talk.lines.push(at); talk.typed.push(isTyped); };
+  const talk = { messages: [], lines: [], typed: [], timestamps: [] };
+  const say = (m, at, isTyped, timestamp) => { talk.timestamps.push(timestamp); talk.messages.push(m); talk.lines.push(at); talk.typed.push(isTyped); };
   forEachLine(file, (json) => {
     line++;
     const [, kind, item] = ROW_KIND.exec(json.slice(0, 300)) ?? [];
@@ -113,15 +114,16 @@ function readRollout(file) {
     span.push({ line, json });
     if (item && !isWork(item) && item !== "message") return;
     if (/_output$/.test(item ?? "")) { hasWork = true; return; }
-    const m = messageOf(payloadOf(json));
+    const row = rowOf(json);
+    const m = messageOf(row.payload ?? {});
     if (!m) return;
     if (m.message.role === "assistant") hasWork = true;
-    say(m.message.toolUses.length ? { ...m.message, toolUses: [{ tool_use_id: m.message.toolUses[0].tool_use_id }] } : m.message, line, m.isTyped);
+    say(m.message.toolUses.length ? { ...m.message, toolUses: [{ tool_use_id: m.message.toolUses[0].tool_use_id }] } : m.message, line, m.isTyped, row.timestamp);
   });
   // Work behind the newest `compacted` row: that row belongs to an earlier compaction.
-  if (hasWork || !before.compacted) return { span, compacted: undefined, talk, number: number + 1, after: latest, through: line };
+  if (hasWork || !before.compacted) return { span, compacted: undefined, talk, number: number + 1, boundaryLine: latest, lineCount: line };
   const cut = (list) => list.slice(0, before.talked);
-  return { after: previous, through: latest - 1, span: before.span, compacted: before.compacted, talk: { messages: cut(talk.messages), lines: cut(talk.lines), typed: cut(talk.typed) }, number };
+  return { boundaryLine: previous, lineCount: latest - 1, span: before.span, compacted: before.compacted, talk: { messages: cut(talk.messages), lines: cut(talk.lines), typed: cut(talk.typed), timestamps: cut(talk.timestamps) }, number };
 }
 
 /** The texts Codex kept whole in the conversation it goes on with. */
@@ -138,14 +140,11 @@ function keptTexts(compacted) {
 
 const TITLE = "# Put back after the compaction by super-token-saver";
 const CODEX_KEPT =
-  "Codex's own summary of the conversation stands above, with the user's newest messages whole. One of those that " +
+  "Codex's own summary of the conversation stands above, with the user's newest messages whole. A live message that " +
   'comes up below is given by its start and marked "(whole above)". This text was written right after the ' +
   "compaction, before Codex added anything new: a user message that stands after it is newer than everything in it " +
   "and is the request to work on now.";
-const NO_SUMMARY =
-  "No summary of super-token-saver was ready, so Codex's own is the summary meant here. The last part of the " +
-  'conversation follows once more, because a summary loses figures: read "the point the summary reaches" as the ' +
-  "start of that part.";
+const NO_SUMMARY = "No summary of super-token-saver was ready. Use Codex's own summary above.";
 
 /** A message Codex kept, by its start; any other as it is. */
 function withoutKept(m, kept) {
@@ -160,23 +159,19 @@ function withoutKept(m, kept) {
  * what compact-rules.js puts there. `prepared` is the ready marker of precompact-prepare.js, if there is one.
  * Returns { text, report, number }, the text "" when there is neither a summary nor anything in the span.
  */
-function restoreText({ rollout, prepared, guide, snapshot = readRollout(rollout) }) {
+function restoreText({ rollout, prepared, guide, threshold, snapshot = readRollout(rollout) }) {
   const { span, compacted, talk, number } = snapshot;
   const rows = span.map(({ line, json }) => ({ line, ...messageOf(payloadOf(json)) })).filter((r) => r.message);
-  const report = {};
+  const report = { threshold: threshold ?? prepared?.threshold };
   if (!rows.length && !prepared) return { text: "", report, number };
   const messages = rows.map((r) => r.message);
   const lines = rows.map((r) => r.line);
-  const transcript = { path: rollout, lines, typed: rows.map((r) => r.isTyped), queued: [], exchanges: rules.exchangesOf(talk.messages, talk) };
+  const transcript = { path: rollout, boundaryLine: snapshot.boundaryLine, lines, typed: rows.map((r) => r.isTyped), queued: [], exchanges: rules.exchangesOf(talk.messages, talk) };
   const summary = prepared
     ? { text: prepared.summary, anchor: rules.anchorFromCovered(lines, prepared.coveredLine), coveredLine: prepared.coveredLine }
-    : { text: "", anchor: rules.immediateAnchor(messages) };
-  const head = (text, hasExchanges) => ({
-    role: "user",
-    text: [TITLE, CODEX_KEPT, guide, text || NO_SUMMARY, rules.behindNote(hasExchanges)].filter(Boolean).join("\n\n"),
-    toolUses: [],
-  });
-  const [first, ...rest] = rules.assemble(messages, summary, report, transcript, head);
+    : { text: NO_SUMMARY, anchor: rules.immediateAnchor(messages) };
+  summary.text = [TITLE, CODEX_KEPT, guide, summary.text].filter(Boolean).join("\n\n");
+  const [first, ...rest] = rules.assemble(messages, summary, report, transcript);
   const kept = keptTexts(compacted);
   return { text: [first.text, ...rest.map((m) => rules.renderMessage(withoutKept(m, kept)))].join("\n\n"), report, number };
 }

@@ -64,6 +64,12 @@ Untuk memangkas 2,200 token tersembunyi dari arahan git terbina dalam CC ([butir
 
 ---
 
+## 🗜️ super-compact · Claude Code & Codex
+
+Kedua-dua hos menyediakan ringkasan dengan peraturan yang sama apabila menghampiri had pemadatan masing-masing. Sejarah bertarikh sejak pemadatan sebelumnya merangkumi sekurang-kurangnya lima pertukaran jika tersedia dalam bajet, yang terbaru dahulu. Mesej dan hasil alat yang tidak diliputi kekal; ringkasan yang disediakan digunakan sekali. Codex mengekalkan ringkasannya sendiri; jika persediaan tiada, ringkasan itu, 5% terakhir secara verbatim dan sejarah digunakan.
+
+---
+
 ## 🧠 Ciri 1: Smart Session Architecture
 
 **Pasang dan corak kerja yang dioptimumkan kos bermula secara automatik.**
@@ -233,7 +239,6 @@ Layang-layangkan kursor ke mana-mana titik untuk melihat teks prompt sebenar, bi
 
 **Klik mana-mana sel untuk menyelami sesi tetingkap tersebut.** Setiap sesi dalam slot masa tersebut, dengan kos, bilangan mesej, pecahan token, dan mesej pertama/terakhir sebenar daripada setiap perbualan. Kembangkan "Top Token Conversations" untuk melihat pertukaran spesifik mana yang paling banyak dibakar — setiap entri menunjukkan teks prompt, tag amaran kos, dan petunjuk pengoptimuman:
 
-![Panel butiran sesi](docs/images/usage-view-session-drilldown.png)
 
 **Analisis berkuasa AI (pilihan).** Apabila anda menjalankan `/usage-view` tanpa `--no-ai`, penganalisis AI membaca semua data papan pemuka anda — dengan rujukan harga API yang sudah tertanam — dan menghasilkan laporan bertulis: pendorong kos, anomali, cadangan pengoptimuman. Dipaparkan dalam bahasa OS anda secara automatik (23 bahasa, termasuk RTL; carta/jadual sentiasa LTR):
 

@@ -1,6 +1,8 @@
 Stop the current work for one reply. Do not call any tool. Write a continuation summary of this whole conversation for your future self, who will lose the raw transcript.
 
-Your future self receives this summary and, verbatim, every message after the last one you can see now. Nothing you can see now comes back by itself: no message of the user, no answer of yours, no tool call or result, no message of an agent. So whatever is needed later must be in the summary.
+Your future self receives this summary and, verbatim, every message after the last one you can see now. A dated record of recent exchanges follows the summary within a token budget. Nothing visible now is guaranteed to return on its own. The summary must stand alone.
+
+Give each quoted request its original local date and time (unknown if unavailable) and current state. Never list a finished request as open. Quote each request or directive only once across A and B.
 
 Output exactly two sections:
 
