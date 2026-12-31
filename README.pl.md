@@ -2,7 +2,7 @@
 
 **Jedyna wtyczka Claude Code, która naprawdę czyta kod źródłowy CC, aby znaleźć, gdzie trafiają Twoje tokeny — i automatycznie to naprawia. Wydawaj mniej, koduj dłużej.**
 
-> Zmierzony wynik: **45% redukcja kosztów** przy rzeczywistym obciążeniu $326/dzień → $180/dzień. Automatyczne delegowanie do SubTask, bezkosztowe przywracanie kontekstu, pełny panel analityczny i zabezpieczenie przed wygasaniem cache — w jednej instalacji, zero konfiguracji.
+> Zmierzony wynik: **45% redukcja kosztów** przy rzeczywistym obciążeniu $326/dzień → $180/dzień. Automatyczne delegowanie do SubTask, pełny panel analityczny i zabezpieczenie przed wygasaniem cache — w jednej instalacji, zero konfiguracji.
 
 Działa z **Max Plan ($200/miesiąc)** i **API płatność za użycie**. Ta sama wtyczka, te same funkcje. Silniejsze dla każdego użytkownika — szczególnie gdy każdy token to prawdziwe pieniądze.
 
@@ -14,8 +14,8 @@ Działa z **Max Plan ($200/miesiąc)** i **API płatność za użycie**. Ta sama
 | ------- | ------------ | ------ |
 | 🧠 Session Architect | Automatycznie deleguje ciężką pracę do SubTask (37,5% tańszy cache) | Kontekst pozostaje mały, koszty spadają |
 | 🪶 Concise Mode | Usuwa wypełnienie odpowiedzi, zachowuje treść | Mniej tokenów wyjściowych na odpowiedź |
-| 🔄 /s-continue | Zastępuje /compact — zero wywołań LLM, zero kosztu, zero utraty informacji, a do tego przywraca też sesje **Codex** | Bezpłatne przywracanie kontekstu w obu narzędziach |
-| 🤝 /s-compact | Zapisuje przekazanie sesji, które /s-continue automatycznie wczytuje — przechwytuje ustalenia subagentów i wyniki narzędzi, które transkrypt traci | Kolejna sesja wznawia się także z ukrytym kontekstem |
+| 🔄 /s-continue | Odczyt nie wymaga streszczenia. Przywrócony tekst zajmuje miejsce w kontekście. | Claude Code · Codex |
+| 🤝 /s-compact | Łączy poprzednie przekazanie, rozmowę i ważne wyniki narzędzi. Nie dodaje kroków zapisu do otwartych zadań. | `/s-compact` → `/s-continue last` |
 | 📊 Status Line | Koszt w czasie rzeczywistym, rozmiar kontekstu, limit szybkości — poniżej 50ms | Widzisz problemy zanim staną się kosztowne |
 | 📈 /usage-view | Interaktywny panel HTML z analizą AI | Pełna analiza kosztów jednym kliknięciem |
 | ✂️ /setup-git-lite | Usuwa 2200 ukrytych tokenów wstrzykiwanych przez CC w każdej sesji | ~$48/miesiąc oszczędności tylko na instrukcjach git |
@@ -66,7 +66,9 @@ Aby przyciąć 2200 ukrytych tokenów z wbudowanych instrukcji git CC ([szczegó
 
 ## 🗜️ super-compact · Claude Code & Codex
 
-Oba środowiska przygotowują podsumowanie według tej samej zasady blisko własnego limitu kompresji. Datowana historia od poprzedniej kompresji zawiera co najmniej pięć wymian, jeśli są dostępne i mieszczą się w budżecie, od najnowszych. Nieobjęte wiadomości i wyniki narzędzi pozostają; przygotowane podsumowanie jest używane raz. Codex zachowuje też własne podsumowanie; bez przygotowania używa go wraz z ostatnimi 5% dosłownie i historią.
+Wtyczka przygotowuje podsumowanie w tle i na nie nie czeka. Aplikacja może się zatrzymać. Gdy brakuje miejsca, numery wierszy wskazują pominięty tekst.
+
+Oba środowiska przygotowują podsumowanie według tej samej zasady blisko własnego limitu kompresji. Zachowywana jest rozmowa od ostatniej kompresji. Jeśli masz mniej niż pięć wiadomości, starsze fragmenty uzupełniają tę liczbę do pięciu. Nieobjęte wiadomości i wyniki narzędzi pozostają; przygotowane podsumowanie jest używane raz. Codex zachowuje też własne podsumowanie; bez przygotowania używa go wraz z ostatnimi 5% dosłownie i historią.
 
 ---
 
@@ -109,72 +111,34 @@ Zainstaluj raz, stosuje się wszędzie.
 
 ## 🔄 Funkcja 2: /s-continue — Przywracanie kontekstu
 
-**Zastępuje `/compact`. Zero wywołań LLM. Zero kosztów tokenów. Zero utraty informacji.**
+`/s-continue last` przywraca ostatni zakończony fragment rozmowy. Wybierz starsze fragmenty lub czas rozpoczęcia. Jeśli masz mniej niż pięć wiadomości, uzupełni je starszymi. Notatka dotyczy wyłącznie bezpośrednio poprzedniej sesji, która ją zapisała.
 
-`/compact` wysyła cały kontekst (~1M tokenów) do LLM, aby skompresować go do 3,3% streszczenia. Jeśli cache wygasł, samo to wywołuje pełne ponowne cachowanie. Utrata informacji jest nieunikniona.
+Przywracane są podsumowanie i pełne wiadomości użytkownika. W każdej turze zostają pierwsza i ostatnia odpowiedź oraz wszystkie pozostałe z co najmniej trzema niepustymi wierszami. · Początek starszych **200 / 100** · `L{n}`
 
-`/s-continue` przyjmuje zupełnie inne podejście. Wstępnie przetwarza poprzedni transkrypt sesji i ładuje go bezpośrednio. Brak wywołania LLM. Brak kosztu. Twoje wiadomości i odpowiedzi Claude wracają słowo w słowo; wywołania narzędzi i ich wyniki są pomijane. Jedno przywrócenie mieści około 100K tokenów: jeśli rozmowa jest dłuższa, z najstarszych wiadomości zostaje tylko początek, a jeszcze starsze są pomijane. Każda przywrócona wiadomość ma znacznik `L{n}`, czyli numer swojej linii w oryginalnym transkrypcie.
+`/s-continue last --span 2,4` · `/s-continue last --since 09:30`
 
-|                         | /compact                          | /s-continue                        |
-| ----------------------- | --------------------------------- | -------------------------------- |
-| Jak działa              | Wysyła pełny kontekst do LLM w celu podsumowania | Wstępnie przetwarza transkrypt, odczytuje bezpośrednio |
-| Wywołania LLM           | Wymagane (zazwyczaj 100K+ tokenów) | 0                               |
-| Koszt tokenów           | Wysoki                            | 0                                |
-| Utrata informacji       | Tak (streszczenie 3,3%)           | Brak (oryginał zachowany)        |
-| Szybkość przetwarzania  | Dziesiątki sekund                 | < 1 sek (nawet pliki 60MB+)      |
-| Gdy cache wygasł        | Dodatkowy koszt pełnego ponownego cachowania | Brak wpływu              |
-| Przywracanie wielu sesji | Niemożliwe                       | Obsługiwane                      |
-
-Użycie: `/clear` następnie `/s-continue`. Zobaczysz listę poprzednich sesji. Wybierz jedną do przywrócenia. Dla szybkiego odtworzenia: `/s-continue last`.
-
-**Wynik:** Wznów poprzednią pracę bez żadnych kosztów. Brak utraty informacji. Przetwarza transkrypty 60MB+ w mniej niż 1 sekundę.
-
-### 🤝 Jego para: `/s-compact` — przekazanie ukrytej warstwy
-
-`/s-continue` przywraca **transkrypt** — to, co powiedzieliście ty i Claude. Ale najbardziej przydatna
-wiedza z sesji roboczej często żyje POZA tym dialogiem: co znalazł **subagent** (jego transkrypt to
-osobny plik, którego przywracanie nigdy nie wczytuje), decydująca **liczba w wyniku narzędzia** (liczba
-testów, wynik benchmarku), **wniosek wyciągnięty z procesu** ("nie udało się odtworzyć w trybie
-headless → problem był w buildzie, nie w kodzie").
-
-Uruchom `/s-compact` na **końcu** sesji, a destyluje dokładnie tę ukrytą warstwę w przekazanie,
-zapisane w `~/.claude/super-token-saver-data/<project>/handoff.md`. W kolejnej sesji
-`/s-continue` **automatycznie wczytuje** je na wierzchu przywróconego transkryptu — bez wklejania.
-
-|                     | Samo `/s-continue`              | `/s-compact` + `/s-continue` (para)             |
-| ------------------- | -------------------------------- | ------------------------------------------------ |
-| Odzyskuje           | Transkrypt (co zostało powiedziane) | Transkrypt **plus** ukryta warstwa             |
-| Ustalenia subagentów | Utracone (osobne pliki)         | Zdestylowane w przekazaniu                        |
-| Liczby z wyników narzędzi | Tylko jeśli zacytowane w czacie | Wyodrębnione celowo                          |
-| Wnioski z procesu   | —                                 | Zachowane, aby ślepych zaułków nie powtarzać      |
-
-**Przebieg pracy:** zakończ sesję poleceniem `/s-compact` → rozpocznij kolejną poleceniem `/s-continue`.
-
-
-### 🔀 Jedna historia dla obu narzędzi — tu przywrócisz też sesje Codex
-
-Codex zapisuje swoje sesje w `~/.codex/sessions/`, Claude Code — w `~/.claude/projects/`. Żadne z nich nie odczytuje plików drugiego. Dlatego sprint, w którym w Codex skończył się budżet, był nieosiągalny z poziomu Claude Code — i odwrotnie.
-
-`/s-continue` pokazuje teraz i przywraca sesje z obu narzędzi. Rollout z Codex nie trafia do drugiego parsera — jest przepisywany do dokładnie tej postaci, w jakiej zapisuje Claude Code, **jedna linia wyjściowa na jedną linię wejściową**, dzięki czemu ten sam pipeline obsługuje oba narzędzia, a każdy znacznik `L{n}` nadal wskazuje dokładnie tę samą linię oryginalnego pliku Codex. Zmierzone: rollout 12 MB, 1,540-line, jest wstępnie przetwarzany w **0.13 s**.
-
-|                          | Sesja Claude Code | Sesja Codex |
-| ------------------------ | -------------------- | -------------- |
-| Widoczna w `/s-continue` | Tak | Tak, ograniczona do bieżącego projektu |
-| Przywracana bez kosztów LLM | Tak | Tak |
-| Przeskok `L{n}` do oryginału | Tak | Tak — numery linii pochodzą z samego rollout'u |
-| Przywracanie po utracie kontekstu (`#0`) | `/compact`, auto-compact | Kompaktowanie Codex i cofnięcie wątku |
-| Przekazanie `/s-compact` | Współdzielone per projekt — zapisz w jednym narzędziu, wczytaj w drugim |
+Odczyt nie wymaga streszczenia. Przywrócony tekst zajmuje miejsce w kontekście.
 
 ```
-/s-continue codex                    only Codex sessions
-/s-continue codex : rust migration   the turns matching a topic, restored in full
+/s-continue
+/s-continue last
+/s-continue codex
+/s-continue codex : rust migration
 ```
 
-Dwa szczegóły decydują o różnicy między poprawną listą a błędną, choć wiarygodnie wyglądającą: `session_id` w Codex to id **wątku**, które dziedziczy każdy uruchomiony subagent, więc sesje są indeksowane po `payload.id`, a rollouty subagentów są odfiltrowywane tak samo, jak Claude Code odfiltrowuje już własne transkrypty podzadań. A `<codex_internal_context source="goal">` jest wstawiane maszynowo, więc pozostaje w przywróconym kontekście, ale nigdy nie liczy się jako tura, którą wpisałeś.
+### `/s-compact` → `/s-continue last`
 
-Wtyczka instaluje się też w Codex — zobacz **[README-CODEX.md](./README-CODEX.md)**
-([한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)).
-`usage-view` na razie pozostaje wyłącznie dla Claude Code. `report-limit` zgłasza teraz także okna limitu Codex; `setup-statusline` pozostaje wyłącznie dla Claude Code.
+Łączy poprzednie przekazanie, rozmowę i ważne wyniki narzędzi. Nie dodaje kroków zapisu do otwartych zadań.
+
+`~/.claude/super-token-saver-data/<project>/handoff.md`
+
+### Claude Code ↔ Codex
+
+Wyszukiwanie projektu zaczyna się od aktywnego konta, a następnie obejmuje folder domyślny, dodatkowe foldery i oba układy vmux. Każdy folder jest czytany raz. Sesja wskazana identyfikatorem w ostatnim przekazaniu pojawia się na liście także wtedy, gdy działała w tle.
+
+`CLAUDE_CONFIG_DIR` · `CODEX_HOME` · `SUPER_TOKEN_SAVER_CONFIG_DIRS`
+
+[README-CODEX.md](./README-CODEX.md) · [한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)
 
 ---
 
@@ -247,7 +211,6 @@ Najedź na dowolną kropkę, aby zobaczyć rzeczywisty tekst promptu, liczbę to
 ![Mapa cieplna kalendarza użycia godzinowego](docs/images/usage-view-calendar.png)
 
 **Kliknij dowolną komórkę, aby wejść w szczegóły sesji w tym oknie.** Każda sesja w tym przedziale czasowym, z kosztami, liczbą wiadomości, podziałem tokenów i rzeczywistymi pierwszymi/ostatnimi wiadomościami z każdej rozmowy. Rozwiń „Top Token Conversations", aby zobaczyć, które konkretne wymiany spaliły najwięcej — każdy wpis pokazuje tekst promptu, tagi alertów kosztów i wskazówki optymalizacyjne:
-
 
 **Analiza oparta na AI (opcjonalnie).** Gdy uruchamiasz `/usage-view` bez `--no-ai`, analityk AI czyta wszystkie dane Twojego panelu — z wbudowanym odniesieniem do cen API — i tworzy pisemny raport: czynniki kosztu, anomalie, zalecenia optymalizacyjne. Wyświetlany automatycznie w języku Twojego systemu operacyjnego (23 języki, z RTL włącznie; wykresy/tabele zawsze pozostają LTR):
 
@@ -412,7 +375,7 @@ The prompt cache has expired. Continuing will resend the full context.
 Cost may increase significantly.
 
 👉 /context — Check current context usage before deciding
-👉 /clear → /s-continue — Reset, then restore previous context (recommended, cheapest)
+👉 /clear → /s-continue — Reset, then restore previous context
 👉 Re-send — Continue as-is (full re-cache cost incurred)
 ```
 
@@ -468,7 +431,7 @@ Ciężka praca jest delegowana do SubTask. Main obsługuje tylko projektowanie/d
 | ----------- | -------------------------------------------- | --------------------------- | ---------------------------------- |
 | Rano 3h     | Kodowanie (Main: projekt, SubTask: implementacja) | Main 100K → 300K (śr. 200K) | 900 wywołań × 200K × ＄0.50/M = ＄90 |
 | Obiad/spotkanie | Brak przez 2 godziny                     | —                           | —                                  |
-| Powrót      | ⚡ Token Guardian (tryb block) → /clear + /s-continue | —                        | ＄0 (brak wywołań LLM)              |
+| Powrót      | ⚡ Token Guardian (tryb block) → /clear + /s-continue | — | Odczyt nie wymaga streszczenia. Przywrócony tekst zajmuje miejsce w kontekście. |
 | Po południu 3h | Kodowanie kontynuowane                   | Main 100K → 300K (śr. 200K) | 900 wywołań × 200K × ＄0.50/M = ＄90 |
 |             | Łącznie                                      |                             | ~＄180                              |
 
@@ -499,7 +462,7 @@ Ciężka praca jest delegowana do SubTask. Main obsługuje tylko projektowanie/d
     │
 [Restart sesji]
     │
-    └─ /s-continue → Przywraca poprzedni kontekst bez żadnych kosztów (brak wywołań LLM)
+    └─ /s-continue → Odczyt nie wymaga streszczenia. Przywrócony tekst zajmuje miejsce w kontekście.
 ```
 
 ---
@@ -574,7 +537,7 @@ Jeśli git-lite jest włączone, wtyczka **oszczędza** ~1920 tokenów na sesję
 
 - **Trzymaj CLAUDE.md krótko.** Ładuje się do system prompt przy każdym wywołaniu API. Każda linia kosztuje.
 - **Deleguj ciężką pracę do SubTask.** Generowanie kodu, edycje wielu plików, uruchamianie testów nie należą do Main. SubTask mają mniejszy kontekst i tańszą warstwę cache.
-- **Odszedłeś na 1+ godzinę?** `/clear` → wróć → `/s-continue`. Kontekst przywrócony za $0.
+- `/clear` → `/s-continue` · Odczyt nie wymaga streszczenia. Przywrócony tekst zajmuje miejsce w kontekście.
 - **[5H] powyżej 70% (🟡)?** Zwolnij. Przełącz się na lekkie zadania przeglądowe lub zwiększ delegowanie do SubTask, żeby zredukować liczbę wywołań API Main.
 - **Używaj `/btw` do pobocznych pytań.** Nie wchodzi do historii rozmowy, więc kontekst pozostaje zwarty.
 
@@ -582,7 +545,7 @@ Jeśli git-lite jest włączone, wtyczka **oszczędza** ~1920 tokenów na sesję
 
 Wszystko powyżej obowiązuje, plus te priorytety specyficzne dla API:
 
-- **Obserwuj [CTX] jak prędkościomierz.** Żaden limit szybkości Cię nie zatrzyma — ale kontekst przy 500K+ oznacza, że każde wywołanie API kosztuje 2-3x tyle, ile powinno. `/clear` → `/s-continue` jest darmowe i resetuje mnożnik kosztów do poziomu bazowego.
+- **Obserwuj [CTX] jak prędkościomierz.** Żaden limit szybkości Cię nie zatrzyma — ale kontekst przy 500K+ oznacza, że każde wywołanie API kosztuje 2-3x tyle, ile powinno.
 - **Uruchamiaj `/usage-view` co tydzień.** Użytkownicy Max Plan mają naturalny moment „autsch" gdy osiągają limit szybkości. Ty nie — koszty rosną po cichu. Panel to Twój system wczesnego ostrzegania.
 - **Wyznacz sobie mentalny dzienny budżet.** Bez górnego limitu, dni za $200 zdarzają się niezauważone. Wskaźnik RUN paska stanu sprawia, że koszt na turę jest widoczny. Jeśli jedna tura przekroczy $1 (🔴), Twój kontekst jest zbyt duży.
 

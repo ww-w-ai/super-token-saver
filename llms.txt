@@ -11,7 +11,9 @@ super-token-saver automatically reduces Claude Code API costs by preventing cach
 - Token Guardian: Detects prompt cache expiry and blocks $9 re-sends before they happen
 - Session Architect: Auto-delegates heavy work to SubTasks with 37.5% cheaper cache writes
 - Concise Mode: Reduces output token padding while preserving substance
-- /s-continue: Replaces /compact with zero-cost, zero-information-loss context restoration (processes 60MB+ in <1s)
+- /s-continue retrieves selected dialogue across Claude Code and Codex accounts. Extraction skips summarization. Reading the text uses context.
+- /s-compact merges the prior handoff, dialogue and important tool findings.
+- Automatic compaction prepares a summary in the background. The host can still pause for its own compaction.
 - Status Line: Real-time cost/context/rate-limit monitoring at <50ms overhead
 - /usage-view: Interactive HTML dashboard with AI-powered cost analysis in 23 languages
 - /setup-git-lite: Removes 2,200 hidden tokens CC silently injects every session (~$48/mo saved)

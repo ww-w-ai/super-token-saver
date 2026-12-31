@@ -3,22 +3,23 @@
  * List JSONL transcript sessions, filtering to "main" sessions only.
  * A main session has at least 1 genuine user message (not subtask/meta).
  *
- * Usage: node list-sessions.js <transcripts-dir> [--limit N] [--offset N] [--exclude SESSION_ID]
+ * Usage: node list-sessions.js [transcripts-dir] [--limit N] [--offset N] [--exclude SESSION_ID]
  *                                [--source claude|codex|all] [--cwd PATH]
  *                                [--current-source claude|codex]
  *
  * Default: latest 10 main sessions, sorted by mtime descending.
  *
- * Sources. `claude` reads ~/.claude/projects/{projectHash}/. `codex` reads
- * ~/.codex/sessions/ and hands each rollout to the normalizer first, so every
- * session below — whichever tool produced it — is analyzed by the SAME code.
+ * Search each host’s account roots. Normalize Codex sessions before analysis.
  * Each result carries `source` plus, for Codex, `originalPath`.
  */
 
 const fs = require("fs");
 const path = require("path");
+const { SUMMARY_HEAD, queuedText, textBlocks, typedText, copyFilter } = require("./lib/visible-text.js");
 const readline = require("readline");
 const codex = require("./lib/codex-transcript");
+const { projectFiles } = require("./lib/transcript-roots");
+const { projectNameFromCwd } = require("./lib/cache-paths");
 
 // Tags to strip before checking user message content.
 // NOTE: <command-name> and <command-args> are intentionally NOT stripped —
@@ -86,53 +87,6 @@ function isGenuineUserMessage(text) {
   return true;
 }
 
-function detectContextLoss(jsonlPath) {
-  const content = fs.readFileSync(jsonlPath, "utf8");
-  const events = { compactManual: false, compactAuto: false };
-  const eventLines = []; // track all context-loss event line numbers
-
-  const lines = content.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line.trim()) continue;
-    const lineNum = i + 1; // 1-based line number
-    try {
-      const msg = JSON.parse(line);
-      let isEvent = false;
-      // auto-compact: isCompactSummary flag on user message
-      if (msg.message?.isCompactSummary === true) {
-        events.compactAuto = true;
-        isEvent = true;
-      }
-      // compact_boundary system event (more reliable)
-      if (msg.type === "system" && msg.subtype === "compact_boundary") {
-        if (msg.compactMetadata?.trigger === "auto") events.compactAuto = true;
-        if (msg.compactMetadata?.trigger === "manual") events.compactManual = true;
-        isEvent = true;
-      }
-      // /compact manual command (via <command-name> tag in transcript).
-      // Strip <task-notification> blocks first — subagent results may contain
-      // command tags as discussion topics, not actual command invocations.
-      // NOTE: /clear is NOT detected here — it creates a new JSONL and appears
-      // at line 3 of the new session, so there's no content before it to restore.
-      if (msg.type === "user" && typeof msg.message?.content === "string") {
-        const stripped = msg.message.content.replace(/<task-notification>[\s\S]*?<\/task-notification>/g, "");
-        if (/<command-name>\/compact<\/command-name>/.test(stripped)) {
-          events.compactManual = true;
-          isEvent = true;
-        }
-      }
-      if (isEvent) eventLines.push(lineNum);
-    } catch (e) {}
-  }
-
-  return {
-    hasContextLoss: events.compactManual || events.compactAuto,
-    events,
-    eventLines,
-    lastContextLossLine: eventLines.length > 0 ? eventLines[eventLines.length - 1] : null,
-  };
-}
 
 function formatLocalTime(date) {
   const now = new Date();
@@ -184,7 +138,7 @@ function truncateMsg(text, maxLen) {
   return text.slice(0, maxLen) + "...";
 }
 
-async function analyzeSession(filePath) {
+async function analyzeSession(filePath, onMessage) {
   const stream = fs.createReadStream(filePath, { encoding: "utf-8" });
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
 
@@ -196,8 +150,17 @@ async function analyzeSession(filePath) {
   // row that carries the field at all (it rides on "attachment" rows, not
   // "user" rows, so this must run before the user-type filter below).
   let entrypoint = null;
+  let sessionId;
+  let lineNumber = 0;
+  const contextLossEvents = { compactManual: false, compactAuto: false };
+  const eventLines = [];
+  const spans = [];
+  let span;
+  const copied = copyFilter();
+  let result, boundaryAt;
 
   for await (const line of rl) {
+    lineNumber++;
     const trimmed = line.trim();
     if (!trimmed) continue;
 
@@ -208,13 +171,45 @@ async function analyzeSession(filePath) {
       continue;
     }
 
-    if (entrypoint === null && typeof obj.entrypoint === "string") {
-      entrypoint = obj.entrypoint;
+    if (!obj || obj.isSidechain) continue;
+    if (obj.sessionId) sessionId = obj.sessionId;
+    if (entrypoint === null && typeof obj.entrypoint === "string") entrypoint = obj.entrypoint;
+    if (copied(obj, lineNumber)) continue;
+    obj = copied.record;
+    const body = obj.message?.content;
+    const queued = queuedText(obj, lineNumber);
+    const summary = obj.isCompactSummary || obj.message?.isCompactSummary ||
+      (obj.type === "user" && textBlocks(body).trimStart().startsWith(SUMMARY_HEAD));
+    // A command can be cancelled. Require an actual boundary or a summary.
+    if ((obj.type === "system" && obj.subtype === "compact_boundary") ||
+        summary) {
+      contextLossEvents[obj.compactMetadata?.trigger === "manual" ? "compactManual" : "compactAuto"] = true;
+      eventLines.push(lineNumber);
+      // Codex can emit compacted and context_compacted for one switch.
+      const value = summary ? textBlocks(body) : obj.summary;
+      if (span || value) result = value ? { line: lineNumber, text: value } : undefined;
+      boundaryAt = obj.timestamp ?? boundaryAt;
+      if (span) { span.closed = true; span.closedAt = obj.timestamp; }
+      if (onMessage && result && spans.length) spans.at(-1).endResult = result;
+      span = null;
+    } else {
+      const request = typedText(obj, lineNumber);
+      const reply = obj.type === "assistant" && !obj.isMeta && !obj.isApiErrorMessage &&
+        obj.error !== "rate_limit" && textBlocks(body).trim();
+      if (!request && !reply) continue;
+      if (!span) {
+        span = { number: spans.length + 1, first: lineNumber, start: obj.timestamp, closed: false };
+        if (onMessage) Object.assign(span, { result, boundaryAt });
+        spans.push(span);
+      }
+      span.last = lineNumber;
+      span.end = obj.timestamp;
+      onMessage?.({ line: lineNumber, ts: obj.timestamp, span, user: !!request, queued: !!queued, text: request || reply });
     }
 
-    if (obj.type !== "user") continue;
+    if (obj.type !== "user" && !queued) continue;
 
-    const content = obj.message?.content ?? obj.content;
+    const content = queued || obj.message?.content || obj.content;
     const raw = extractText(content);
 
     if (obj.timestamp) {
@@ -234,6 +229,7 @@ async function analyzeSession(filePath) {
   }
 
   return {
+    sessionId, contextLossEvents, eventLines, spans, trailingResult: !span && result,
     genuineMessages,
     firstActiveTimestamp,
     lastUserTimestamp,
@@ -244,6 +240,7 @@ async function analyzeSession(filePath) {
 function parseArgs(argv) {
   const args = argv.slice(2);
   let dir = null;
+  let hash;
   let limit = 10;
   let offset = 0;
   let exclude = null;
@@ -253,7 +250,9 @@ function parseArgs(argv) {
   let currentSource = null;
 
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--limit" && i + 1 < args.length) {
+    if (args[i] === "--project-hash" && i + 1 < args.length) {
+      hash = args[++i];
+    } else if (args[i] === "--limit" && i + 1 < args.length) {
       limit = parseInt(args[i + 1], 10) || 10;
       i++;
     } else if (args[i] === "--offset" && i + 1 < args.length) {
@@ -278,50 +277,39 @@ function parseArgs(argv) {
     }
   }
 
-  return { dir, limit, offset, exclude, all, source, cwd, currentSource };
+  return { dir, hash, limit, offset, exclude, all, source, cwd, currentSource };
 }
 
 async function main() {
-  const { dir, limit, offset, exclude, all, source, cwd, currentSource } = parseArgs(process.argv);
+  const { dir, hash, limit, offset, exclude, all, source, cwd, currentSource } = parseArgs(process.argv);
 
+  const previous = process.argv.includes("--previous");
   const wantClaude = source === "claude" || source === "all";
   const wantCodex = source === "codex" || source === "all";
 
-  if (wantClaude && !dir) {
-    process.stderr.write(
-      "Usage: node list-sessions.js <transcripts-dir> [--limit N] [--offset N] [--exclude SESSION_ID] [--all] [--source claude|codex|all] [--cwd PATH]\n",
-    );
-    process.exit(1);
-  }
+  const project = hash ?? (dir ? path.basename(dir) : projectNameFromCwd(cwd));
+  if (!project || project === "." || project === ".." || path.basename(project) !== project)
+    throw new Error("Invalid project folder");
 
+  const writer = require("./lib/handoff").handoffWriter(project);
+  const hostId = currentSource === "claude" ? process.env.CLAUDE_CODE_SESSION_ID || process.env.CLAUDE_SESSION_ID
+    : currentSource === "codex" ? process.env.CODEX_THREAD_ID : undefined;
   const entries = [];
 
-  if (wantClaude && fs.existsSync(dir)) {
-    for (const f of fs.readdirSync(dir)) {
-      if (!f.endsWith(".jsonl")) continue;
-      const fullPath = path.join(dir, f);
-      const stat = fs.statSync(fullPath);
-      entries.push({ name: f, path: fullPath, mtime: stat.mtime, size: stat.size, source: "claude" });
-    }
-  } else if (wantClaude && !fs.existsSync(dir)) {
-    if (!wantCodex) {
-      process.stderr.write(`Error: directory not found: ${dir}\n`);
-      process.exit(1);
+  if (wantClaude) {
+    for (const [name, file] of projectFiles(project, dir)) {
+      const { mtime, size } = fs.statSync(file);
+      entries.push({ name, path: file, mtime, size, source: "claude" });
     }
   }
 
   if (wantCodex) {
-    for (const session of codex.listCodexSessions(cwd)) {
-      let normalized;
-      try {
-        normalized = codex.normalizeCodexTranscript(session.path, session);
-      } catch (err) {
-        const reason = err && err.message ? err.message : String(err);
-        throw new Error(`failed to normalize Codex session ${session.sessionId}: ${reason}`);
-      }
+    for (const session of codex.listCodexSessions(previous ? null : cwd)) {
+      if (previous && projectNameFromCwd(session.cwd || "") !== project) continue;
       entries.push({
+        session,
         name: `${session.sessionId}.jsonl`,
-        path: normalized,
+        path: session.path,
         // Report the ORIGINAL's mtime and size. The normalized copy is an
         // artifact of this tool; the user is choosing between real sessions.
         mtime: session.mtime,
@@ -347,8 +335,17 @@ async function main() {
 
     // Filter out excluded session
     if (exclude && id === exclude) continue;
+    if (previous && entry.nonInteractive && id !== writer) continue;
+    if (entry.session) {
+      try {
+        entry.path = codex.normalizeCodexTranscript(entry.session.path, entry.session);
+      } catch (err) {
+        throw new Error(`failed to normalize Codex session ${id}: ${err.message}`);
+      }
+    }
 
     const {
+      sessionId, contextLossEvents, eventLines, spans,
       genuineMessages,
       firstActiveTimestamp,
       lastUserTimestamp,
@@ -359,15 +356,22 @@ async function main() {
     // already resolved onto the entry when it was pushed above.
     const nonInteractive = entry.source === "codex" ? entry.nonInteractive === true : claudeNonInteractive;
 
-    if (!all && !isMain) continue;
+    const isCurrent = !!hostId && entry.source === currentSource && hostId === id &&
+      (entry.source === "codex" || !sessionId || sessionId === id);
+    if (!all && !isMain && !isCurrent) continue;
 
+    if (previous) {
+      if (nonInteractive && id !== writer) continue;
+      process.stdout.write(JSON.stringify({ id, mtime: +entry.mtime, path: entry.originalPath || entry.path, source: entry.source }));
+      return;
+    }
     let firstActive = null;
     if (firstActiveTimestamp) {
       firstActive = formatLocalTime(new Date(firstActiveTimestamp));
     }
 
-    const { hasContextLoss, events: contextLossEvents, eventLines, lastContextLossLine } =
-      detectContextLoss(entry.path);
+    const hasContextLoss = eventLines.length > 0;
+    const lastContextLossLine = eventLines.at(-1) ?? null;
 
     const now = Date.now();
     const lastMsgAgeSeconds = lastUserTimestamp
@@ -386,8 +390,10 @@ async function main() {
       lastMsg: truncateMsg(cleanForDisplay([...genuineMessages].reverse().find((m) => !isBareCommand(m)) || genuineMessages[genuineMessages.length - 1] || ""), 100),
       userMsgCount: genuineMessages.length,
       isMain,
+      isCurrent,
       nonInteractive,
       hasContextLoss,
+      spans,
       contextLossEvents,
       lastContextLossLine,
       eventLines,
@@ -396,35 +402,12 @@ async function main() {
     });
   }
 
-  // Current session = most recently active (smallest lastMsgAgeSeconds).
-  // This works because STRIP_PATTERNS now preserves <command-name> tags,
-  // so a freshly-started session containing only a /continue invocation
-  // still counts as genuine and appears in mainSessions.
-  //
-  // With both tools listed, "most recent overall" is the wrong test: the
-  // session being written right now belongs to the tool this skill is running
-  // in, and the other tool's transcript can easily be newer. --current-source
-  // names that tool, so the running session is identified rather than guessed.
-  const currentPool = currentSource
-    ? mainSessions.filter((s) => s.source === currentSource)
-    : mainSessions;
-  let currentId = null;
-  let minAge = Infinity;
-  for (const s of currentPool) {
-    if (s.lastMsgAgeSeconds != null && s.lastMsgAgeSeconds < minAge) {
-      minAge = s.lastMsgAgeSeconds;
-      currentId = s.id;
-    }
-  }
-  for (const s of mainSessions) {
-    s.isCurrent = s.id === currentId && (!currentSource || s.source === currentSource);
-  }
+  // Keep the actual host transcript in the first page even when another
+  // session wrote more recently. Never elect a replacement by timestamp.
+  mainSessions.sort((a, b) => Number(b.isCurrent) - Number(a.isCurrent));
 
-  // Exclude non-interactive (`claude -p` / `codex exec`) runs — an AI-launched
-  // one-shot session, not one a human opened. isCurrent is computed above and
-  // checked first so the running session is never excluded, even if it is
-  // itself non-interactive.
-  const visible = mainSessions.filter((s) => s.isCurrent || !s.nonInteractive);
+  // Preserve explicit handoffs across headless launches. Other jobs are diagnostic only.
+  const visible = mainSessions.filter(s => all || s.isCurrent || !s.nonInteractive || s.id === writer);
 
   // Apply offset, then limit
   const results = visible.slice(offset, offset + limit);
@@ -432,7 +415,8 @@ async function main() {
   process.stdout.write(JSON.stringify(results, null, 2) + "\n");
 }
 
-main().catch((err) => {
+module.exports = { analyzeSession };
+if (require.main === module) main().catch((err) => {
   process.stderr.write(`Error: ${err.message}\n`);
   process.exit(1);
 });

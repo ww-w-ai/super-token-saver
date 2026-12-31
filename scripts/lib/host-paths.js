@@ -3,8 +3,9 @@
  * summary of a compaction. A session may run in an isolated environment, with its own CLAUDE_CONFIG_DIR,
  * CODEX_HOME or HOME, in a container, or for another account.
  *
- * Order for everything the host owns: what the hook input names (transcript_path, cwd) comes first and is
- * the caller's to use; then the host's variable; the home folder only when that is not set.
+ * Order for the live session: what the hook input names (transcript_path, cwd) comes first and is
+ * the caller's to use; then the host's variable or default. Historical lookup across accounts
+ * goes through transcript-roots.js.
  *
  * The plugin's own data is shared by all environments of one home folder, on purpose: /usage-view and
  * /s-continue show one person's sessions, whichever account ran them. Nothing collides there: a marker is

@@ -74,10 +74,12 @@ describe('behind the boundary', () => {
     expect(handlesOf(both).filter(Boolean)).toEqual(handlesOf(split.slice(1)))
   })
 
-  test('it never reaches into the summary of an earlier compaction', async () => {
-    const msgs = stamp([say('user', 'This session is being continued from a previous conversation that ran out of context. OLD'), say('assistant', 'going on'), say('user', 'new')])
-    const out = assemble(msgs, { text: 'S', source: 'immediate', anchor: 0 }, {}, pointer(msgs, [2]))
-    expect(handlesOf(out)).toEqual([undefined, ...handlesOf(msgs.slice(1))])
+  test('a pasted continuation cannot move the live cut past a tool pair', async () => {
+    const pasted = 'This session is being continued from a previous conversation that ran out of context. OLD'
+    const msgs = stamp([say('user', pasted), ...step('t1'), say('assistant', 'going on')])
+    const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: 0, coveredLine: 9 }, {}, pointer(msgs, [0]))
+    expect(out.slice(1)).toEqual(msgs)
+    expectWellFormed(out)
   })
 
   test('a message of the person whose row is not known stays when it stands behind the last covered one', async () => {
@@ -137,7 +139,8 @@ describe('history inside the summary', () => {
     expect(report.exchanges).toBe(5)
     const note = out[0]!.text
     expect(note.includes('earlier conversation')).toBe(true)
-    expect(note.includes('each request’s state')).toBe(true)
+    expect(note.includes('each request’s state')).toBe(false)
+    expect(note.includes('earlier switch may have left requests only in the original')).toBe(true)
     expect(note.indexOf('question 9') < note.indexOf('question 1')).toBe(true)
     for (const x of five) {
       expect(note.split(x.person[0]!.text).length).toBe(2)
@@ -178,7 +181,7 @@ describe('history inside the summary', () => {
     expect(assemble(plain, { text: 'S', source: 'immediate', anchor: 3 }, {})[0]!.text.includes('\nYes.\n')).toBe(true)
   })
 
-  test('keep the covered span or five, whichever is longer, without later messages', async () => {
+  test('earlier spans only fill missing requests through coverage', async () => {
     const exchanges = Array.from({ length: 10 }, (_, i) => exchange(2 * i + 1))
     for (const [boundaryLine, count] of [[4, 7], [16, 5]] as const) {
       const report: Record<string, unknown> = {}
@@ -295,41 +298,142 @@ describe('the compaction as the engine calls it', () => {
   const conversation = () => stamp(Array.from({ length: ROWS }, (_, i) => say(i % 2 ? 'assistant' : 'user', `${i % 2 ? 'answer' : 'question'} ${i} ${'x'.repeat(900)}`)))
 
   /** The engine beneath the module: a ready prepared summary unless `isPrepared` is false, and `transcript` as what transcript-lines.js printed. */
-  function engine(on: On, transcript: (msgs: readonly SessionMessage[]) => { stdout: string; isStdoutTruncated: boolean }, msgs: readonly SessionMessage[], { isPrepared = true, threshold = () => THRESHOLD } = {}) {
+  function engine(on: On, transcript: (msgs: readonly SessionMessage[], files: Map<string, string>) => { stdout: string; isStdoutTruncated: boolean }, msgs: readonly SessionMessage[], { isPrepared = true, threshold = () => THRESHOLD, clock = (): number => 0, usage = {}, retry = false, answer = 'IMMEDIATE\nLAST SEEN: done' } = {}) {
     const prompts: string[] = []
     const limits: (number | undefined)[] = []
     const written = new Map<string, string>()
     on('session.id', () => ({ value: 'sid' }))
     on('session.cwd', () => ({ value: '/p' }))
     on('session.model', () => ({ value: 'some-model' }))
-    on('session.usage', () => ({ value: { context: { breakdown: { autoCompactThreshold: threshold() } } } }) as never)
-    on('clock.now', () => ({ value: 0 }))
+    on('session.usage', () => ({ value: { context: { window: 1_000_000, breakdown: { autoCompactThreshold: threshold(), ...usage } } } }) as never)
+    on('clock.now', () => ({ value: clock() }))
     on('env.get', () => ({ value: '/home/u' }))
     on('ui.log', () => ({ value: undefined }))
-    on('fs.exists', () => ({ value: isPrepared }))
-    on('fs.read', () => ({ value: 'INSTRUCTION' }))
+    on('fs.exists', (_$, e) => ({ value: (isPrepared && e.path.endsWith('.prepared.json')) || written.has(e.path) }))
+    on('fs.read', (_$, e) => ({ value: written.get(e.path) ?? 'INSTRUCTION' }))
+    const actions: string[] = []
     on('fs.write', (_$, e) => {
       written.set(e.path, e.text)
       return { value: undefined }
     })
     on('process.run', (_$, e) => {
       const result = { exitCode: 0, stderr: '', isStderrTruncated: false, isStdoutTruncated: false }
-      if (!JSON.stringify(e).includes('--claim')) return { value: { ...result, ...transcript(msgs) } }
+      const command = JSON.stringify(e)
+      if (command.includes('transcript-lines.js')) return { value: { ...result, ...transcript(msgs, written) } }
+      actions.push(command)
+      if (command.includes('--retry')) return { value: { ...result, stdout: JSON.stringify({ status: retry ? 'running' : 'not-restarted', generation: 'two' }) } }
+      if (command.includes('--retire')) return { value: { ...result, stdout: '{"status":"retired"}' } }
       const file = `${DATA}/sid.prepared.json`
       const stdout = written.get(file) ?? JSON.stringify({ status: 'ready', summary: 'PREPARED', coveredLine: 10 + 2 * (ROWS - 4) })
-      written.set(file, JSON.stringify({ status: 'consumed' }))
+      if (JSON.parse(stdout).status === 'ready') written.set(file, JSON.stringify({ status: 'consumed' }))
       return { value: { ...result, stdout } }
     })
     on('model.complete', (_$, e) => {
       prompts.push(String(e.prompt))
       limits.push(e.maxTokens)
-      return { value: { isAnswered: true, text: 'IMMEDIATE', usage: {} } } as never
+      return { value: { isAnswered: true, text: answer, usage: {} } } as never
     })
     const report = () => JSON.parse(written.get(`${DATA}/sid.json`)!) as Record<string, unknown>
-    return Object.assign(report, { written, prompts, limits })
+    return Object.assign(report, { written, prompts, limits, actions })
   }
   const rowsOf = (msgs: readonly SessionMessage[]) =>
-    JSON.stringify({ path: '/p/sid.jsonl', lineCount: 10 + 2 * msgs.length, rows: msgs.map((m, i) => ({ line: 10 + 2 * i, role: m.role, head: m.text.slice(0, 120), ...(m.role === 'user' ? { typed: true } : {}) })), queued: [{ line: 13, text: 'sent in between' }], exchanges: [] })
+    JSON.stringify({
+      path: '/p/sid.jsonl', boundaryLine: 0, lastActivityAt: 1000, lineCount: 10 + 2 * msgs.length,
+      rows: msgs.map((m, i) => ({
+        line: 10 + 2 * i, role: m.role, head: m.text.slice(0, 120),
+        tool: m.toolUses[0]?.tool_use_id ?? m.toolResults?.[0]?.tool_use_id,
+        typed: m.role === 'user' && !m.toolResults?.length,
+      })),
+      queued: [{ line: 13, text: 'sent in between' }], exchanges: [],
+    })
+
+  for (const trigger of ['auto', 'manual'] as const) {
+    test('R5 ' + trigger + ' returns the original event to core when the replacement cannot shrink', async ($, on) => {
+      const msgs = trigger === 'auto' ? stamp(step('first')) : conversation()
+      const report = engine(on, m => ({ stdout: JSON.stringify({ ...JSON.parse(rowsOf(m)), source: { dev: 1, ino: 2 }, queued: [] }),
+        isStdoutTruncated: false }), msgs, { isPrepared: trigger === 'auto', answer: 'x'.repeat(50_000) + '\nLAST SEEN: done' })
+      report.written.set(file, JSON.stringify({ status: 'ready', coveredLine: 10, summary: 'PREPARED' }))
+      const events: (readonly SessionMessage[])[] = []
+      on('session.compact', (_$, e) => {
+        events.push(e.messages)
+        return { skip: 'core' }
+      })
+      const result = await $.session.compact({ trigger, messages: msgs, instructions: trigger === 'manual' ? 'focus' : undefined })
+      expect(result.skip).toBe('core')
+      expect(events).toEqual([msgs])
+      expect(report.prompts.length).toBe(trigger === 'manual' ? 1 : 0)
+      expect(report.written.has(DATA + '/sid.json')).toBe(false)
+      expect(report.written.has(file + '.last.json')).toBe(false)
+      expect([...report.written.keys()].some(k => k.endsWith('.md'))).toBe(false)
+      expect(JSON.parse(report.written.get(file + '.mod-timings')!)[0].decision).toBe('cannot-shrink')
+    })
+  }
+
+  test('R5 a smaller replacement still goes to core when it would exceed the threshold', async ($, on) => {
+    const msgs = conversation()
+    const report = engine(on, rows, msgs, { threshold: () => 100 })
+    on('session.compact', () => ({ skip: 'core' }))
+    expect((await $.session.compact({ trigger: 'auto', messages: msgs })).skip).toBe('core')
+    expect(report.written.has(DATA + '/sid.json')).toBe(false)
+    expect(report.written.has(file + '.last.json')).toBe(false)
+  })
+
+  test('R5 history gives way before a complete prepared summary on an early switch', async ($, on) => {
+    const msgs = conversation()
+    const summary = 'start' + 's'.repeat(24_000) + 'end'
+    const exchanges = five.map(x => ({ ...x, answer: { ...x.answer!, text: 'h'.repeat(10_000) } }))
+    const report = engine(on, m => ({ stdout: JSON.stringify({ ...JSON.parse(rowsOf(m)), exchanges }),
+      isStdoutTruncated: false }), msgs)
+    report.written.set(file, JSON.stringify({ status: 'ready', coveredLine: 82, summary }))
+    const { messages = [] } = await $.session.compact({ trigger: 'auto', messages: msgs })
+    expect(messages[0]!.text.includes(summary)).toBe(true)
+    expect(report().omittedMessages).toBeGreaterThan(0)
+    expect(messages.slice(1).map(m => m.handle)).toEqual(msgs.slice(ROWS - 3).map(m => m.handle))
+  })
+
+  test('B1 manual compaction carries an unnumbered queued prompt from an unfinished JSONL tail once', async ($, on) => {
+    const msgs = conversation()
+    const phrase = 'use the alternate invoice for this request'
+    const report = engine(on, () => ({ stdout: JSON.stringify({ path: '/p/sid.jsonl', partial: true, rows: [],
+      queued: [{ text: phrase }], exchanges: [] }), isStdoutTruncated: false }), msgs)
+    const { messages = [] } = await $.session.compact({ trigger: 'manual', messages: msgs, instructions: 'focus here' })
+    expect(joined(messages).split(phrase).length).toBe(2)
+    expect(report.prompts[0]!.includes(phrase)).toBe(false)
+    expect(messages[0]!.text.includes('No summary for')).toBe(true)
+  })
+
+  test('B3 a cut manual answer cannot replace the previous complete summary', async ($, on) => {
+    const msgs = conversation()
+    const report = engine(on, m => ({ stdout: JSON.stringify({ ...JSON.parse(rowsOf(m)), boundaryLine: 6, source: { dev: 1, ino: 2 }, previous: { summary: 'PREVIOUS' } }),
+      isStdoutTruncated: false }), msgs, { answer: 'CUT_ANSWER' })
+    const { messages = [] } = await $.session.compact({ trigger: 'manual', messages: msgs, instructions: 'focus here' })
+    expect(messages[0]!.text.includes('CUT_ANSWER')).toBe(false)
+    expect(messages[0]!.text.includes('No summary for')).toBe(true)
+    expect(messages[0]!.text.includes('PREVIOUS')).toBe(true)
+    expect(report.written.has(file + '.last.json')).toBe(false)
+    expect([...report.written.keys()].some(k => k.endsWith('.md'))).toBe(false)
+    expect(report().immediateCut).toBe(true)
+  })
+
+  test('B5 the saved prepared summary carries a standalone guide and no text leaks into the report', async ($, on) => {
+    const msgs = conversation()
+    const report = engine(on, m => ({ stdout: rowsOf(m), isStdoutTruncated: false }), msgs)
+    report.written.set(DATA + '/sid.prepared.json', JSON.stringify({ status: 'ready', coveredLine: 82, summary: 'PREPARED', lastSeen: 'SECRET EXCERPT' }))
+    await $.session.compact({ trigger: 'auto', messages: msgs })
+    const saved = report.written.get(report().summaryFile as string)!
+    expect(saved.split('original transcript').length).toBe(2)
+    expect(saved.includes('PREPARED')).toBe(true)
+    expect(saved.includes('/p/sid.jsonl')).toBe(true)
+    expect(JSON.stringify(report()).includes('SECRET EXCERPT')).toBe(false)
+  })
+
+  test('a provider-specific model with both reported windows can defer', async ($, on) => {
+    const msgs = conversation()
+    const report = engine(on, m => ({ stdout: rowsOf(m), isStdoutTruncated: false }), msgs,
+      { usage: { model: 'vendor/model', totalTokens: THRESHOLD, rawMaxTokens: 400_000 }, clock: () => 1000 })
+    report.written.set(DATA + '/sid.prepared.json', JSON.stringify({ status: 'running', generation: 'one', transcript: '/p/sid.jsonl' }))
+    expect(typeof (await $.session.compact({ trigger: 'auto', messages: msgs })).skip).toBe('string')
+  })
 
   test('with the list of lines, the prepared summary is used and everything past its last line stands behind it', async ($, on) => {
     const msgs = conversation()
@@ -337,14 +441,20 @@ describe('the compaction as the engine calls it', () => {
     const { messages = [] } = await $.session.compact({ trigger: 'auto', messages: msgs })
     expect(messages[0]!.text.includes('PREPARED')).toBe(true)
     expect(messages.slice(1).map(m => m.handle)).toEqual(msgs.slice(ROWS - 3).map(m => m.handle))
+    expect(messages[0]!.text.split('original transcript').length).toBe(2)
+    expect(messages[0]!.text.includes('/p/sid.jsonl')).toBe(true)
+    expect(messages[0]!.text.includes('through L90')).toBe(true)
+    expect(report.written.has(file + '.last.json')).toBe(false)
     expect(report().linePointersUnavailable).toBe(undefined)
   })
 
-  test('with a list over 4 MiB, which the engine cuts, the summary is written now and the last exchanges come from the conversation; the report says why', async ($, on) => {
+  test('with a list over 4 MiB, which the engine cuts, the switch uses no model and the last exchanges come from the conversation; the report says why', async ($, on) => {
     const msgs = conversation()
     const report = engine(on, m => ({ stdout: rowsOf(m).slice(0, 500), isStdoutTruncated: true }), msgs)
     const { messages = [] } = await $.session.compact({ trigger: 'auto', messages: msgs })
-    expect(messages[0]!.text.includes('IMMEDIATE')).toBe(true)
+    expect(messages[0]!.text.includes('No summary')).toBe(true)
+    expect(messages[0]!.text.split('original transcript').length).toBe(2)
+    expect(report.prompts).toEqual([])
     expect(messages.slice(1).map(m => m.text)).toEqual([msgs[ROWS - 1]!.text])
     expect(messages[0]!.text.includes(msgs[ROWS - 2]!.text)).toBe(true)
     expect(messages[0]!.text.includes(msgs[ROWS - 1]!.text)).toBe(false)
@@ -352,12 +462,14 @@ describe('the compaction as the engine calls it', () => {
     expect(report().preparedFallback).toBe('transcript-unavailable')
   })
 
-  test('a ready summary older than the last boundary is consumed and rewritten', async ($, on) => {
+  test('a ready summary older than the last boundary is consumed and refused', async ($, on) => {
     const msgs = conversation()
     const report = engine(on, m => ({ stdout: JSON.stringify({ ...JSON.parse(rowsOf(m)), boundaryLine: 83 }), isStdoutTruncated: false }), msgs)
     const { messages = [] } = await $.session.compact({ trigger: 'auto', messages: msgs })
     expect(report().preparedFallback).toBe('before-last-boundary')
-    expect(messages[0]!.text.includes('IMMEDIATE')).toBe(true)
+    expect(messages[0]!.text.includes('No summary')).toBe(true)
+    expect(messages[0]!.text.split('original transcript').length).toBe(2)
+    expect(report.prompts).toEqual([])
     expect(messages[0]!.text.includes('PREPARED')).toBe(false)
     expect(JSON.parse(report.written.get(`${DATA}/sid.prepared.json`)!).status).toBe('consumed')
   })
@@ -367,7 +479,9 @@ describe('the compaction as the engine calls it', () => {
     const report = engine(on, m => ({ stdout: rowsOf(m), isStdoutTruncated: false }), msgs)
     const { messages = [] } = await $.session.compact({ trigger: 'auto', messages: msgs })
     expect(report().preparedFallback).toBe('past-transcript-end')
-    expect(messages[0]!.text.includes('IMMEDIATE')).toBe(true)
+    expect(messages[0]!.text.includes('No summary')).toBe(true)
+    expect(messages[0]!.text.split('original transcript').length).toBe(2)
+    expect(report.prompts).toEqual([])
     expect(messages[messages.length - 1]!.handle).toBe(msgs[msgs.length - 1]!.handle)
   })
 
@@ -375,26 +489,207 @@ describe('the compaction as the engine calls it', () => {
     const msgs = conversation()
     let first = true
     const report = engine(on, m => {
-      const stdout = first ? '{' : rowsOf(m)
+      const stdout = first ? 'SECRET_EXCERPT{' : rowsOf(m)
       first = false
       return { stdout, isStdoutTruncated: false }
     }, msgs)
     await $.session.compact({ trigger: 'auto', messages: msgs })
     expect(report().preparedFallback).toBe('transcript-unavailable')
+    expect(JSON.stringify(report()).includes('SECRET')).toBe(false)
     const { messages = [] } = await $.session.compact({ trigger: 'auto', messages: msgs })
     expect(report().preparedStatus).toBe('consumed')
-    expect(messages[0]!.text.includes('IMMEDIATE')).toBe(true)
+    expect(messages[0]!.text.includes('No summary')).toBe(true)
+    expect(messages[0]!.text.split('original transcript').length).toBe(2)
+    expect(report.prompts).toEqual([])
   })
 
   test('a summary written now reads the messages the person sent while the assistant worked', async ($, on) => {
     const msgs = conversation()
     const { prompts, limits } = engine(on, m => ({ stdout: rowsOf(m), isStdoutTruncated: false }), msgs, { isPrepared: false })
-    await $.session.compact({ trigger: 'manual', messages: msgs })
+    const { messages = [] } = await $.session.compact({ trigger: 'manual', messages: msgs, instructions: 'focus here' })
+    expect(messages[0]!.text.includes('IMMEDIATE')).toBe(true)
+    expect(messages[0]!.text.split('original transcript').length).toBe(2)
+    expect(prompts[0]!.includes('focus here')).toBe(true)
     // Reserve room for the final work-in-flight section.
     expect(limits).toEqual([32_000])
     const prompt = prompts[0]!
     expect(prompt.includes('[L13] (sent while you worked) sent in between')).toBe(true)
     expect(prompt.indexOf('answer 1 ') < prompt.indexOf('sent in between') && prompt.indexOf('sent in between') < prompt.indexOf('question 2 ')).toBe(true)
+  })
+
+  const usage = { model: 'claude-opus-5-6', totalTokens: THRESHOLD, rawMaxTokens: 400_000 }
+  const file = DATA + '/sid.prepared.json'
+  const live = { status: 'running', generation: 'one', sid: 'sid', transcript: '/p/sid.jsonl', attempts: 1 }
+  const rows = (m: readonly SessionMessage[]) => ({ stdout: rowsOf(m), isStdoutTruncated: false })
+
+  for (const status of ['absent', 'running', 'failed', 'dead', 'other-version', 'stale', 'ready', 'partial', 'read-error']) {
+    test('auto keeps four requests and answers without waiting: ' + status, async ($, on) => {
+      const msgs = stamp([say('user', 'REQUEST_0'), ...[0, 1, 2, 3].map(i => say('assistant', 'REPLY_' + i)),
+        ...Array.from({ length: 20 }, (_, i) => step('big' + i, '', 12_000)).flat()])
+      const exchanges = [0, 1, 2, 3].map(i => ({
+        person: [{ line: 9 + 2 * i, text: 'REQUEST_' + i }], answer: { line: 10 + 2 * i, text: 'REPLY_' + i },
+      }))
+      const queued = exchanges.slice(1).map(x => x.person[0]!)
+      const view = { ...JSON.parse(rowsOf(msgs)), path: '/p/sid.jsonl', boundaryLine: 8, queued, exchanges }
+      const report = engine(on, () => ({
+        stdout: status === 'read-error' ? '' : JSON.stringify(status === 'partial' ?
+          { ...view, partial: true, rows: [], queued: [{ text: 'REQUEST_3' }], exchanges: [] } : view),
+        isStdoutTruncated: false,
+      }), msgs, { isPrepared: !['absent', 'partial', 'read-error'].includes(status) })
+      report.written.set(DATA + '/sid.dialogue.json', JSON.stringify({ sid: 'sid', cwd: '/p', path: view.path,
+        boundaryLine: 8, queued, exchanges }))
+      if (!['absent', 'partial', 'read-error'].includes(status)) report.written.set(file, JSON.stringify({
+        ...live, status: status === 'stale' ? 'ready' : status, summary: 'PREPARED', coveredLine: status === 'stale' ? 8 : 86,
+      }))
+      on('session.compact', () => ({ skip: 'unexpected core' }))
+      const result = await $.session.compact({ trigger: 'auto', messages: msgs })
+      expect(report.prompts).toEqual([])
+      expect(result.skip).toBe(undefined)
+      expect(report.actions.every(a => a.includes('--claim') || a.includes('--retire'))).toBe(true)
+      const text = result.messages!.map(m => m.text).join('\n')
+      expect(text.includes('PREPARED')).toBe(status === 'ready')
+      for (const i of [0, 1, 2, 3]) {
+        expect(text.split('REQUEST_' + i).length).toBe(2)
+        expect(text.split('REPLY_' + i).length).toBe(2)
+      }
+    })
+  }
+
+  test('a failed read preserves repeated requests on both sides of a compaction', async ($, on) => {
+    const msgs = stamp([say('user', 'again'), ...step('big', '', 180000)])
+    const report = engine(on, () => ({ stdout: '', isStdoutTruncated: true }), msgs, { isPrepared: false })
+    report.written.set(DATA + '/sid.dialogue.json', JSON.stringify({ sid: 'sid', cwd: '/p', path: '/p/sid.jsonl',
+      boundaryLine: 4, boundaries: [4], exchanges: [
+        { person: [{ line: 1, text: 'again' }], answer: { line: 2, text: 'earlier' } },
+        { person: [{ line: 5, text: 'again' }, { line: 6, text: 'again' }] },
+      ] }))
+    const result = await $.session.compact({ trigger: 'auto', messages: msgs })
+    const text = result.messages![0]!.text
+    expect(text.split('\nagain\n').length).toBe(4)
+    expect(text.indexOf('Compaction at L4') > text.indexOf('[L5]')).toBe(true)
+    expect(text.indexOf('[L1]') > text.indexOf('Compaction at L4')).toBe(true)
+    expect(report.prompts).toEqual([])
+  })
+
+  test('two automatic switches eleven minutes apart never reuse a claim or ask the model', async ($, on) => {
+    let now = 1000
+    const msgs = conversation()
+    const report = engine(on, rows, msgs, { clock: () => now })
+    const first = await $.session.compact({ trigger: 'auto', messages: msgs })
+    expect(first.messages![0]!.text.includes('PREPARED')).toBe(true)
+    now += 11 * 60_000
+    const second = await $.session.compact({ trigger: 'auto', messages: msgs })
+    expect(second.messages![0]!.text.includes('No summary for')).toBe(true)
+    expect(report.prompts).toEqual([])
+  })
+
+  test('automatic history keeps requests whole before answers and identifies omitted lines', async () => {
+    const msgs = stamp(step('large', '', 150_000))
+    const exchanges = [1, 3, 5, 7].map(n => ({ ...exchange(n), answer: { line: n + 1, text: 'a'.repeat(35_000) } }))
+    const out = assemble(msgs, { text: 'S', source: 'prepared', anchor: 2, coveredLine: 15 },
+      { trigger: 'auto', threshold: 20_000 }, pointer(msgs, [], { exchanges }))
+    for (const n of [1, 3, 5, 7]) expect(out[0]!.text.includes('question ' + n)).toBe(true)
+    expect(out[0]!.text.includes('omitted')).toBe(true)
+    expect(out[0]!.text.includes('L2')).toBe(true)
+    expect(out[0]!.text.includes('L8')).toBe(true)
+  })
+
+  test('work continues for a live writer past 225 seconds, then the result is used once', async ($, on) => {
+    let now = 1000
+    const msgs = conversation()
+    const report = engine(on, rows, msgs, { usage, clock: () => now })
+    report.written.set(file, JSON.stringify(live))
+    for (let i = 5; i > 0; i--) {
+      now += 50_000
+      const result = await $.session.compact({ trigger: 'auto', messages: msgs.slice(0, -i) })
+      expect(result.skip).toBe('Work continues while the summary finishes.')
+      expect(report.written.has(DATA + '/sid.json')).toBe(false)
+      expect(report.written.get(file)).toBe(JSON.stringify(live))
+    }
+    report.written.set(file, JSON.stringify({ ...live, status: 'ready', coveredLine: 80, summary: 'done' }))
+    const result = await $.session.compact({ trigger: 'auto', messages: msgs })
+    expect(result.messages![0]!.text.includes('done')).toBe(true)
+    expect(report().refusals).toBe(5)
+    expect(report.prompts).toEqual([])
+  })
+
+  for (const status of ['failed', 'dead', 'expired', 'ready']) {
+    test(status + ' or rejected result gets one replacement, then keeps the gap', async ($, on) => {
+      const msgs = conversation()
+      const report = engine(on, rows, msgs, { usage, clock: () => 1000, retry: true })
+      report.written.set(file, JSON.stringify({ ...live, status, summary: 'bad', coveredLine: 200 }))
+      expect(typeof (await $.session.compact({ trigger: 'auto', messages: msgs.slice(0, -1) })).skip).toBe('string')
+      report.written.set(file, JSON.stringify({ ...live, status: 'failed', attempts: 2, generation: 'two' }))
+      const result = await $.session.compact({ trigger: 'auto', messages: msgs })
+      expect(report.actions.filter(a => a.includes('--retry')).length).toBe(1)
+      expect(result.messages![0]!.text.includes('No summary for')).toBe(true)
+      expect(report.written.has(file + '.gap')).toBe(false)
+      expect(report.prompts).toEqual([])
+    })
+  }
+  test('no second refusal for the same message on a reactive retry', async ($, on) => {
+    const msgs = conversation()
+    const report = engine(on, rows, msgs, { usage, clock: () => 1000 })
+    report.written.set(file, JSON.stringify(live))
+    expect(typeof (await $.session.compact({ trigger: 'auto', messages: msgs })).skip).toBe('string')
+    const result = await $.session.compact({ trigger: 'auto', messages: msgs })
+    expect(result.messages![0]!.text.includes('No summary')).toBe(true)
+    expect(report.actions.some(a => a.includes('--retire'))).toBe(true)
+    expect(report.prompts).toEqual([])
+  })
+  for (const [name, change] of Object.entries({ low: { totalTokens: THRESHOLD - 1 }, full: { totalTokens: 400_000 },
+    hard: { rawMaxTokens: 1_000_000, totalTokens: 808_000 }, unknown: { rawMaxTokens: undefined }, idle: {} })) {
+    test(name + ' cannot defer or wait', async ($, on) => {
+      const msgs = conversation()
+      const report = engine(on, rows, msgs, { usage: { ...usage, ...change }, clock: () => name === 'idle' ? 3_000_000 : 1000 })
+      report.written.set(file, JSON.stringify(live))
+      const result = await $.session.compact({ trigger: 'auto', messages: msgs })
+      expect(result.messages![0]!.text.includes('No summary')).toBe(true)
+      expect(report.prompts).toEqual([])
+      expect(report.actions.every(a => a.includes('--claim') || a.includes('--retire'))).toBe(true)
+    })
+  }
+  test('a fallback keeps the last complete summary for the third manual prompt', async ($, on) => {
+    const msgs = conversation()
+    const source = { dev: 1, ino: 2 }
+    const prior = 'FIRST\n' + 'x'.repeat(10_000) + '\nLAST'
+    const last = file + '.last.json'
+    const report = engine(on, (m, files) => {
+      const saved = files.get(last)
+      return { ...rows(m), stdout: JSON.stringify({ ...JSON.parse(rowsOf(m)), source,
+        boundaryLine: saved ? 7 : 0, previous: saved ? JSON.parse(saved) : undefined }) }
+    }, msgs)
+    report.written.set(file, JSON.stringify({ status: 'ready', coveredLine: 82, summary: prior }))
+    report.written.set(file + '.gap', '{broken')
+    await $.session.compact({ trigger: 'auto', messages: msgs })
+    const first = report.written.get(last)!
+    expect(JSON.parse(first)).toEqual({ host: 'claude', sid: 'sid', transcript: '/p/sid.jsonl', source, summary: prior })
+    const fallback = await $.session.compact({ trigger: 'auto', messages: msgs })
+    expect(fallback.messages![0]!.text.includes(prior)).toBe(true)
+    expect(fallback.messages![0]!.text.includes('No summary for')).toBe(true)
+    expect(report.written.get(last)).toBe(first)
+    expect(report.prompts).toEqual([])
+    const result = await $.session.compact({ trigger: 'manual', messages: msgs, instructions: 'keep more' })
+    expect(result.messages![0]!.text.includes('IMMEDIATE')).toBe(true)
+    expect(report.prompts[0]!.includes(prior)).toBe(true)
+    expect(report.prompts[0]!.includes('/p/sid.jsonl')).toBe(true)
+    expect(report.prompts[0]!.includes('keep more')).toBe(true)
+    expect(report.written.get(file + '.gap')).toBe('{broken')
+    expect(JSON.parse(report.written.get(last)!).summary).toBe('IMMEDIATE')
+    expect(report.written.has('/home/u/.claude/super-token-saver-data/p/sid/super-compact/1.md')).toBe(true)
+    expect((report().summaryFile as string).endsWith('/2.md')).toBe(true)
+    expect(report.written.get(report().summaryFile as string)!.split('original transcript').length).toBe(2)
+  })
+
+  test('a writer older than the boundary cannot delay auto, and diagnostics keep only the reason', async ($, on) => {
+    const msgs = conversation()
+    const report = engine(on, m => ({ ...rows(m), stdout: JSON.stringify({ ...JSON.parse(rowsOf(m)), boundaryAt: 950 }) }), msgs, { usage, clock: () => 1000 })
+    report.written.set(file, JSON.stringify({ ...live, armedAt: 900, reason: 'PRIVATE' }))
+    const result = await $.session.compact({ trigger: 'auto', messages: msgs })
+    expect(result.messages![0]!.text.includes('No summary')).toBe(true)
+    const log = report.written.get(file + '.mod-timings')!
+    expect(log.includes('PRIVATE')).toBe(false)
+    expect(JSON.parse(log)[0].reason).toBe('before-last-boundary')
   })
 
   test('a precompute is declined and leaves nothing behind; the compaction after it installs the prepared summary with its handled marker', async ($, on) => {

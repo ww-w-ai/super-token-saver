@@ -2,7 +2,7 @@
 
 **Claude Code का एकमात्र प्लगइन जो CC के सोर्स कोड को वास्तव में पढ़कर यह पता लगाता है कि आपके टोकन कहाँ जाते हैं — और इसे स्वचालित रूप से ठीक करता है। कम खर्च करें, लंबे समय तक काम करें।**
 
-> मापा गया परिणाम: एक वास्तविक $326/दिन के वर्कलोड पर **45% लागत में कमी** → $180/दिन। स्वचालित SubTask डेलिगेशन, शून्य लागत पर कॉन्टेक्स्ट रिस्टोरेशन, पूरी एनालिटिक्स डैशबोर्ड, और कैश एक्सपायरी के लिए एक guard — एक इंस्टॉलेशन में, बिना कॉन्फिग के।
+> मापा गया परिणाम: एक वास्तविक $326/दिन के वर्कलोड पर **45% लागत में कमी** → $180/दिन। स्वचालित SubTask डेलिगेशन, पूरी एनालिटिक्स डैशबोर्ड, और कैश एक्सपायरी के लिए एक guard — एक इंस्टॉलेशन में, बिना कॉन्फिग के।
 
 **Max Plan ($200/माह)** और **API pay-per-use** दोनों के साथ काम करता है। एक ही प्लगइन, समान फीचर। हर यूज़र के लिए बेहतर — खासकर जब हर टोकन असली पैसा हो।
 
@@ -14,8 +14,8 @@
 | ---- | ------------ | ------ |
 | 🧠 Session Architect | भारी काम को SubTasks को ऑटो-डेलिगेट करता है (37.5% सस्ता कैश) | कॉन्टेक्स्ट छोटा रहता है, लागत कम होती है |
 | 🪶 Concise Mode | रिस्पॉन्स की padding काटता है, सामग्री रखता है | प्रति रिस्पॉन्स कम output टोकन |
-| 🔄 /s-continue | /compact की जगह लेता है — शून्य LLM calls, शून्य लागत, शून्य जानकारी का नुकसान, और अब **Codex** sessions भी restore करता है | दोनों tools में मुफ्त कॉन्टेक्स्ट रिस्टोरेशन |
-| 🤝 /s-compact | एक session handoff लिखता है जिसे /s-continue अपने आप लोड करता है — sub-agent findings और tool results को कैप्चर करता है जो transcript खो देता है | अगला session hidden context के साथ भी resume होता है |
+| 🔄 /s-continue | निकालते समय सारांश नहीं माँगा जाता। वापस आया पाठ संदर्भ में जगह लेता है। | Claude Code · Codex |
+| 🤝 /s-compact | पिछला हस्तांतरण, संवाद और टूल के ज़रूरी नतीजे जोड़ता है। सहेजने के चरण लंबित काम में नहीं आते। | `/s-compact` → `/s-continue last` |
 | 📊 Status Line | रियल-टाइम लागत, कॉन्टेक्स्ट साइज़, रेट लिमिट — 50ms से कम | समस्याओं को खर्च होने से पहले देखें |
 | 📈 /usage-view | AI-powered analysis के साथ इंटरएक्टिव HTML डैशबोर्ड | एक क्लिक में पूरी लागत forensics |
 | ✂️ /setup-git-lite | CC हर सेशन में जो 2,200 छुपे टोकन डालता है उन्हें हटाता है | केवल git instructions पर ~$48/माह की बचत |
@@ -66,7 +66,9 @@ CC के built-in git instructions से 2,200 hidden tokens trim करने
 
 ## 🗜️ super-compact · Claude Code & Codex
 
-दोनों होस्ट अपनी compaction सीमा के पास एक ही नियम से सारांश तैयार करते हैं। पिछली compaction से तारीख सहित इतिहास में उपलब्ध और बजट में समाने पर कम से कम पांच संवाद होते हैं, सबसे नए पहले। सारांश के बाहर के संदेश और टूल परिणाम बने रहते हैं; तैयार सारांश एक बार इस्तेमाल होता है। Codex अपना सारांश भी रखता है; तैयारी न होने पर वही सारांश, अंतिम 5% शब्दशः और इतिहास इस्तेमाल होते हैं।
+प्लगइन पृष्ठभूमि में सारांश बनाता है और उसका इंतज़ार नहीं करता। होस्ट रुक सकता है। जगह कम होने पर छोड़े गए पाठ की पंक्ति संख्याएँ मिलती हैं।
+
+दोनों होस्ट अपनी compaction सीमा के पास एक ही नियम से सारांश तैयार करते हैं। पिछली compaction के बाद की बातचीत बनी रहती है। आपके पाँच से कम संदेश होने पर पाँच पूरे करने के लिए पुराने अंश जुड़ते हैं। सारांश के बाहर के संदेश और टूल परिणाम बने रहते हैं; तैयार सारांश एक बार इस्तेमाल होता है। Codex अपना सारांश भी रखता है; तैयारी न होने पर वही सारांश, अंतिम 5% शब्दशः और इतिहास इस्तेमाल होते हैं।
 
 ---
 
@@ -109,63 +111,34 @@ Hard limit: कभी भी content drop नहीं करना, verificatio
 
 ## 🔄 Feature 2: /s-continue — Context Restoration
 
-**`/compact` को replace करता है। Zero LLM calls। Zero token cost। Zero information loss।**
+`/s-continue last` बातचीत का पिछला पूरा भाग लौटाता है। पुराने भाग या आरंभ समय चुनें। आपके पाँच से कम संदेश होने पर पुराने संदेशों से कमी पूरी होती है। हैंडऑफ़ केवल ठीक पिछले सत्र का है जब उसी ने इसे लिखा हो।
 
-`/compact` आपका पूरा context (~1M tokens) को LLM को भेजता है इसे 3.3% summary में compress करने के लिए। अगर cache expire हो गया है, तो यह अकेले full re-cache trigger करता है। Information loss inevitable है।
+संक्षेप का नतीजा और आपके पूरे संदेश वापस आते हैं। हर दौर में पहला और आखिरी जवाब और बीच के वे जवाब पूरे रखे जाते हैं जिनमें कम से कम तीन गैर-खाली पंक्तियाँ हैं। · पुराने संदेशों की शुरुआत **200 / 100** · `L{n}`
 
-`/s-continue` बिल्कुल अलग approach लेता है। यह पिछले session transcript को preprocess करता है और directly load करता है। कोई LLM call नहीं। कोई cost नहीं। आपके messages और Claude के जवाब शब्दशः वापस आते हैं; tool calls और उनके results छोड़ दिए जाते हैं। एक restore में करीब 100K tokens आते हैं: conversation इससे लंबी हो तो सबसे पुराने messages की सिर्फ शुरुआत रहती है, और उनसे भी पुराने छूट जाते हैं। हर restored message पर `L{n}` होता है, यानी original transcript में उसका line number।
+`/s-continue last --span 2,4` · `/s-continue last --since 09:30`
 
-|                         | /compact                                    | /s-continue                                   |
-| ----------------------- | ------------------------------------------- | ------------------------------------------- |
-| कैसे काम करता है        | Summary के लिए full context LLM को भेजता है | Transcript preprocess करता है, directly पढ़ता है |
-| LLM calls               | Required (typically 100K+ tokens)           | 0                                           |
-| Token cost              | High                                        | 0                                           |
-| Information loss        | Yes (3.3% summary)                          | None (original preserved)                   |
-| Processing speed        | Tens of seconds                             | < 1 sec (even 60MB+ files)                  |
-| जब cache expire हो      | Full re-cache cost ऊपर से                   | No impact                                   |
-| Multi-session restore   | Not possible                                | Supported                                   |
-
-Usage: `/clear` फिर `/s-continue`। पिछले sessions की list दिखेगी। Restore करने के लिए एक चुनें। Quick recovery के लिए: `/s-continue last`।
-
-**परिणाम:** Zero cost पर पिछला काम resume करें। कोई information loss नहीं। 60MB+ transcripts को 1 second से कम में process करता है।
-
----
-### 🤝 इसका जोड़ीदार: `/s-compact` — hidden layer की handoff
-
-`/s-continue` transcript को restore करता है — जो आपने और Claude ने कहा। लेकिन एक working session की सबसे उपयोगी जानकारी अक्सर उस बातचीत के बाहर होती है: एक sub-agent ने क्या पाया (उसका transcript एक अलग file है जिसे restore कभी लोड नहीं करता), tool output में एक निर्णायक संख्या (test count, benchmark), या process से सीखा गया एक सबक ("headless reproduce नहीं हुआ ← वजह build थी, code नहीं")।
-
-session के अंत में `/s-compact` चलाएं और यह ठीक उसी hidden layer को एक handoff में distill करके `~/.claude/super-token-saver-data/<project>/handoff.md` में save कर देता है। अगले session में, `/s-continue` restore किए गए transcript के ऊपर इसे अपने आप लोड कर लेता है — कुछ paste करने की जरूरत नहीं।
-
-|                     | सिर्फ `/s-continue`             | `/s-compact` + `/s-continue` (जोड़ी)            |
-| Recover करता है      | Transcript (जो कहा गया)          | Transcript और hidden layer दोनों                 |
-| Sub-agent findings   | खो जाती हैं (अलग files)          | Handoff में distill होती हैं                      |
-| Tool-output संख्याएं | सिर्फ अगर chat में quote की गईं  | जानबूझकर extract की जाती हैं                      |
-| Process के सबक       | —                                | Capture होते हैं ताकि dead ends दोबारा न चलें     |
-
-Workflow: session को `/s-compact` से खत्म करें → अगला session `/s-continue` से शुरू करें।
-
-### 🔀 दो tools, एक history — Codex sessions भी यहीं से restore होते हैं
-
-Codex अपने sessions `~/.codex/sessions/` में लिखता है; Claude Code `~/.claude/projects/` में। कोई भी tool दूसरे की files नहीं पढ़ता। इसलिए Codex में budget खत्म होने पर रुका हुआ sprint पहले Claude Code से पहुंच से बाहर होता था, और उल्टा भी।
-
-`/s-continue` अब दोनों को list और restore करता है। Codex के rollout को किसी दूसरे parser को नहीं सौंपा जाता — बल्कि उसे उसी shape में फिर से लिखा जाता है जिसमें Claude Code लिखता है, **हर input line के बदले एक output line**, ताकि वही pipeline दोनों को serve करे और हर `L{n}` marker अब भी original Codex file की exact line की ओर इशारा करे। मापा गया: 12 MB का, 1,540-line rollout **0.13 s** में preprocess होता है।
-
-|                        | Claude Code session | Codex session |
-| ---------------------- | -------------------- | ------------- |
-| `/s-continue` में listed | हां | हां, current project तक सीमित |
-| zero LLM cost पर restore | हां | हां |
-| original में `L{n}` seek | हां | हां — line numbers rollout के अपने हैं |
-| Context-loss (`#0`) restore | `/compact`, auto-compact | Codex की अपनी compaction और thread rollback |
-| `/s-compact` handoff | हर project के लिए shared — एक tool में लिखें, दूसरे में लोड करें |
+निकालते समय सारांश नहीं माँगा जाता। वापस आया पाठ संदर्भ में जगह लेता है।
 
 ```
-/s-continue codex                    सिर्फ Codex sessions
-/s-continue codex : rust migration   किसी topic से मेल खाते turns, पूरे तरीके से restored
+/s-continue
+/s-continue last
+/s-continue codex
+/s-continue codex : rust migration
 ```
 
-दो details ही सही list और सही-दिखने-वाली-पर-गलत list के बीच फर्क बनाते हैं: Codex का `session_id` असल में **thread** id है, जिसे spawn किया गया कोई sub-agent inherit करता है, इसलिए sessions को `payload.id` पर key किया जाता है और sub-agent rollouts को उसी तरह filter किया जाता है जैसे Claude Code के subtask transcripts पहले से किए जाते हैं। और `<codex_internal_context source="goal">` machine-injected होता है, इसलिए यह restored context में तो रहता है पर कभी भी आपके टाइप किए turn के रूप में count नहीं होता।
+### `/s-compact` → `/s-continue last`
 
-यह plugin Codex में भी install होता है — देखें **[README-CODEX.md](./README-CODEX.md)** ([한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md))। `usage-view` फिलहाल सिर्फ Claude Code तक सीमित है। `report-limit` अब Codex के लिमिट विंडो भी रिपोर्ट करता है; `setup-statusline` अब भी सिर्फ Claude Code तक सीमित है।
+पिछला हस्तांतरण, संवाद और टूल के ज़रूरी नतीजे जोड़ता है। सहेजने के चरण लंबित काम में नहीं आते।
+
+`~/.claude/super-token-saver-data/<project>/handoff.md`
+
+### Claude Code ↔ Codex
+
+इस प्रोजेक्ट को पहले सक्रिय खाते में, फिर डिफ़ॉल्ट और अतिरिक्त फ़ोल्डर और vmux की दोनों संरचनाओं में खोजता है। हर फ़ोल्डर एक बार पढ़ता है। अगर पिछले हस्तांतरण में सत्र का आईडी दर्ज है, तो वह सत्र पृष्ठभूमि में चलने पर भी सूची में दिखता है।
+
+`CLAUDE_CONFIG_DIR` · `CODEX_HOME` · `SUPER_TOKEN_SAVER_CONFIG_DIRS`
+
+[README-CODEX.md](./README-CODEX.md) · [한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)
 
 ---
 
@@ -238,7 +211,6 @@ Max Plan users rate limit पर hit होते हैं और wonder कर
 ![Hourly usage calendar heatmap](docs/images/usage-view-calendar.png)
 
 **उस window के sessions में drill करने के लिए किसी भी cell पर click करें।** उस time slot में हर session, cost, message count, token breakdown, और हर conversation के actual first/last messages के साथ। "Top Token Conversations" expand करें यह देखने के लिए कि कौन से specific exchanges ने सबसे ज़्यादा जलाया — हर entry prompt text, cost alert tags, और optimization hints दिखाती है:
-
 
 **AI-powered analysis (optional)।** जब आप `/usage-view` `--no-ai` के बिना run करते हैं, तो एक AI analyst आपके पूरे dashboard data को पढ़ता है — API pricing reference baked in — और एक written report produce करता है: cost drivers, anomalies, optimization recommendations। आपकी OS language में automatically display (23 languages, RTL included; charts/tables always stay LTR):
 
@@ -403,7 +375,7 @@ The prompt cache has expired. Continuing will resend the full context.
 Cost may increase significantly.
 
 👉 /context — Check current context usage before deciding
-👉 /clear → /s-continue — Reset, then restore previous context (recommended, cheapest)
+👉 /clear → /s-continue — Reset, then restore previous context
 👉 Re-send — Continue as-is (full re-cache cost incurred)
 ```
 
@@ -459,7 +431,7 @@ Conditions: Opus 4 pricing, 1 prompt per minute, ~5 API calls per prompt (~300 c
 | ----------- | -------------------------------------------- | --------------------------- | ---------------------------------- |
 | सुबह 3h     | Coding (Main: design, SubTask: implementation) | Main 100K → 300K (avg 200K) | 900 calls × 200K × ＄0.50/M = ＄90 |
 | Lunch/mtg   | 2 घंटे दूर                                   | —                           | —                                  |
-| वापसी       | ⚡ Token Guardian (block mode) → /clear + /s-continue | —                           | ＄0 (no LLM calls)                 |
+| वापसी       | ⚡ Token Guardian (block mode) → /clear + /s-continue | — | निकालते समय सारांश नहीं माँगा जाता। वापस आया पाठ संदर्भ में जगह लेता है। |
 | दोपहर 3h    | Coding continues                             | Main 100K → 300K (avg 200K) | 900 calls × 200K × ＄0.50/M = ＄90 |
 |             | Total                                        |                             | ~＄180                              |
 
@@ -490,7 +462,7 @@ Conditions: Opus 4 pricing, 1 prompt per minute, ~5 API calls per prompt (~300 c
     │
 [Session restart]
     │
-    └─ /s-continue → Zero cost पर previous context restore (no LLM calls)
+    └─ /s-continue → निकालते समय सारांश नहीं माँगा जाता। वापस आया पाठ संदर्भ में जगह लेता है।
 ```
 
 ---
@@ -565,7 +537,7 @@ Opus pricing ($0.50/MTok cache read) पर, यह **$0.0007 per API call** ह
 
 - **CLAUDE.md lean रखें।** यह हर API call पर system prompt में load होता है। हर line पैसा खर्च करती है।
 - **भारी काम SubTasks को delegate करें।** Code generation, multi-file edits, test runs Main में नहीं होने चाहिए। SubTasks का smaller context और cheaper cache tier है।
-- **1+ घंटे के लिए दूर?** `/clear` → वापस आएं → `/s-continue`। Context $0 पर restored।
+- `/clear` → `/s-continue` · निकालते समय सारांश नहीं माँगा जाता। वापस आया पाठ संदर्भ में जगह लेता है।
 - **[5H] 70% से ऊपर (🟡)?** Slow down। Lightweight review tasks पर switch करें या Main के API call count कम करने के लिए SubTask delegation बढ़ाएं।
 - **Side questions के लिए `/btw` use करें।** यह conversation history में enter नहीं होता, इसलिए आपका context lean रहता है।
 
@@ -573,7 +545,7 @@ Opus pricing ($0.50/MTok cache read) पर, यह **$0.0007 per API call** ह
 
 ऊपर सब apply होता है, plus ये API-specific priorities:
 
-- **[CTX] को speedometer की तरह watch करें।** Rate limit आपको नहीं रोकेगी — लेकिन 500K+ पर context का मतलब है हर API call 2-3x ज़्यादा cost करती है जितनी होनी चाहिए। `/clear` → `/s-continue` free है और आपका cost multiplier baseline पर reset करता है।
+- **[CTX] को speedometer की तरह watch करें।** Rate limit आपको नहीं रोकेगी — लेकिन 500K+ पर context का मतलब है हर API call 2-3x ज़्यादा cost करती है जितनी होनी चाहिए।
 - **Weekly `/usage-view` run करें।** Max Plan users का rate limit होने पर naturally "ouch" moment होता है। आपका नहीं — costs silently climb करती हैं। Dashboard आपका early warning system है।
 - **Mental daily budget set करें।** Cap के बिना, $200 days notice किए बिना होते हैं। Status line का RUN indicator per-turn cost visible बनाता है। अगर एक single turn $1 cross करे (🔴), आपका context too large है।
 

@@ -16,15 +16,12 @@ import '../scripts/lib/compact-rules.js'
  * The summary is prepared by a shell fork, not by this module. precompact-watch.js (a PostToolUse /
  * Stop hook) measures the context and, the first time it comes near the auto-compact threshold (armPoint there),
  * starts precompact-prepare.js, which forks the session off its transcript on disk and writes
- *   <data>/.super-compact/<session id>.prepared.json  { status:"ready", summary, lastSeen, coveredLine }
+ *   <data>/.super-compact/<session id>.prepared.json  { status:"ready", summary, coveredLine }
  * coveredLine is the transcript's line count when the fork began: every JSONL line after it is newer
  * than the summary. The first reader claims a ready summary before processing it.
- * A compaction that arrives while
- * the preparation is still running waits for it (scripts/precompact-wait.js decides how long). With no ready summary (none
- * started, failed, still running, or a /compact before the preparation) the module summarizes the conversation
- * itself at that moment, all but its last IMMEDIATE_TAIL_FRACTION, with the same instruction
- * (PROMPT_FILE); a request refused as too long is split in two. When that fails too, core's
- * compaction stands untouched and no handled marker is written, so the shell restore runs.
+ * A live writer can defer an automatic switch while work advances and both windows have room.
+ * Otherwise rebuild locally and let the next writer recover from the transcript. Only an explicit
+ * compaction may request an immediate summary.
  *
  * Idle compaction reaches this module too. In the terminal it arrives as `auto` and takes the path
  * above. A `precompute`, by which the engine asks for a result to install later, is always declined
@@ -49,12 +46,6 @@ import '../scripts/lib/compact-rules.js'
 /** A message matches a transcript row when the row's head starts with this many of its chars. */
 const LINE_KEY_CHARS = 60
 const TRANSCRIPT_LINES_TIMEOUT_MS = 60_000
-/**
- * How long the wait process for a running preparation may run. When to stop waiting is decided by
- * scripts/precompact-wait.js (its WAIT_CAP_MS, 5 min); this is only that cap plus a margin, so a
- * stuck process cannot hold compaction past it.
- */
-const PREPARED_WAIT_PROCESS_MS = 5 * 60_000 + 15_000
 /** How long one immediate summary request may take before compaction falls back to core. */
 const IMMEDIATE_TIMEOUT_MS = 5 * 60_000
 /** A summary request refused as too long is split in two, at most this many levels deep. */
@@ -66,13 +57,17 @@ const PROMPT_FILE = 'scripts/super-compact-prompt.txt'
 
 /** A ready summary reaches this module only after the marker was consumed. */
 type Prepared = {
-  status: 'running' | 'ready' | 'failed' | 'consumed' | 'other-version'
+  status: string
+  generation?: string
+  armedAt?: number
+  attempts?: number
+  retry?: boolean
+  sid?: string
+  host?: string
   transcript?: string
   summary?: string
-  lastSeen?: string
   /** The transcript's line count when the fork began: the anchor is the first message past it. */
   coveredLine?: number
-  reason?: string
 }
 
 type Report = Record<string, unknown>
@@ -96,18 +91,28 @@ export type Exchange = { person: readonly Said[]; answer?: Said; continued?: boo
  */
 export type TranscriptPointer = {
   path: string
+  partial?: boolean
+  queueOverflow?: boolean
+  source?: object
+  previous?: { summary: string }
+  prefixTokens?: number
+  boundaryAt?: number
+  bytesRead?: number
+  lastActivityAt?: number
   boundaryLine?: number
   lineCount?: number
   lines: readonly (number | undefined)[]
   typed: readonly boolean[]
-  queued: readonly { line: number; text: string }[]
+  queued: readonly Said[]
   exchanges: readonly Exchange[]
+  backup?: readonly Exchange[]
+  boundaries?: readonly number[]
 }
 
 const PRECOMPUTE_DECLINED = 'super-compact prepares its own summary'
 
 /** `coveredLine` with a prepared summary: the last line of the transcript it was written from. */
-type Summary = { text: string; source: 'prepared' | 'immediate'; anchor: number; coveredLine?: number; lastSeen?: string }
+type Summary = { text: string; source: 'prepared' | 'immediate' | 'none'; anchor: number; coveredLine?: number }
 
 type Messages = readonly SessionMessage[]
 type Lines = readonly (number | undefined)[]
@@ -118,13 +123,17 @@ const rules = (
     superTokenSaverCompactRules: {
       CONTINUATION_HEAD: string
       SENT: string
+      originalGuide(options: { path: string; lineCount?: number; sid: string }): string
+      splitReply(text: string): string | undefined
+      gapNote(pointer?: TranscriptPointer): string
+      writerContext(pointer: TranscriptPointer | undefined, options: { host: 'claude'; sid: string }): string
       staleCoverage(pointer: TranscriptPointer, line: number): string | undefined
       anchorFromCovered(lines: Lines, coveredLine: number): number
       assemble(msgs: Messages, summary: Summary, report: Report, transcript?: TranscriptPointer): SessionMessage[]
       built(role: SessionMessage['role'], mark: string, said: Said): SessionMessage
+      safeLimit(threshold: number): number
       estimateTokens(text: string): number
       immediateAnchor(msgs: Messages): number
-      isContinuationSummary(m: SessionMessage): boolean
       isToolResult(m: SessionMessage): boolean
       lineFrom(lines: Lines, from: number): number | undefined
       renderMessage(m: SessionMessage): string
@@ -132,7 +141,7 @@ const rules = (
     }
   }
 ).superTokenSaverCompactRules
-const { staleCoverage, CONTINUATION_HEAD, SENT, built, isContinuationSummary, isToolResult, lineFrom, renderMessage, sumTokens } = rules
+const { staleCoverage, CONTINUATION_HEAD, SENT, built, isToolResult, lineFrom, renderMessage, sumTokens } = rules
 export const { anchorFromCovered, assemble, estimateTokens, immediateAnchor } = rules
 
 const collapse = (t: string) => t.replace(/\s+/g, ' ').trim()
@@ -191,7 +200,8 @@ export function alignLines(msgs: readonly SessionMessage[], rows: readonly Trans
  * summary written now reads this, and the engine leaves them out of what it hands over.
  */
 export function withQueued(msgs: readonly SessionMessage[], until: number, transcript: TranscriptPointer | undefined): SessionMessage[] {
-  const queued = transcript?.queued ?? []
+  // Rows without positions go into the live continuation once. They cannot be placed in this prompt.
+  const queued = transcript?.queued.filter((q): q is Said & { line: number } => q.line !== undefined) ?? []
   const lines = transcript?.lines ?? []
   let next = 0
   const sentBefore = (line: number) => {
@@ -209,9 +219,6 @@ export function summaryRequest(msgs: readonly SessionMessage[], instruction: str
   const body = msgs.map(renderMessage).join('\n\n')
   return `<conversation>\n${body}\n</conversation>\n\nThe conversation above is the one to summarize.\n\n${instruction}`
 }
-
-/** The line the instruction asks for at the very end; only the prepared path reads what it says. */
-const LAST_SEEN = /(^|\n)LAST SEEN:(?![\s\S]*\nLAST SEEN:)[\s\S]{0,400}$/
 
 /** Where a request is cut in two: the step boundary at or before the middle, never the first message. */
 function splitPoint(msgs: readonly SessionMessage[]): number {
@@ -241,12 +248,11 @@ export async function summarizeMessages(
   const r = await complete(summaryRequest(msgs, instruction))
   report.immediateRequests = ((report.immediateRequests as number | undefined) ?? 0) + 1
   if (r.isAnswered) {
-    const text = r.text.trimEnd()
-    // The engine does not say that an answer ran into maxTokens; without its last line it counts as cut.
-    if (!LAST_SEEN.test(text)) report.immediateCut = true
-    return text.replace(LAST_SEEN, '').trim() || undefined
+    const summary = rules.splitReply(r.text)
+    if (!summary) report.immediateCut = true
+    return summary
   }
-  report.immediateFailure = r.reason === 'api-error' ? `api-error ${r.status}` : r.reason
+  report.immediateFailure = r.reason === 'api-error' ? `api-error ${r.status}` : 'model-refused'
   if (!isTooLong(r) || depth >= IMMEDIATE_MAX_SPLITS || msgs.length < 2) return undefined
   const mid = splitPoint(msgs)
   const older = await summarizeMessages(msgs.slice(0, mid), instruction, complete, report, depth + 1)
@@ -256,7 +262,7 @@ export async function summarizeMessages(
 }
 
 /** Summarizes `msgs` now, on the session's own model; undefined when no summary came back. */
-async function summarizeNow($: EngineInterface, msgs: readonly SessionMessage[], report: Report): Promise<string | undefined> {
+async function summarizeNow($: EngineInterface, msgs: readonly SessionMessage[], report: Report, extra?: string): Promise<string | undefined> {
   if (msgs.length === 0) {
     report.immediateFailure = 'nothing-before-tail'
     return undefined
@@ -265,12 +271,11 @@ async function summarizeNow($: EngineInterface, msgs: readonly SessionMessage[],
   try {
     const instruction = (await $.fs.read(`${$.plugin.root}/${PROMPT_FILE}`)).trimEnd()
     const model = await $.session.model()
-    report.immediateModel = model
     const complete: Complete = prompt =>
       $.model.complete({ model, prompt, maxTokens: IMMEDIATE_MAX_TOKENS, timeoutMs: IMMEDIATE_TIMEOUT_MS })
-    return await summarizeMessages(msgs, instruction, complete, report)
-  } catch (err) {
-    report.immediateFailure = `refused: ${String(err).slice(0, 200)}`
+    return await summarizeMessages(msgs, extra ? instruction + '\n\n' + extra : instruction, complete, report)
+  } catch {
+    report.immediateFailure = 'model-error'
     return undefined
   } finally {
     report.immediateMs = (await $.clock.now()) - startedAt
@@ -301,18 +306,18 @@ async function publishThreshold($: EngineInterface): Promise<void> {
 }
 
 /** Runs scripts/transcript-lines.js and aligns its rows; a reason string when it cannot. */
-async function readTranscript($: EngineInterface, msgs: readonly SessionMessage[], coveredLine = 0): Promise<TranscriptPointer | string> {
+async function readTranscript($: EngineInterface, msgs: readonly SessionMessage[], coveredLine = 0, auto = false): Promise<TranscriptPointer | string> {
   try {
     const script = `${$.plugin.root}/scripts/transcript-lines.js`
-    const run = await $.process.run(['node', script, await $.session.id(), await $.session.cwd(), String(coveredLine)], { timeoutMs: TRANSCRIPT_LINES_TIMEOUT_MS })
-    if (run.exitCode !== 0) return `transcript-lines exited ${run.exitCode}: ${run.stderr.trim().slice(0, 200)}`
+    const run = await $.process.run(['node', script, await $.session.id(), await $.session.cwd(), String(coveredLine), '--fast'], { timeoutMs: auto ? 2500 : TRANSCRIPT_LINES_TIMEOUT_MS })
+    if (run.exitCode !== 0) return 'transcript-process-error'
     if (run.isStdoutTruncated) return 'transcript-lines output over 4 MiB'
-    const { rows, ...out } = JSON.parse(run.stdout) as { rows: TranscriptRow[] } & Pick<TranscriptPointer, 'path' | 'boundaryLine' | 'lineCount' | 'queued' | 'exchanges'>
+    const { rows, ...out } = JSON.parse(run.stdout) as { rows: TranscriptRow[] } & Omit<TranscriptPointer, 'lines' | 'typed'>
     const aligned = alignRows(msgs, rows)
-    if (msgs.length && !aligned.some(Boolean)) return 'no message matched the transcript'
+    if (msgs.length && !aligned.some(Boolean)) out.partial = true
     return { ...out, lines: aligned.map(r => r?.line), typed: aligned.map(r => r?.typed === true) }
-  } catch (err) {
-    return `transcript-lines failed: ${err}`
+  } catch {
+    return 'transcript-read-error'
   }
 }
 
@@ -333,42 +338,54 @@ async function preparedPath($: EngineInterface): Promise<string | undefined> {
   return `${home}/${PREPARED_DIR}/${await $.session.id()}.prepared.json`
 }
 
-/** The same one-shot claim as the shell restore. No ready text crosses the process boundary twice. */
-async function takePrepared($: EngineInterface, report: Report): Promise<Prepared | undefined> {
-  const path = await preparedPath($)
-  if (!path || !(await $.fs.exists(path))) return undefined
-  const script = `${$.plugin.root}/scripts/precompact-wait.js`
-  const startedAt = await $.clock.now()
+/** The watcher has already seen attachments which the engine omits. Use its
+ * dialogue as quotations only, never to authorize a claim or move a live cut. */
+async function savedDialogue($: EngineInterface, sid: string, file: string, pointer?: TranscriptPointer): Promise<TranscriptPointer | undefined> {
   try {
-    const run = await $.process.run(['node', script, path, '--claim'], { timeoutMs: PREPARED_WAIT_PROCESS_MS })
-    if (run.exitCode !== 0 || run.isStdoutTruncated || !run.stdout) throw new Error('prepared claim failed')
-    const prep = JSON.parse(run.stdout) as Prepared
-    report.preparedWaitResult = prep.status
-    return prep
-  } catch (err) {
-    report.preparedWaitError = String(err).slice(0, 200)
-    return undefined
-  } finally {
-    report.preparedWaitMs = (await $.clock.now()) - startedAt
-  }
+    const path = dirname(file) + '/' + sid + '.dialogue.json'
+    if (!await $.fs.exists(path)) return pointer
+    const saved = JSON.parse(await $.fs.read(path))
+    if (saved.sid !== sid || saved.cwd !== await $.session.cwd() || !saved.path ||
+        (pointer && (saved.path !== pointer.path || (pointer.boundaryAt && pointer.boundaryAt !== saved.boundaryAt))) ||
+        !Array.isArray(saved.exchanges)) return pointer
+    const backup = saved.unnumbered ? saved.exchanges.map((x: Exchange) => {
+      const quote = (s: Said) => ({ text: s.text, timestamp: s.timestamp,
+        spansAgo: saved.boundaries?.filter((line: number) => line > s.line!).length ?? 0 })
+      return { person: x.person.map(quote), answer: x.answer && quote(x.answer) }
+    }) : saved.exchanges
+    const cuts = saved.unnumbered ? {} : { boundaryLine: saved.boundaryLine, boundaries: saved.boundaries }
+    return { path: saved.path, lines: [], typed: [], exchanges: [], queued: [], ...cuts, ...pointer, partial: true, backup }
+  } catch { return pointer }
+}
+
+/** The same one-shot claim as the shell restore. No ready text crosses the process boundary twice. */
+async function markerAction($: EngineInterface, path: string, ...args: string[]): Promise<Prepared> {
+  try {
+    const run = await $.process.run(['node', `${$.plugin.root}/scripts/precompact-wait.js`, path, ...args], { timeoutMs: 5000 })
+    if (run.exitCode === 0 && !run.isStdoutTruncated) return JSON.parse(run.stdout)
+  } catch { /* use the local continuation */ }
+  return { status: 'claim-error' }
 }
 
 /** Persists this compaction's summary to <session cache>/super-compact/<n>.md for next session's /s-continue. */
-async function persistSummary($: EngineInterface, msgs: readonly SessionMessage[], summaryText: string, transcript: TranscriptPointer | undefined, report: Report): Promise<void> {
+async function persistSummary($: EngineInterface, summaryText: string, transcript: TranscriptPointer | undefined, report: Report): Promise<void> {
   const home = await $.env.get('HOME')
-  if (!home || !transcript || !summaryText.trim()) {
+  if (!home || !transcript?.path || !summaryText.trim()) {
     report.summaryPersisted = false
     return
   }
   const projectHash = basename(dirname(transcript.path))
   const sid = basename(transcript.path).replace(/\.jsonl$/, '')
-  const n = msgs.filter(isContinuationSummary).length + 1
-  const path = `${home}/${DATA_DIR}/${projectHash}/${sid}/super-compact/${n}.md`
+  const folder = `${home}/${DATA_DIR}/${projectHash}/${sid}/super-compact`
   try {
-    await $.fs.write(path, `${summaryText}\n`)
+    let n = 1
+    while (await $.fs.exists(`${folder}/${n}.md`)) n++
+    const path = `${folder}/${n}.md`
+    const guide = rules.originalGuide({ path: transcript.path, lineCount: transcript.lineCount, sid })
+    await $.fs.write(path, `${summaryText}\n\n${guide}\n`)
     report.summaryFile = path
-  } catch (err) {
-    report.summaryPersisted = `failed: ${err}`
+  } catch {
+    report.summaryPersisted = false
   }
 }
 
@@ -380,47 +397,145 @@ async function writeReport($: EngineInterface, report: Report): Promise<string |
     return undefined
   }
   const path = `${home}/${HANDLED_DIR}/${await $.session.id()}.json`
-  await $.fs.write(path, JSON.stringify({ ...report, writtenAt: Date.now() }, null, 2))
+  await $.fs.write(path, JSON.stringify({ ...report, writtenAt: await $.clock.now() }, null, 2))
   $.ui.log(`super-compact: ${report.source} summary, exchanges ${report.exchangeTokens ?? '?'} tok, verbatim ${report.verbatimTokens ?? '?'} tok (${path})`)
   return path
 }
 
-async function compact($: EngineInterface, e: SessionCompactInput, next: Next<'session.compact'>): Promise<SessionCompactResult> {
-  const report: Report = { trigger: e.trigger }
-  const prep = await takePrepared($, report)
-  report.threshold = await readThreshold($)
-  const transcript = await readTranscript($, e.messages, prep?.coveredLine)
-  const pointer = typeof transcript === 'string' ? undefined : transcript
-  const ready = prep?.status === 'ready' && !!prep.summary?.trim() && Number.isSafeInteger(prep.coveredLine)
-  const stale = ready && pointer && (prep?.transcript && prep.transcript !== pointer.path ? 'other-transcript' : staleCoverage(pointer, prep!.coveredLine!))
+type Decision = { sid: string; handle: unknown; refusals: number }
+// A reactive retry may arrive as another "auto" on exactly the same message.
+let deferred: Decision | undefined
+const IDLE_MS = 45 * 60_000
+const OUTPUT_AND_NEXT_INPUT = 128_000 + 64_000
 
-  let summary: Summary
-  if (ready && pointer && !stale) {
-    const anchor = anchorFromCovered(pointer.lines, prep!.coveredLine!)
-    summary = { text: prep!.summary!, source: 'prepared', anchor, coveredLine: prep!.coveredLine, lastSeen: prep!.lastSeen }
-    report.coveredLine = prep!.coveredLine
+function refusalReason(prep: Prepared, pointer: TranscriptPointer | undefined, sid: string) {
+  if (prep.sid && prep.sid !== sid) return 'other-session'
+  if (prep.host && prep.host !== 'claude') return 'other-host'
+  if (prep.status !== 'ready' && prep.status !== 'running') return ['absent', 'dead', 'expired', 'failed', 'consumed', 'retired', 'other-version', 'busy', 'claim-error'].includes(prep.status) ? prep.status : 'invalid'
+  if (!pointer) return 'transcript-unavailable'
+  if (pointer.boundaryAt && prep.armedAt && prep.armedAt <= pointer.boundaryAt) return 'before-last-boundary'
+  if (prep.transcript && prep.transcript !== pointer.path) return 'other-transcript'
+  if (prep.status === 'running') return 'running'
+  if (pointer.partial) return 'transcript-unavailable'
+  if (!prep.summary?.trim() || !Number.isSafeInteger(prep.coveredLine)) return 'invalid'
+  return staleCoverage(pointer, prep.coveredLine!)
+}
+
+/** Keep failures diagnosable after SessionStart consumes the handled file. No conversation text. */
+async function remember($: EngineInterface, file: string | undefined, prep: Prepared, report: Report) {
+  if (!file) return
+  try {
+    const path = file + '.mod-timings'
+    const old = await $.fs.exists(path) ? JSON.parse(await $.fs.read(path)) : []
+    const { refusals, bytesRead, claimMs, assembleMs, readMs, source, preparedFallback, decision } = report
+    const generation = /^[a-f0-9-]{36}$/.test(prep.generation ?? '') ? prep.generation : undefined
+    const entry = { at: await $.clock.now(), generation, refusals, bytesRead, claimMs, assembleMs, readMs, source, reason: preparedFallback ?? 'ready', decision }
+    await $.fs.write(path, JSON.stringify([...old.slice(-31), entry]))
+  } catch { /* diagnostic failures cannot switch the session to core */ }
+}
+
+async function compact($: EngineInterface, e: SessionCompactInput, next: Next<'session.compact'>): Promise<SessionCompactResult> {
+  const sid = await $.session.id()
+  const file = await preparedPath($)
+  const { context } = await $.session.usage({ breakdown: 'summary' })
+  const start = await $.clock.now()
+  const prep = file && await $.fs.exists(file) ? await markerAction($, file, '--claim', '', sid, 'claude') : { status: 'absent' }
+  const claimed = await $.clock.now()
+  const usage = context.breakdown
+  const threshold = usage?.autoCompactThreshold ?? 0
+  const transcript = await readTranscript($, e.messages, prep.coveredLine, e.trigger === 'auto')
+  let pointer = typeof transcript === 'string' ? undefined : transcript
+  if (file && e.trigger === 'auto' && (!pointer || pointer.partial)) pointer = await savedDialogue($, sid, file, pointer)
+  const now = await $.clock.now()
+  const previous = deferred?.sid === sid ? deferred : undefined
+  const report: Report = { trigger: e.trigger, sid, threshold, claimMs: claimed - start, readMs: now - claimed,
+    bytesRead: pointer?.bytesRead, refusals: previous?.refusals ?? 0, preparedStatus: prep.status }
+  if (typeof transcript === 'string') report.linePointersUnavailable = transcript
+  const reason = e.instructions?.trim() ? 'instructions' : refusalReason(prep, pointer, sid)
+  report.preparedFallback = reason
+  let summary: Summary | undefined
+  if (!reason && pointer) {
+    const anchor = anchorFromCovered(pointer.lines, prep.coveredLine!)
+    summary = { text: prep.summary!, source: 'prepared', anchor, coveredLine: prep.coveredLine }
+  } else if (e.trigger === 'auto') {
+    const handle = e.messages.at(-1)?.handle
+    const active = pointer?.lastActivityAt != null && now >= pointer.lastActivityAt && now - pointer.lastActivityAt < IDLE_MS
+    const room = usage && [threshold, usage.totalTokens, usage.rawMaxTokens, context.window].every(Number.isSafeInteger) &&
+      threshold > 0 && threshold <= usage.totalTokens && usage.totalTokens < usage.rawMaxTokens &&
+      context.window - usage.totalTokens > OUTPUT_AND_NEXT_INPUT
+    report.decision = !handle || previous?.handle === handle ? 'same-message' : !active ? 'idle' : !room ? 'no-room' : 'fallback'
+    if (file && pointer?.path && !e.instructions?.trim() && handle && previous?.handle !== handle && active && room) {
+      let running = reason === 'running'
+      const retryable = ['dead', 'expired', 'failed', 'ready'].includes(prep.status) &&
+        (prep.attempts ?? 1) < 2 && prep.generation && prep.retry !== false
+      if (retryable) {
+        const result = await markerAction($, file, '--retry', sid, pointer.path, await $.session.cwd(), prep.generation!, String(threshold))
+        running = result.status === 'running'
+      }
+      if (running) {
+        deferred = { sid, handle, refusals: (previous?.refusals ?? 0) + 1 }
+        report.refusals = deferred.refusals
+        report.decision = retryable ? 'retry' : 'defer'
+        await remember($, file, prep, report)
+        return { skip: 'Work continues while the summary finishes.' }
+      }
+    }
   } else {
-    report.preparedStatus = prep?.status ?? 'absent'
-    if (prep?.reason) report.preparedReason = prep.reason
-    if (ready && !pointer) report.preparedFallback = 'transcript-unavailable'
-    if (stale) report.preparedFallback = stale
+    // Explicit compaction is the only path allowed to ask the session model synchronously.
     const anchor = immediateAnchor(e.messages)
-    const text = await summarizeNow($, withQueued(e.messages, anchor, pointer), report)
-    // Core's compaction stands untouched and no handled marker is written, so the after-compact
-    // shell hook runs its full restore: nothing is put back twice.
-    if (!text) {
-      $.ui.log(`super-compact: no summary (${report.immediateFailure ?? 'unknown'}); core compaction stands`)
+    const input = withQueued(e.messages, anchor, pointer)
+    const context = rules.writerContext(pointer, { host: 'claude', sid })
+    const text = await summarizeNow($, input, report, [context, e.instructions].filter(Boolean).join('\n\n'))
+    if (!text && !report.immediateCut) {
+      if (file && prep.generation) await markerAction($, file, '--retire', prep.generation)
+      report.decision = 'core'
+      await remember($, file, prep, report)
       return next(e)
     }
-    summary = { text, source: 'immediate', anchor }
+    if (text) {
+      const live = pointer?.lines[anchor]
+      const coveredLine = pointer && !pointer.partial && Number.isSafeInteger(pointer.lineCount) && pointer.lines.every(line => line !== undefined)
+        ? live === undefined ? pointer.lineCount : live - 1
+        : undefined
+      summary = { text: coveredLine ? text : text + '\n\n' + rules.gapNote(pointer), source: 'immediate', anchor, coveredLine }
+    }
   }
+  deferred = undefined
+  // A ready result was already consumed atomically by --claim.
+  if (file && prep.generation && prep.status !== 'ready' && prep.status !== 'consumed' && prep.status !== 'retired') await markerAction($, file, '--retire', prep.generation)
+  summary ??= { text: rules.gapNote(pointer), source: 'none', anchor: immediateAnchor(e.messages) }
 
+  const assembling = await $.clock.now()
   report.source = summary.source
-  if (typeof transcript === 'string') report.linePointersUnavailable = transcript
+  const tokensBefore = sumTokens(e.messages)
+  report.tokensBefore = tokensBefore
+  // A reactive overflow includes the rejected input. Its excess over the
+  // trigger cannot be attributed to fixed host instructions.
+  report.prefixTokens = Math.max(pointer?.prefixTokens ?? 0, Math.min(threshold, usage?.totalTokens ?? 0) - tokensBefore)
+  if (!pointer?.path) {
+    try { report.lookup = await $.fs.read(`${$.plugin.root}/scripts/lib/transcript-lookup.sh`) } catch {}
+  }
   const messages = assemble(e.messages, summary, report, pointer)
-  await persistSummary($, e.messages, summary.text, pointer, report)
+  delete report.lookup
+  report.assembleMs = (await $.clock.now()) - assembling
+  const after = sumTokens(messages)
+  const safeLimit = e.trigger === 'auto' ? rules.safeLimit(threshold) : threshold
+  if (pointer?.queueOverflow || after >= tokensBefore || (threshold > 0 && after + (e.trigger === 'auto' ? Number(report.prefixTokens) : 0) >= safeLimit)) {
+    report.decision = 'cannot-shrink'
+    await remember($, file, prep, report)
+    return next(e)
+  }
+  await remember($, file, prep, report)
+  if (summary.coveredLine && pointer) {
+    if (file && pointer.source) {
+      await $.fs.write(file + '.last.json', JSON.stringify({
+        host: 'claude', sid, transcript: pointer.path, source: pointer.source, summary: summary.text,
+      }))
+    }
+    await persistSummary($, summary.text, pointer, report)
+  }
   await writeReport($, report)
-  return { messages, tokensBefore: sumTokens(e.messages) }
+  return { messages, tokensBefore }
 }
 
 // ───────────────────────────── spinner label ─────────────────────────────
@@ -446,8 +561,8 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     try {
       if (e.agentId === undefined) await publishThreshold($)
-    } catch (err) {
-      $.ui.log(`super-compact: threshold not written, the watcher works it out itself: ${err}`)
+    } catch {
+      $.ui.log('super-compact: threshold-write-error')
     }
     return next(e)
   })
@@ -462,9 +577,9 @@ export const register: Register = on => {
     }, next)
     try {
       return await compact($, e, core)
-    } catch (err) {
-      $.ui.log(`super-compact: fell back to core compaction: ${err}`)
-      return coreRan ? { skip: `super-compact failed after core ran: ${err}` } : next(e)
+    } catch {
+      $.ui.log('super-compact: compaction-error')
+      return coreRan ? { skip: 'super-compact: core-compaction-error' } : next(e)
     }
   }).catch(($, e, next) =>
     next.called || e.trigger === 'precompute' ? { skip: 'super-compact: its hook failed' } : next(e))

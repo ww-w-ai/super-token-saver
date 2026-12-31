@@ -2,7 +2,7 @@
 
 **Plugin Claude Code duy nhất thực sự đọc mã nguồn của CC để tìm ra nơi token của bạn đang đi — và tự động khắc phục. Chi ít hơn, code lâu hơn.**
 
-> Kết quả đo thực tế: **giảm 45% chi phí** trên khối lượng công việc thực $326/ngày → $180/ngày. Tự động ủy thác SubTask, khôi phục ngữ cảnh không tốn chi phí, bảng phân tích đầy đủ, và bảo vệ khỏi cache hết hạn — chỉ cần một lần cài đặt, không cần cấu hình.
+> Kết quả đo thực tế: **giảm 45% chi phí** trên khối lượng công việc thực $326/ngày → $180/ngày. Tự động ủy thác SubTask, bảng phân tích đầy đủ, và bảo vệ khỏi cache hết hạn — chỉ cần một lần cài đặt, không cần cấu hình.
 
 Hoạt động với **Max Plan ($200/tháng)** và **API trả theo lượng dùng**. Cùng plugin, cùng tính năng. Mạnh mẽ hơn cho mọi người dùng — đặc biệt khi mỗi token đều là tiền thật.
 
@@ -14,8 +14,8 @@ Hoạt động với **Max Plan ($200/tháng)** và **API trả theo lượng d�
 | ------- | ------------ | ------ |
 | 🧠 Session Architect | Tự động ủy thác công việc nặng cho SubTask (cache rẻ hơn 37,5%) | Ngữ cảnh nhỏ gọn, chi phí giảm |
 | 🪶 Concise Mode | Cắt bỏ phần đệm trong phản hồi, giữ lại nội dung cốt lõi | Ít output token hơn cho mỗi phản hồi |
-| 🔄 /s-continue | Thay thế /compact — không LLM call, không chi phí, không mất thông tin, và giờ khôi phục được cả phiên **Codex** | Khôi phục ngữ cảnh miễn phí trên cả hai công cụ |
-| 🤝 /s-compact | Ghi lại bàn giao phiên mà /s-continue tự động tải — nắm bắt phát hiện của subagent & kết quả công cụ mà transcript bị mất | Phiên tiếp theo khôi phục cả ngữ cảnh ẩn |
+| 🔄 /s-continue | Việc trích xuất không yêu cầu tóm tắt. Văn bản khôi phục chiếm chỗ trong ngữ cảnh. | Claude Code · Codex |
+| 🤝 /s-compact | Gộp bàn giao trước, hội thoại và kết quả công cụ quan trọng. Không đưa các bước lưu vào việc còn chờ. | `/s-compact` → `/s-continue last` |
 | 📊 Status Line | Chi phí thời gian thực, kích thước ngữ cảnh, giới hạn tốc độ — dưới 50ms | Thấy vấn đề trước khi chúng tốn tiền |
 | 📈 /usage-view | Bảng điều khiển HTML tương tác với phân tích AI | Điều tra chi phí toàn diện chỉ một cú nhấp |
 | ✂️ /setup-git-lite | Loại bỏ 2.200 token ẩn CC đưa vào mỗi phiên | ~$48/tháng tiết kiệm chỉ từ hướng dẫn git |
@@ -66,7 +66,9 @@ Hoạt động tự động sau khi cài đặt. Không cần cấu hình. Yêu 
 
 ## 🗜️ super-compact · Claude Code & Codex
 
-Cả hai host chuẩn bị bản tóm tắt theo cùng quy tắc khi gần giới hạn nén riêng. Lịch sử có ngày từ lần nén trước gồm ít nhất năm lượt trao đổi nếu có và nằm trong ngân sách, mới nhất trước. Tin nhắn và kết quả công cụ chưa được tóm tắt vẫn được giữ; bản chuẩn bị được dùng một lần. Codex cũng giữ bản tóm tắt riêng; nếu không có bản chuẩn bị, hệ thống dùng bản đó, 5% cuối nguyên văn và lịch sử.
+Tiện ích chuẩn bị bản tóm tắt trong nền và không chờ. Ứng dụng vẫn có thể tạm dừng. Khi thiếu chỗ, số dòng chỉ đến phần bị lược bỏ.
+
+Cả hai host chuẩn bị bản tóm tắt theo cùng quy tắc khi gần giới hạn nén riêng. Giữ lại cuộc trò chuyện từ lần nén trước. Nếu bạn gửi dưới năm tin nhắn, chỉ bổ sung trích đoạn cũ cho đủ năm. Tin nhắn và kết quả công cụ chưa được tóm tắt vẫn được giữ; bản chuẩn bị được dùng một lần. Codex cũng giữ bản tóm tắt riêng; nếu không có bản chuẩn bị, hệ thống dùng bản đó, 5% cuối nguyên văn và lịch sử.
 
 ---
 
@@ -109,62 +111,34 @@ Cài một lần, áp dụng ở khắp nơi.
 
 ## 🔄 Tính năng 2: /s-continue — Khôi phục ngữ cảnh
 
-**Thay thế `/compact`. Không LLM call. Không tốn token. Không mất thông tin.**
+`/s-continue last` khôi phục đoạn hội thoại vừa kết thúc. Chọn đoạn cũ hoặc thời điểm bắt đầu. Nếu bạn có dưới năm tin nhắn, chỉ lấy thêm số còn thiếu. Chỉ dùng ghi chú bàn giao của phiên ngay trước khi chọn đúng phiên đã viết nó.
 
-`/compact` gửi toàn bộ ngữ cảnh của bạn (~1M token) đến LLM để nén thành bản tóm tắt 3,3%. Nếu cache đã hết hạn, điều đó một mình kích hoạt full re-cache. Mất thông tin là không thể tránh khỏi.
+Khôi phục bản tóm tắt và toàn bộ tin nhắn của bạn. Mỗi lượt giữ nguyên câu trả lời đầu và cuối cùng mọi câu ở giữa có ít nhất ba dòng không trống. · Đầu tin cũ **200 / 100** · `L{n}`
 
-`/s-continue` tiếp cận hoàn toàn khác. Nó xử lý trước bản ghi phiên trước đó và tải trực tiếp. Không LLM call. Không chi phí. Tin nhắn của bạn và câu trả lời của Claude trở lại nguyên văn từng chữ; các lệnh gọi công cụ và kết quả của chúng được bỏ qua. Một lần khôi phục chứa khoảng 100K token: nếu cuộc trò chuyện dài hơn, những tin nhắn cũ nhất chỉ giữ lại phần đầu, còn những tin cũ hơn nữa bị lược bỏ. Mỗi tin nhắn được khôi phục đều có `L{n}`, số dòng của nó trong bản ghi gốc.
+`/s-continue last --span 2,4` · `/s-continue last --since 09:30`
 
-|                         | /compact                          | /s-continue                        |
-| ----------------------- | --------------------------------- | -------------------------------- |
-| Cách hoạt động          | Gửi ngữ cảnh đầy đủ đến LLM để tóm tắt | Xử lý trước bản ghi, đọc trực tiếp |
-| LLM call                | Bắt buộc (thường 100K+ token)    | 0                                |
-| Chi phí token           | Cao                               | 0                                |
-| Mất thông tin           | Có (tóm tắt 3,3%)                 | Không (bản gốc được giữ)         |
-| Tốc độ xử lý            | Hàng chục giây                    | < 1 giây (kể cả file 60MB+)      |
-| Khi cache hết hạn       | Chi phí full re-cache cộng thêm  | Không ảnh hưởng                  |
-| Khôi phục đa phiên      | Không thể                         | Được hỗ trợ                       |
-
-Sử dụng: `/clear` rồi `/s-continue`. Bạn sẽ thấy danh sách các phiên trước. Chọn một để khôi phục. Để khôi phục nhanh: `/s-continue last`.
-
-**Kết quả:** Tiếp tục công việc trước đó với chi phí bằng không. Không mất thông tin. Xử lý bản ghi 60MB+ trong dưới 1 giây.
-
-### 🤝 Người bạn đồng hành: `/s-compact` — bàn giao lớp ẩn
-
-`/s-continue` khôi phục **transcript** — những gì bạn và Claude đã nói. Nhưng kiến thức hữu ích nhất của một phiên làm việc thường nằm **ngoài** cuộc đối thoại đó: những gì một **subagent** tìm thấy (transcript của nó là một file riêng mà việc khôi phục không bao giờ tải), một **con số quyết định trong kết quả công cụ** (số lượng test, chỉ số benchmark), một **bài học rút ra từ quá trình** ("không tái hiện được ở chế độ headless → hóa ra là do build, không phải do code").
-
-Chạy `/s-compact` vào cuối phiên và nó sẽ chắt lọc chính xác lớp ẩn đó thành một bản bàn giao, lưu vào `~/.claude/super-token-saver-data/<project>/handoff.md`. Ở phiên tiếp theo, `/s-continue` sẽ **tự động tải** nó lên trên transcript đã khôi phục — không cần dán thủ công.
-
-|                     | Chỉ `/s-continue`            | `/s-compact` + `/s-continue` (cả bộ)          |
-| Khôi phục            | Transcript (những gì đã nói)  | Transcript cộng lớp ẩn             |
-| Phát hiện của subagent   | Mất (file riêng)           | Được chắt lọc vào bản bàn giao                       |
-| Số liệu từ kết quả công cụ | Chỉ khi được trích dẫn vào chat    | Được trích xuất có chủ đích                            |
-| Bài học quá trình     | —                               | Được ghi lại để không lặp lại ngõ cụt              |
-
-**Quy trình:** kết thúc một phiên bằng `/s-compact` → bắt đầu phiên tiếp theo bằng `/s-continue`.
-
-### 🔀 Hai công cụ, một lịch sử — phiên Codex cũng được khôi phục ở đây
-
-Codex ghi các phiên của nó vào `~/.codex/sessions/`; Claude Code ghi vào `~/.claude/projects/`. Không công cụ nào đọc được file của công cụ kia. Vì vậy một sprint hết ngân sách giữa chừng trong Codex trước đây không thể truy cập được từ Claude Code, và ngược lại cũng vậy.
-
-`/s-continue` giờ liệt kê và khôi phục được cả hai. Rollout của Codex không được giao cho một parser thứ hai xử lý — mà được viết lại theo đúng khuôn dạng Claude Code sử dụng, **một dòng output cho mỗi dòng input**, nhờ đó cùng một pipeline phục vụ được cả hai công cụ, và mỗi marker `L{n}` vẫn trỏ đúng đến dòng gốc trong file Codex ban đầu. Đo được: một rollout 12 MB, 1,540 dòng được tiền xử lý trong **0.13 s**.
-
-|                        | Phiên Claude Code | Phiên Codex |
-| ---------------------- | ------------------- | ------------- |
-| Được liệt kê bởi `/s-continue` | Có | Có, giới hạn trong project hiện tại |
-| Khôi phục với chi phí LLM bằng không | Có | Có |
-| Tìm bằng `L{n}` về file gốc | Có | Có — số dòng là của chính rollout đó |
-| Khôi phục khi mất ngữ cảnh (`#0`) | `/compact`, auto-compact | Cơ chế nén và khôi phục thread riêng của Codex |
-| Bàn giao `/s-compact` | Dùng chung theo từng project — ghi ở công cụ này, tải ở công cụ kia |
+Việc trích xuất không yêu cầu tóm tắt. Văn bản khôi phục chiếm chỗ trong ngữ cảnh.
 
 ```
-/s-continue codex                    chỉ các phiên Codex
-/s-continue codex : rust migration   các turn khớp với một chủ đề, được khôi phục đầy đủ
+/s-continue
+/s-continue last
+/s-continue codex
+/s-continue codex : rust migration
 ```
 
-Hai chi tiết tạo nên khác biệt giữa một danh sách đúng và một danh sách trông có vẻ đúng nhưng lại sai: `session_id` của Codex thực chất là id của **thread**, thứ mà một subagent được tạo ra sẽ kế thừa, nên các phiên được đánh khóa theo `payload.id` và rollout của subagent bị lọc bỏ theo đúng cách mà transcript của subtask trong Claude Code đã bị lọc bỏ từ trước. Còn `<codex_internal_context source="goal">` được hệ thống tự động chèn vào, nên nó vẫn được giữ lại trong ngữ cảnh khôi phục nhưng không bao giờ được tính là một turn do bạn gõ ra.
+### `/s-compact` → `/s-continue last`
 
-Plugin này cũng được cài đặt vào Codex — xem **[README-CODEX.md](./README-CODEX.md)** ([한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)). `usage-view` hiện tại vẫn chỉ dành riêng cho Claude Code. `report-limit` giờ đây cũng báo cáo các cửa sổ giới hạn của Codex; `setup-statusline` vẫn chỉ dành riêng cho Claude Code.
+Gộp bàn giao trước, hội thoại và kết quả công cụ quan trọng. Không đưa các bước lưu vào việc còn chờ.
+
+`~/.claude/super-token-saver-data/<project>/handoff.md`
+
+### Claude Code ↔ Codex
+
+Tìm dự án trong tài khoản đang dùng trước, sau đó trong thư mục mặc định, thư mục bổ sung và cả hai cấu trúc vmux. Mỗi thư mục chỉ đọc một lần. Phiên có mã trong bản bàn giao gần nhất vẫn xuất hiện trong danh sách dù đã chạy trong nền.
+
+`CLAUDE_CONFIG_DIR` · `CODEX_HOME` · `SUPER_TOKEN_SAVER_CONFIG_DIRS`
+
+[README-CODEX.md](./README-CODEX.md) · [한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)
 
 ---
 
@@ -237,7 +211,6 @@ Di chuột vào bất kỳ chấm nào để xem văn bản prompt thực tế, 
 ![Bản đồ nhiệt lịch sử dụng theo giờ](docs/images/usage-view-calendar.png)
 
 **Nhấp vào bất kỳ ô nào để xem chi tiết các phiên trong cửa sổ đó.** Mỗi phiên trong khoảng thời gian đó, với chi phí, số tin nhắn, phân tích token, và các tin nhắn đầu/cuối thực tế từ mỗi cuộc trò chuyện. Mở rộng "Top Token Conversations" để xem những trao đổi cụ thể nào đốt nhiều nhất — mỗi mục hiển thị văn bản prompt, thẻ cảnh báo chi phí, và gợi ý tối ưu:
-
 
 **Phân tích bằng AI (tùy chọn).** Khi bạn chạy `/usage-view` mà không có `--no-ai`, một nhà phân tích AI đọc toàn bộ dữ liệu bảng điều khiển của bạn — với tham chiếu giá API tích hợp — và tạo ra báo cáo bằng văn bản: nguyên nhân chi phí, bất thường, khuyến nghị tối ưu. Hiển thị bằng ngôn ngữ hệ điều hành của bạn tự động (23 ngôn ngữ, bao gồm RTL; biểu đồ/bảng luôn ở chế độ LTR):
 
@@ -402,7 +375,7 @@ The prompt cache has expired. Continuing will resend the full context.
 Cost may increase significantly.
 
 👉 /context — Check current context usage before deciding
-👉 /clear → /s-continue — Reset, then restore previous context (recommended, cheapest)
+👉 /clear → /s-continue — Reset, then restore previous context
 👉 Re-send — Continue as-is (full re-cache cost incurred)
 ```
 
@@ -458,7 +431,7 @@ Công việc nặng được ủy thác cho SubTask. Main chỉ xử lý thiết
 | ----------- | -------------------------------------------- | --------------------------- | ---------------------------------- |
 | Buổi sáng 3h  | Code (Main: thiết kế, SubTask: thực thi)  | Main 100K → 300K (TB 200K) | 900 call × 200K × ＄0.50/M = ＄90 |
 | Ăn trưa/họp   | Vắng mặt 2 giờ                           | —                           | —                                  |
-| Trở về      | ⚡ Token Guardian (chế độ block) → /clear + /s-continue | —                           | ＄0 (không LLM call)               |
+| Trở về      | ⚡ Token Guardian (chế độ block) → /clear + /s-continue | — | Việc trích xuất không yêu cầu tóm tắt. Văn bản khôi phục chiếm chỗ trong ngữ cảnh. |
 | Buổi chiều 3h | Code tiếp tục                             | Main 100K → 300K (TB 200K) | 900 call × 200K × ＄0.50/M = ＄90 |
 |             | Tổng cộng                                    |                             | ~＄180                              |
 
@@ -489,7 +462,7 @@ Công việc nặng được ủy thác cho SubTask. Main chỉ xử lý thiết
     │
 [Khởi động lại phiên]
     │
-    └─ /s-continue → Khôi phục ngữ cảnh trước đó với chi phí bằng không (không LLM call)
+    └─ /s-continue → Việc trích xuất không yêu cầu tóm tắt. Văn bản khôi phục chiếm chỗ trong ngữ cảnh.
 ```
 
 ---
@@ -564,7 +537,7 @@ Nếu git-lite được bật, plugin **tiết kiệm** ~1.920 token mỗi phiê
 
 - **Giữ CLAUDE.md gọn nhẹ.** Nó tải vào system prompt trên mỗi API call. Mỗi dòng tốn tiền.
 - **Ủy thác công việc nặng cho SubTask.** Tạo code, chỉnh sửa đa file, chạy test không thuộc về Main. SubTask có ngữ cảnh nhỏ hơn và cache tier rẻ hơn.
-- **Vắng mặt 1+ giờ?** `/clear` → quay lại → `/s-continue`. Ngữ cảnh được khôi phục với $0.
+- `/clear` → `/s-continue` · Việc trích xuất không yêu cầu tóm tắt. Văn bản khôi phục chiếm chỗ trong ngữ cảnh.
 - **[5H] trên 70% (🟡)?** Chậm lại. Chuyển sang công việc đánh giá nhẹ hoặc tăng ủy thác SubTask để giảm số API call của Main.
 - **Dùng `/btw` cho câu hỏi phụ.** Nó không đi vào lịch sử cuộc trò chuyện, vì vậy ngữ cảnh của bạn vẫn gọn nhẹ.
 
@@ -572,7 +545,7 @@ Nếu git-lite được bật, plugin **tiết kiệm** ~1.920 token mỗi phiê
 
 Tất cả những điều trên đều áp dụng, cộng thêm những ưu tiên riêng cho API:
 
-- **Theo dõi [CTX] như đồng hồ tốc độ.** Không có giới hạn tốc độ nào sẽ dừng bạn — nhưng ngữ cảnh ở 500K+ có nghĩa là mỗi API call tốn gấp 2-3 lần so với nên là. `/clear` → `/s-continue` là miễn phí và reset hệ số nhân chi phí về mức cơ sở.
+- **Theo dõi [CTX] như đồng hồ tốc độ.** Không có giới hạn tốc độ nào sẽ dừng bạn — nhưng ngữ cảnh ở 500K+ có nghĩa là mỗi API call tốn gấp 2-3 lần so với nên là.
 - **Chạy `/usage-view` hàng tuần.** Người dùng Max Plan có thời điểm "ối" tự nhiên khi bị giới hạn tốc độ. Bạn thì không — chi phí tăng âm thầm. Bảng điều khiển là hệ thống cảnh báo sớm của bạn.
 - **Đặt ngân sách hàng ngày trong đầu.** Không có giới hạn, những ngày $200 xảy ra mà không chú ý. Chỉ số RUN trên status line làm chi phí mỗi lượt hiển thị. Nếu một lượt đơn vượt $1 (🔴), ngữ cảnh của bạn quá lớn.
 

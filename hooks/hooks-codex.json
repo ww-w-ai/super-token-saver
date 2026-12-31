@@ -22,17 +22,6 @@
         ]
       }
     ],
-    "PreCompact": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/precompact-wait.js\" --hook 2>/dev/null || true",
-            "timeout": 330
-          }
-        ]
-      }
-    ],
     "SessionStart": [
       {
         "hooks": [
@@ -48,7 +37,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/s-continue-after-compact.sh\" 2>/dev/null || true",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/s-continue-after-compact.sh\" --codex 2>/dev/null || true",
             "timeout": 35,
             "additionalContextLimit": 0
           }

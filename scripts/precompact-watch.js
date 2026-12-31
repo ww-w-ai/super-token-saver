@@ -24,12 +24,8 @@
  *   (<data>/.super-compact/observed-thresholds.json; see "observed thresholds" below).
  *   Codex: lib/codex-limit.js, corrected by the same observed thresholds.
  *
- * Exactly once per compaction: the marker <data>/.super-compact/<sid>.prepared.json is created with
- * O_EXCL, so of several hooks firing at once (parallel tool calls) one wins. A failed preparation is
- * retried up to MAX_ATTEMPTS, the takeover claimed by an atomic rename. The marker is cleared when a
- * compaction used it or when the transcript holds a compaction boundary newer than it, never by the size
- * of the context: a rebuilt conversation can stand at 40 to 70% of the threshold. A marker of another
- * version of the plugin (lib/plugin-version.js) is replaced at the arm point, whatever its state.
+ * The watcher and module share a generation and a single retry per segment (precompact-wait.js).
+ * An observed compaction boundary resets the attempt budget. A claim alone never resets it.
  *
  * Skips: subagent hooks (agent_id), the preparation fork itself (SUPER_COMPACT_FORK), and sessions
  * where auto-compact is off. Prints nothing; never fails the tool call (always exits 0).
@@ -43,7 +39,7 @@ const { runningLaunch } = require("./lib/codex-launch.js");
 const { codexPoint } = require("./lib/codex-limit.js");
 const { forEachLine } = require("./lib/codex-transcript.js");
 const hostPaths = require("./lib/host-paths.js");
-const { isOwn, version } = require("./lib/plugin-version.js");
+const { arm, withMarker, statusOf, isRetryable, MAX_ATTEMPTS } = require("./precompact-wait.js");
 
 /**
  * The summary is prepared when the tokens left to the threshold fall to 10% of it or to 30,000, whichever
@@ -55,8 +51,7 @@ const ARM_LEAD_MIN_TOKENS = 30_000;
 const ARM_FLOOR_FRACTION = 0.5;
 /** An auto-compaction under this share of the computed threshold ran at a lower limit than computed. */
 const OBSERVED_FRACTION = 0.95;
-const MAX_ATTEMPTS = 3;
-const RUNNING_STALE_MS = 15 * 60_000;
+const GROWTH_WINDOW_MS = 120_000;
 const TAIL_START_BYTES = 64 * 1024;
 const MAX_OUTPUT_CAP = 20_000;
 const AUTOCOMPACT_BUFFER = 13_000;
@@ -434,8 +429,14 @@ function writeJson(file, value) {
 }
 
 /** Records this measurement and the transcript the hook named. */
-function recordSeen({ home, sid, transcript, tokens, model, codex, threshold, now, prev }) {
-  writeJson(seenPath(home, sid), { threshold, tokens, model: model ?? prev?.model ?? null, at: now, transcript, scanned: fs.statSync(transcript).size, codex });
+function recordSeen({ home, sid, transcript, tokens, model, codex, threshold, now, prev, compaction }) {
+  const scanned = fs.statSync(transcript).size;
+  const same = prev?.transcript === transcript && prev.model === model && prev.threshold === threshold &&
+    !compaction && prev.scanned <= scanned && prev.at <= now;
+  const samples = same ? (prev.samples ?? []).filter(s => s.at >= now - GROWTH_WINDOW_MS) : [];
+  samples.push({ at: now, tokens });
+  writeJson(seenPath(home, sid), { threshold, tokens, model, at: now, transcript, scanned, codex, samples });
+  return samples.length > 1 && tokens - samples[0].tokens >= normalLead(threshold) / 2;
 }
 
 /** A learned value belongs to its environment and model: accounts can have different windows. */
@@ -491,64 +492,16 @@ const autoCompactOff = (env, home, cwd) =>
 
 // ───────────────────────────── arming ─────────────────────────────
 
-/** The context size at which the preparation starts; never reached while the threshold is unknown. */
-function armPoint(threshold) {
+const normalLead = (threshold) => Math.max(ARM_LEAD_FRACTION * threshold, ARM_LEAD_MIN_TOKENS);
+
+/** A faster segment gets more time to write, but never starts before the halfway point. */
+function armPoint(threshold, fast = false) {
   if (!positiveInt(threshold)) return Infinity;
-  return Math.max(ARM_FLOOR_FRACTION * threshold, threshold - Math.max(ARM_LEAD_FRACTION * threshold, ARM_LEAD_MIN_TOKENS));
+  const lead = fast ? Math.max(0.18 * threshold, 40_000) : normalLead(threshold);
+  return Math.max(ARM_FLOOR_FRACTION * threshold, threshold - lead);
 }
 
-/** Creates the marker only if absent; true when this process won. */
-function createMarker(file, body) {
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(body, null, 2), { flag: "wx" });
-    return true;
-  } catch (err) {
-    if (err.code === "EEXIST") return false;
-    throw err;
-  }
-}
-
-const failureOf = (m) => ({ reason: m.reason ?? (isDead(m) ? "its process was gone" : "ran too long"), armedAt: m.armedAt, durationMs: m.durationMs });
-
-/** Claims a failed or stale marker for a retry; the atomic rename lets one contender through. */
-function claimRetry(file) {
-  const claimed = `${file}.claim-${process.pid}-${Date.now()}`;
-  try { fs.renameSync(file, claimed); } catch { return undefined; }
-  const previous = readJson(claimed);
-  fs.rmSync(claimed, { force: true });
-  return previous;
-}
-
-/** True while the process exists; EPERM means it exists under another user. */
-function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err.code === "EPERM";
-  }
-}
-
-/** A preparation that says "running" but whose process is gone will never finish. */
-const isDead = (m) => m.status === "running" && Number.isInteger(m.pid) && !alive(m.pid);
-
-const isUnfinished = (m, now) =>
-  (m.status === "failed" || isDead(m) || (m.status === "running" && now - (m.armedAt ?? 0) > RUNNING_STALE_MS)) &&
-  m.retry !== false && (m.attempts ?? 1) < MAX_ATTEMPTS;
-
-/**
- * Whether a preparation may take the place of `m`. A marker of another version always gives way, up to
- * MAX_ATTEMPTS times before one compaction: two versions working on the same session at once would
- * otherwise replace each other's marker, a fork of the whole context each, at every tool call.
- */
-const isRetryable = (m, now) => !!m && (isOwn(m) ? isUnfinished(m, now) : (m.remade ?? 0) < MAX_ATTEMPTS);
-
-/** The counts of the preparation that takes the place of `m`: a further attempt, or the first one of this version. */
-const countsAfter = (m) =>
-  isOwn(m)
-    ? { attempts: (m.attempts ?? 1) + 1, failures: [...(m.failures ?? []), failureOf(m)], remade: m.remade }
-    : { attempts: 1, failures: [], remade: (m.remade ?? 0) + 1 };
+const isDead = (m) => statusOf(m) === "dead";
 
 /** Claude Code: tokenCountWithEstimation against the engine threshold, capped by the observed one. */
 function measureClaude({ input, transcript, env, home, sid, now, compaction }) {
@@ -608,56 +561,56 @@ function decide({ input, env, home, now, launch, readLaunch = runningLaunch }) {
   const { tokens, model, codex, threshold, source } = host === "codex"
     ? measureCodex({ input, transcript, env, home, sid, now, compaction, prev, readLaunch })
     : measureClaude({ input, transcript, env, home, sid, now, compaction });
-  recordSeen({ home, sid, transcript, tokens, model, codex, threshold, now, prev });
+  const fast = recordSeen({ home, sid, transcript, tokens, model, codex, threshold, now, prev, compaction });
+
+  if (host === "claude" && /^[a-zA-Z0-9_-]+$/.test(sid)) {
+    try {
+      require("./transcript-lines.js").rememberDialogue(transcript, sid, input.cwd, path.join(dataDir(home), sid + ".dialogue.json"));
+    } catch { /* A backup failure must never prevent the fork. */ }
+  }
 
   const file = markerPath(home, sid);
   const isCleared = clearUsed({ file, transcript, newest, threshold, tokens });
-  if (tokens < armPoint(threshold)) return isCleared ? "rearmed" : "below";
+  if (tokens < armPoint(threshold, fast)) return isCleared ? "rearmed" : "below";
 
-  // `failures` keeps why each earlier attempt failed: the marker is rewritten, and a reason written only
-  // there was gone when somebody asked why a summary came late. `launch` tells the preparation whether the
-  // session may be sent (lib/codex-fork.js).
-  const launched = codex && { launch: codex.launch };
-  const body = (counts) => ({ version, status: "running", ...counts, armedAt: now, transcript, tokens, threshold, thresholdSource: source, event: input.hook_event_name, ...launched });
-  if (createMarker(file, body({ attempts: 1, failures: [] }))) {
-    launch({ sid, transcript, cwd: input.cwd, marker: file, host });
-    return "armed";
-  }
-  const current = readJson(file);
-  if (!isRetryable(current, now)) return "held";
-  const previous = claimRetry(file);
-  if (!isRetryable(previous, now) || !createMarker(file, body(countsAfter(previous)))) return "held";
-  launch({ sid, transcript, cwd: input.cwd, marker: file, host });
-  return isOwn(previous) ? "retried" : "armed";
+  const body = { sid, host, armedAt: now, transcript, tokens, threshold, thresholdSource: source,
+    event: input.hook_event_name, ...(codex && { launch: codex.launch }) };
+  const next = arm(file, body, launch, input.cwd);
+  if (!next) return "held";
+  return next.attempts === 1 || next.failures[0]?.reason === "threshold-changed" ? "armed" : "retried";
 }
 
-/**
- * Removes a marker that no longer stands for the next compaction: a used one, one older than the newest
- * compaction, one made from another transcript (the session was resumed in another environment, and its
- * coveredLine counts the lines of a file this session does not write), and one made for another
- * threshold while the start point of the present one is not reached: its summary would miss all that comes until then.
- * A preparation still running is left to end first, so that no two run at once. True when one was removed.
- */
+/** A claimed generation stays reserved until its compaction boundary, including during a retry. */
 function clearUsed({ file, transcript, newest, threshold, tokens }) {
-  const m = readJson(file);
-  if (!m) return false;
-  const isOld = newest !== undefined && newest.at >= (m.armedAt ?? 0);
-  const isEarly = m.status !== "running" && positiveInt(m.threshold) !== undefined && m.threshold !== threshold && tokens < armPoint(threshold);
-  if (m.status !== "consumed" && !isOld && !isEarly && (m.transcript ?? transcript) === transcript) return false;
-  fs.rmSync(file, { force: true });
-  return true;
+  if (!fs.existsSync(file)) return false;
+  return withMarker(file, (m) => {
+    if (!m) return false;
+    const isOld = newest !== undefined && newest.at >= (m.armedAt ?? 0);
+    const legacyUsed = !m.generation && m.status === "consumed";
+    if (!legacyUsed && !isOld && (m.transcript ?? transcript) === transcript) {
+      // Refusing an early result spends the same replacement as any other refusal.
+      if (m.status !== "ready" || !positiveInt(m.threshold) || !positiveInt(threshold) ||
+          m.threshold === threshold || tokens >= armPoint(threshold)) return false;
+      writeJson(file, { ...m, status: "failed", reason: "threshold-changed", summary: undefined, lastSeen: undefined });
+      return true;
+    }
+    fs.rmSync(file, { force: true });
+    return true;
+  }) ?? false;
 }
 
 /** Starts the preparation detached; SUPER_COMPACT_FORK keeps the fork's own hooks from arming again. */
-function launchPreparer({ sid, transcript, cwd, marker, host }) {
+function launchPreparer({ sid, transcript, cwd, marker, host, generation }) {
   const script = process.env.SUPER_COMPACT_PREPARER || path.join(__dirname, "precompact-prepare.js");
-  const child = spawn(process.execPath, [script, sid, transcript, cwd || process.cwd(), marker, host], {
+  const child = spawn(process.execPath, [script, sid, transcript, cwd || process.cwd(), marker, host, generation], {
     detached: true,
     stdio: "ignore",
     cwd: cwd || process.cwd(),
     env: { ...process.env, SUPER_COMPACT_FORK: "1" },
   });
+  child.on("error", () => {});
   child.unref();
+  return child.pid;
 }
 
 function main() {
@@ -673,7 +626,6 @@ function main() {
   }
 }
 
-if (require.main === module) main();
 
 /** Use the last measured point even when no preparation was ready. */
 function lastThreshold(home, sid, transcript) {
@@ -681,4 +633,6 @@ function lastThreshold(home, sid, transcript) {
   return seen?.transcript === transcript ? seen.threshold : undefined;
 }
 
-module.exports = { lastThreshold, contextTokens, codexContextTokens, isCodexRollout, measureTranscript, pendingToolTokens, autoCompactThreshold, decide, isDead, isRetryable, markerPath, seenPath, startPath, enginePath, observedPath, armPoint, writeJson, MAX_ATTEMPTS };
+module.exports = { launchPreparer, lastThreshold, contextTokens, codexContextTokens, isCodexRollout, measureTranscript, pendingToolTokens, autoCompactThreshold, decide, isDead, isRetryable, markerPath, seenPath, startPath, enginePath, observedPath, armPoint, writeJson, MAX_ATTEMPTS };
+
+if (require.main === module) main();

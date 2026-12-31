@@ -2,7 +2,7 @@
 
 **唯一真正读取 CC 源代码、找出 token 流向并自动修复的 Claude Code 插件。花更少的钱，写更久的代码。**
 
-> 实测结果：在真实的 $326/天 工作负载下实现 **45% 成本削减** → $180/天。SubTask 自动委托、零成本上下文恢复、完整的分析仪表盘，以及缓存过期防护——一键安装，零配置。
+> 实测结果：在真实的 $326/天 工作负载下实现 **45% 成本削减** → $180/天。SubTask 自动委托、完整的分析仪表盘，以及缓存过期防护——一键安装，零配置。
 
 支持 **Max Plan（$200/月）** 和 **API 按量付费**。同一插件，同样功能。对所有用户都更强大——对每个 token 都是真金白银的用户尤其如此。
 
@@ -14,8 +14,8 @@
 | ------- | ------------ | ------ |
 | 🧠 Session Architect | 自动将繁重工作委托给 SubTask（缓存便宜 37.5%） | 上下文保持精简，成本下降 |
 | 🪶 Concise Mode | 削减冗余填充，保留核心内容 | 每次响应的输出 token 减少 |
-| 🔄 /s-continue | 替代 /compact——零 LLM 调用，零成本，零信息损失，还能恢复 **Codex** 会话 | 两个工具的上下文都能免费恢复 |
-| 🤝 /s-compact | 编写 /s-continue 自动加载的会话交接记录——捕获 transcript 会丢失的子代理发现和工具结果 | 下一个会话也能恢复隐藏的上下文 |
+| 🔄 /s-continue | 提取时无需调用模型做摘要。恢复的文字会占用上下文。 | Claude Code · Codex |
+| 🤝 /s-compact | 合并上次交接记录、对话和重要工具结果。保存交接记录的步骤不列入待办事项。 | `/s-compact` → `/s-continue last` |
 | 📊 Status Line | 实时成本、上下文大小、速率限制——延迟低于 50ms | 在问题产生费用之前发现它 |
 | 📈 /usage-view | 带 AI 分析的交互式 HTML 仪表盘 | 一键完成成本全面溯源 |
 | ✂️ /setup-git-lite | 移除 CC 每次会话注入的 2,200 个隐藏 token | 仅 git 指令每月节省约 $48 |
@@ -66,7 +66,9 @@ super-token-saver 自动处理这一切。**安装一次，搞定。**
 
 ## 🗜️ super-compact · Claude Code & Codex
 
-两个宿主接近各自的压缩上限时，按同一规则准备摘要。自上次压缩以来的带日期历史，在可用且预算允许时至少包含五次问答，按从新到旧排列。摘要未覆盖的消息和工具结果会保留；准备好的摘要只使用一次。Codex 也保留自己的摘要；没有准备好的摘要时，使用原生摘要、最近 5% 的原文和历史。
+插件在后台准备摘要，无需等待。宿主自身的压缩仍可能暂停对话。空间不足时，可按行号查看省略的原文。
+
+两个宿主接近各自的压缩上限时，按同一规则准备摘要。保留上次压缩以来的对话。仅当用户消息不足五条时，才摘录更早的对话补足五条。摘要未覆盖的消息和工具结果会保留；准备好的摘要只使用一次。Codex 也保留自己的摘要；没有准备好的摘要时，使用原生摘要、最近 5% 的原文和历史。
 
 ---
 
@@ -109,62 +111,34 @@ SessionStart 钩子还会在**每个会话和每个模型**中注入响应风格
 
 ## 🔄 功能 2：/s-continue——上下文恢复
 
-**替代 `/compact`。零 LLM 调用。零 token 成本。零信息损失。**
+`/s-continue last`只恢复当前会话最近一次压缩的区间或过去会话的最后一段对话。可选区间或起始时间。用户发言不足五条时才从之前补足。只读取与所选区间和写入会话匹配的交接记录。
 
-`/compact` 将你的整个上下文（约 100 万 token）发送给 LLM，压缩成 3.3% 的摘要。如果缓存已过期，光这一步就会触发全量重缓存。信息损失不可避免。
+恢复压缩结果和用户消息全文。每轮保留首尾回复，以及中间至少有三行非空文本的回复，均为全文。 · 补充内容开头 **200 / 100** · `L{n}`
 
-`/s-continue` 采用完全不同的方式。它对上一个会话的 transcript 进行预处理并直接加载。无 LLM 调用，无成本。你的消息和 Claude 的回复会一字不差地恢复，工具调用及其结果不包含在内。一次恢复约可容纳 100K token：对话更长时，较早的消息只保留开头，更早的则省略。每条恢复的消息都带有 `L{n}`，即它在原始 transcript 中的行号。
+`/s-continue last --span 2,4` · `/s-continue last --since 09:30`
 
-|                         | /compact                          | /s-continue                        |
-| ----------------------- | --------------------------------- | -------------------------------- |
-| 工作原理            | 将完整上下文发送给 LLM 生成摘要 | 预处理 transcript，直接读取 |
-| LLM 调用               | 需要（通常 10 万+ token） | 0                                |
-| Token 成本              | 高                              | 0                                |
-| 信息损失        | 有（3.3% 摘要）                | 无（保留原始内容）        |
-| 处理速度        | 数十秒                   | < 1 秒（即使 60MB+ 文件）       |
-| 缓存过期时   | 额外触发全量重缓存费用         | 无影响                        |
-| 多会话恢复   | 不支持                      | 支持                        |
-
-用法：`/clear` 然后 `/s-continue`。会看到之前会话的列表，选择要恢复的那个。快速恢复：`/s-continue last`。
-
-**结果：** 零成本恢复之前的工作。无信息损失。60MB+ 的 transcript 在 1 秒内处理完毕。
-
-### 🤝 它的搭档：`/s-compact` —— 交接隐藏的那一层
-
-`/s-continue` 恢复的是 **transcript**——你和 Claude 说过的话。但一个工作会话中最有用的知识，常常存在于这段对话之外：**子代理（subagent）** 发现的内容（它的 transcript 是单独的文件，恢复时不会加载）、工具输出中的关键**数字**（测试数量、基准值）、从过程中得到的**经验教训**（"headless 下无法复现——原来是构建问题，不是代码问题"）。
-
-在会话结束时运行 `/s-compact`，它会把这层隐藏的知识提炼成交接记录，保存到 `~/.claude/super-token-saver-data/<project>/handoff.md`。到下一个会话，`/s-continue` 会在恢复 transcript 的同时**自动加载**它——无需手动粘贴。
-
-|                     | 仅 `/s-continue`            | `/s-compact` + `/s-continue`（组合）          |
-| 恢复内容            | transcript（说过的话）  | transcript 加上隐藏的那一层             |
-| 子代理发现   | 丢失（单独文件）           | 提炼进交接记录                       |
-| 工具输出数字 | 仅当在对话中被引用    | 有意提取                            |
-| 过程经验     | 无                               | 记录下来，避免重复走弯路              |
-
-**工作流程：** 用 `/s-compact` 结束一个会话 → 用 `/s-continue` 开始下一个会话。
-
-### 🔀 两个工具，一份历史——Codex 会话也能在这里恢复
-
-Codex 把会话写到 `~/.codex/sessions/`，Claude Code 写到 `~/.claude/projects/`。两边互不读取对方的文件，所以以前在 Codex 里预算耗尽的任务，在 Claude Code 里根本碰不到，反过来也一样。
-
-现在 `/s-continue` 会把两份历史一起列出并恢复。Codex 的 rollout 不会交给另一个解析器处理，而是按 **输入一行、输出一行** 的方式改写成 Claude Code 写入的格式——这样同一条流水线能同时服务两者，`L{n}` 标记依然精确指向原始 Codex 文件的那一行。实测：一份 12 MB、1,540 行的 rollout，预处理只需 **0.13 s**。
-
-|                        | Claude Code 会话 | Codex 会话 |
-| ---------------------- | ------------------- | ------------- |
-| 被 `/s-continue` 列出 | 是 | 是，限定在当前项目内 |
-| 零 LLM 成本恢复 | 是 | 是 |
-| 用 `L{n}` 跳回原文 | 是 | 是——行号就是 rollout 自身的行号 |
-| 上下文丢失（`#0`）恢复 | `/compact`、自动 compact | Codex 自己的 compaction 和线程回退 |
-| `/s-compact` 交接记录 | 按项目共享——在一个工具里写，在另一个工具里加载 |
+提取时无需调用模型做摘要。恢复的文字会占用上下文。
 
 ```
-/s-continue codex                    only Codex sessions
-/s-continue codex : rust migration   the turns matching a topic, restored in full
+/s-continue
+/s-continue last
+/s-continue codex
+/s-continue codex : rust migration
 ```
 
-能不能列对，靠的就是这两个细节。Codex 的 `session_id` 其实是子代理也会继承的 **线程** id，所以恢复靠 `payload.id` 来区分会话，子代理的 rollout 会被过滤掉——用的是 Claude Code 过滤子任务 transcript 的同一套方法。而 `<codex_internal_context source="goal">` 是系统自动注入的，恢复时会保留在上下文里，但不会被算作你输入的一轮对话。
+### `/s-compact` → `/s-continue last`
 
-这个插件也会安装进 Codex——参见 **[README-CODEX.md](./README-CODEX.md)**（[한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)）。`usage-view` 目前仍然只支持 Claude Code。`report-limit` 现在也会报告 Codex 的限额窗口；`setup-statusline` 仍然只支持 Claude Code。
+合并上次交接记录、对话和重要工具结果。保存交接记录的步骤不列入待办事项。
+
+`~/.claude/super-token-saver-data/<project>/handoff.md`
+
+### Claude Code ↔ Codex
+
+先查当前账号，再查默认目录、附加目录以及新旧两种 vmux 账号目录中的同一项目。相同目录只读一次。 如果最新交接记录中有写入会话的 ID，即使该会话在后台运行，也会出现在列表中。
+
+`CLAUDE_CONFIG_DIR` · `CODEX_HOME` · `SUPER_TOKEN_SAVER_CONFIG_DIRS`
+
+[README-CODEX.md](./README-CODEX.md) · [한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)
 
 ---
 
@@ -237,7 +211,6 @@ Max Plan 用户触发速率限制后一脸茫然。API 用户打开 Anthropic �
 ![每小时使用情况日历热力图](docs/images/usage-view-calendar.png)
 
 **点击任意格子，深入查看该窗口的会话。** 该时段的每个会话，附带成本、消息数、token 明细，以及每次对话的实际首条/最后一条消息。展开"Top Token Conversations"可查看哪些具体对话烧得最多——每条记录显示提示文本、成本警告标签和优化建议：
-
 
 **AI 驱动的分析（可选）。** 不带 `--no-ai` 运行 `/usage-view`，AI 分析师会读取你的完整仪表盘数据——内置 API 定价参考——生成一份书面报告：成本驱动因素、异常、优化建议。根据你的操作系统语言自动显示（23 种语言，含从右到左语言；图表/表格始终保持从左到右）：
 
@@ -402,7 +375,7 @@ The prompt cache has expired. Continuing will resend the full context.
 Cost may increase significantly.
 
 👉 /context — Check current context usage before deciding
-👉 /clear → /s-continue — Reset, then restore previous context (recommended, cheapest)
+👉 /clear → /s-continue — Reset, then restore previous context
 👉 Re-send — Continue as-is (full re-cache cost incurred)
 ```
 
@@ -458,7 +431,7 @@ Claude Code 在每次 API 调用时将整个对话历史发送给模型。"API �
 | ----------- | -------------------------------------------- | --------------------------- | ---------------------------------- |
 | 上午 3 小时  | 写代码（Main：设计，SubTask：实现） | Main 100K → 300K (avg 200K) | 900 calls × 200K × ＄0.50/M = ＄90 |
 | 午饭/会议   | 离开 2 小时                             | —                           | —                                  |
-| 返回      | ⚡ Token Guardian（拦截模式）→ /clear + /s-continue | —                           | ＄0 (no LLM calls)                 |
+| 返回      | ⚡ Token Guardian（拦截模式）→ /clear + /s-continue | — | 提取时无需调用模型做摘要。恢复的文字会占用上下文。 |
 | 下午 3 小时 | 继续写代码                             | Main 100K → 300K (avg 200K) | 900 calls × 200K × ＄0.50/M = ＄90 |
 |             | 合计                                        |                             | ~＄180                              |
 
@@ -489,7 +462,7 @@ Claude Code 在每次 API 调用时将整个对话历史发送给模型。"API �
     │
 [Session restart]
     │
-    └─ /s-continue → Restores previous context at zero cost (no LLM calls)
+    └─ /s-continue → 提取时无需调用模型做摘要。恢复的文字会占用上下文。
 ```
 
 ---
@@ -564,7 +537,7 @@ super-token-saver 完全开源（Apache-2.0）。纯 JavaScript + Bash——无�
 
 - **保持 CLAUDE.md 精简。** 它在每次 API 调用时加载到系统提示。每一行都有成本。
 - **将繁重工作委托给 SubTask。** 代码生成、多文件编辑、测试运行不属于 Main session。SubTask 上下文更小，缓存层更便宜。
-- **离开超过 1 小时？** `/clear` → 回来 → `/s-continue`。上下文以 $0 恢复。
+- `/clear` → `/s-continue` · 提取时无需调用模型做摘要。恢复的文字会占用上下文。
 - **[5H] 超过 70%（🟡）？** 放慢节奏。切换到轻量级审查任务，或增加 SubTask 委托以减少 Main session 的 API 调用次数。
 - **用 `/btw` 处理旁枝问题。** 它不进入对话历史，你的上下文保持精简。
 
@@ -572,7 +545,7 @@ super-token-saver 完全开源（Apache-2.0）。纯 JavaScript + Bash——无�
 
 以上所有规则都适用，另加这些 API 专属优先项：
 
-- **像盯速度表一样盯 [CTX]。** 没有速率限制会阻止你——但上下文超过 50 万 token 意味着每次 API 调用的成本是应有水平的 2-3 倍。`/clear` → `/s-continue` 免费将你的成本乘数重置到基准。
+- **像盯速度表一样盯 [CTX]。** 没有速率限制会阻止你——但上下文超过 50 万 token 意味着每次 API 调用的成本是应有水平的 2-3 倍。
 - **每周运行 `/usage-view`。** Max Plan 用户在触发速率限制时会有自然的"心痛"时刻。你没有——成本悄悄攀升。仪表盘是你的早期预警系统。
 - **设定心理日预算。** 没有上限的话，$200 的一天可以在不知不觉中发生。状态栏的 RUN 指标让每轮的成本可见。如果一轮超过 $1（🔴），你的上下文太大了。
 

@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/cache-expiry-check.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/cache-expiry-check.sh\"",
             "timeout": 10
           }
         ]
@@ -34,33 +34,22 @@
         ]
       }
     ],
-    "PreCompact": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/precompact-wait.js\" --hook 2>/dev/null || true",
-            "timeout": 330
-          }
-        ]
-      }
-    ],
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/statusline-version-check.sh 2>/dev/null || true",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/statusline-version-check.sh\" 2>/dev/null || true",
             "timeout": 3
           },
           {
             "type": "command",
-            "command": "sed \"s|__PLUGIN_ROOT__|${CLAUDE_PLUGIN_ROOT}|g\" ${CLAUDE_PLUGIN_ROOT}/hooks/session-architecture.md 2>/dev/null || true",
+            "command": "sed \"s|__PLUGIN_ROOT__|${CLAUDE_PLUGIN_ROOT}|g\" \"${CLAUDE_PLUGIN_ROOT}/hooks/session-architecture.md\" 2>/dev/null || true",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-context-lite.sh 2>/dev/null || true",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/git-context-lite.sh\" 2>/dev/null || true",
             "timeout": 3
           }
         ]
@@ -70,7 +59,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/s-continue-after-compact.sh 2>/dev/null || true",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/s-continue-after-compact.sh\" 2>/dev/null || true",
             "timeout": 35
           }
         ]

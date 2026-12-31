@@ -18,7 +18,7 @@ Language is auto-detected from your system locale. Force it with `locale XX`.
 
 ## How It Works
 
-1. **Analyze** — `analyze-usage.js` streams each session's JSONL transcript (Claude Code saves every conversation turn as a `.jsonl` file under `projects/` in each config folder: `~/.claude`, `$CLAUDE_CONFIG_DIR`, and any listed in `SUPER_TOKEN_SAVER_CONFIG_DIRS`; Codex rollouts under `$CODEX_HOME/sessions`), extracts token counts per model, assigns 5-hour windows, and caches results as JSON + timeline CSV. A request copied into a resumed or forked session is counted once.
+1. **Analyze** — `analyze-usage.js` streams each session's JSONL transcript from the [shared account roots](../../scripts/lib/transcript-roots.js) (active folder, defaults, additional folders and both vmux layouts, including archived Codex sessions), extracts token counts per model, assigns 5-hour windows, and caches results as JSON + timeline CSV. A request copied into a resumed or forked session is counted once.
 2. **AI Insights** — An LLM subagent reads the aggregated data and writes cost analysis, work pattern observations, and actionable tips
 3. **Build** — `build-report.js` injects report data, AI analysis, and locale translations into the HTML template
 4. **Open** — The self-contained HTML file opens in your default browser

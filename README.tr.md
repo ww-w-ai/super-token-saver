@@ -2,7 +2,7 @@
 
 **Token'larınızın nereye gittiğini bulmak için CC'nin kaynak kodunu gerçekten okuyan ve bunu otomatik olarak düzelten tek Claude Code eklentisi. Daha az harcayın, daha uzun süre kodlayın.**
 
-> Ölçülen sonuç: Gerçek bir $326/gün iş yükünde **%45 maliyet azalması** → $180/gün. Tek bir kurulumda, sıfır yapılandırmayla otomatik SubTask devri, sıfır maliyetli context geri yükleme, eksiksiz bir analitik panosu ve cache süre sonuna karşı bir koruma.
+> Ölçülen sonuç: Gerçek bir $326/gün iş yükünde **%45 maliyet azalması** → $180/gün. Tek bir kurulumda, sıfır yapılandırmayla otomatik SubTask devri, eksiksiz bir analitik panosu ve cache süre sonuna karşı bir koruma.
 
 **Max Plan ($200/ay)** ve **API kullandıkça öde** ile çalışır. Aynı eklenti, aynı özellikler. Her kullanıcı için daha güçlü — özellikle her token gerçek para olduğunda.
 
@@ -14,8 +14,8 @@
 | ------- | ------------ | ------ |
 | 🧠 Session Architect | Ağır işleri SubTask'lara otomatik devreder (%37,5 daha ucuz cache) | Context küçük kalır, maliyetler düşer |
 | 🪶 Concise Mode | Yanıt dolgusunu keser, özü korur | Yanıt başına daha az output token |
-| 🔄 /s-continue | /compact'ın yerini alır — sıfır LLM çağrısı, sıfır maliyet, sıfır bilgi kaybı, üstelik artık **Codex** oturumlarını da geri yüklüyor | İki araçta birden ücretsiz context geri yükleme |
-| 🤝 /s-compact | /s-continue'nun otomatik yüklediği bir oturum devir notu yazar — transcript'in kaybettiği sub-agent bulgularını ve araç çıktılarını yakalar | Bir sonraki oturum gizli context ile de devam eder |
+| 🔄 /s-continue | Metin çıkarılırken özet istenmez. Geri yüklenen metin bağlamda yer kaplar. | Claude Code · Codex |
+| 🤝 /s-compact | Önceki devri, konuşmayı ve önemli araç sonuçlarını birleştirir. Kaydetme adımlarını bekleyen işlere eklemez. | `/s-compact` → `/s-continue last` |
 | 📊 Status Line | Gerçek zamanlı maliyet, context boyutu, hız sınırı — 50ms altında | Sorunları size mal olmadan önce görün |
 | 📈 /usage-view | Yapay zeka destekli analizle etkileşimli HTML panosu | Tek tıklamayla eksiksiz maliyet analizi |
 | ✂️ /setup-git-lite | CC'nin her oturuma eklediği 2.200 gizli token'ı kaldırır | Yalnızca git talimatlarından ayda ~$48 tasarruf |
@@ -66,7 +66,9 @@ CC'nin yerleşik git talimatlarından 2.200 gizli token kırpmak için ([ayrınt
 
 ## 🗜️ super-compact · Claude Code & Codex
 
-İki ana makine de kendi sıkıştırma sınırına yaklaşırken aynı kuralla özet hazırlar. Önceki sıkıştırmadan bu yana tarihli geçmiş, mevcut ve bütçeye sığıyorsa en az beş konuşmayı yeniden eskiye içerir. Özetin kapsamadığı mesajlar ve araç sonuçları korunur; hazırlanan özet bir kez kullanılır. Codex kendi özetini de tutar; hazırlık yoksa bu özet, son %5'in birebir metni ve geçmiş kullanılır.
+Eklenti özeti arka planda hazırlar ve beklemez. Uygulama duraklayabilir. Yer daralırsa satır numaraları atlanan metni gösterir.
+
+İki ana makine de kendi sıkıştırma sınırına yaklaşırken aynı kuralla özet hazırlar. Son sıkıştırmadan sonraki konuşma korunur. Beşten az mesajınız varsa eski alıntılarla yalnızca beşe tamamlanır. Özetin kapsamadığı mesajlar ve araç sonuçları korunur; hazırlanan özet bir kez kullanılır. Codex kendi özetini de tutar; hazırlık yoksa bu özet, son %5'in birebir metni ve geçmiş kullanılır.
 
 ---
 
@@ -109,66 +111,35 @@ Bir kez kurun, her yerde uygulanır.
 
 ## 🔄 Özellik 2: /s-continue — Context Geri Yükleme
 
-**`/compact`'ın yerini alır. Sıfır LLM çağrısı. Sıfır token maliyeti. Sıfır bilgi kaybı.**
+`/s-continue last` son tamamlanan konuşma bölümünü getirir. Eski bölümleri veya başlangıç saatini seçin. Beşten az mesajınız varsa eksikler önceki bölümlerden alınır. Devir notu yalnızca onu yazan oturum hemen önceki oturumsa geçerlidir.
 
-`/compact`, tüm context'inizi (~1M token) LLM'ye göndererek %3,3'lük bir özette sıkıştırır. Cache sona ermişse, bu tek başına tam bir yeniden önbelleklemeyi tetikler. Bilgi kaybı kaçınılmazdır.
+Özet ve mesajlarınızın tamamı geri yüklenir. Her turda ilk ve son yanıt ile aradaki en az üç dolu satır içeren yanıtlar eksiksiz korunur. · Önceki mesajların başı **200 / 100** · `L{n}`
 
-`/s-continue` tamamen farklı bir yaklaşım benimsemektedir. Önceki oturum transkriptini ön işler ve doğrudan yükler. LLM çağrısı yok. Maliyet yok. Mesajlarınız ve Claude'un yanıtları kelimesi kelimesine geri gelir; araç çağrıları ve sonuçları dışarıda kalır. Bir geri yükleme yaklaşık 100K token alır: konuşma daha uzunsa en eski mesajların yalnızca başı kalır, onlardan da eskiler çıkarılır. Geri yüklenen her mesaj, orijinal transkriptteki satır numarasını gösteren `L{n}` işaretini taşır.
+`/s-continue last --span 2,4` · `/s-continue last --since 09:30`
 
-|                         | /compact                          | /s-continue                        |
-| ----------------------- | --------------------------------- | -------------------------------- |
-| Nasıl çalışır           | Özet için tüm context'i LLM'ye gönderir | Transkripti ön işler, doğrudan okur |
-| LLM çağrıları           | Gerekli (genellikle 100K+ token)  | 0                                |
-| Token maliyeti          | Yüksek                            | 0                                |
-| Bilgi kaybı             | Evet (%3,3 özet)                  | Yok (orijinal korunur)           |
-| İşleme hızı             | Onlarca saniye                    | < 1 sn (60MB+ dosyalar dahil)    |
-| Cache sona erdiğinde    | Üstüne tam yeniden önbellekleme maliyeti | Etki yok                    |
-| Çok oturumlu geri yükleme | Mümkün değil                    | Desteklenir                      |
-
-Kullanım: `/clear` ardından `/s-continue`. Önceki oturumların listesini göreceksiniz. Geri yüklemek için birini seçin. Hızlı kurtarma için: `/s-continue last`.
-
-**Sonuç:** Önceki çalışmaya sıfır maliyetle devam edin. Bilgi kaybı yok. 60MB+ transkriptleri 1 saniyenin altında işler.
-
----
-### 🤝 Eşi: `/s-compact` — gizli katmanı devret
-
-`/s-continue` transkripti geri yükler — siz ve Claude'un söylediklerini. Ama bir çalışma oturumunun en yararlı bilgisi genellikle o diyaloğun DIŞINDA yaşar: bir sub-agent'ın bulduğu bir şey (transkripti geri yüklemenin asla yüklemediği ayrı bir dosyadır), araç çıktısındaki belirleyici bir sayı (bir test sayısı, bir benchmark), ya da süreçten çıkarılan bir ders ("headless'ta tekrar üretilemedi ← sorun koddan değil build'den kaynaklanıyordu").
-
-Bir oturumun sonunda `/s-compact` çalıştırın; tam olarak bu gizli katmanı damıtıp `~/.claude/super-token-saver-data/<project>/handoff.md` içine kaydedilen bir devir notuna dönüştürür. Bir sonraki oturumda, `/s-continue` bunu geri yüklenen transkriptin üzerine otomatik olarak yükler — yapıştırmaya gerek yok.
-
-|                     | Tek başına `/s-continue`        | `/s-compact` + `/s-continue` (ikili)            |
-| Kurtardığı          | Transkript (söylenenler)         | Transkript artı gizli katman                     |
-| Sub-agent bulguları | Kaybolur (ayrı dosyalar)         | Devir notuna damıtılır                            |
-| Araç çıktısı sayılar | Sadece sohbete aktarıldıysa      | Bilinçli olarak çıkarılır                         |
-| Süreç dersleri       | —                                | Çıkmaz sokaklar tekrarlanmasın diye yakalanır     |
-
-İş akışı: Bir oturumu `/s-compact` ile bitirin → bir sonrakini `/s-continue` ile başlatın.
-
-
-### 🔀 İki araç, tek geçmiş — Codex oturumları da burada geri yüklenir
-
-Codex oturumlarını `~/.codex/sessions/` içine yazar; Claude Code kendi oturumlarını `~/.claude/projects/` içine yazar. İkisi de diğerinin dosyalarını okumaz. Bu yüzden Codex'te bütçesi biten bir sprint Claude Code'dan erişilemez oluyordu — tersi de geçerliydi.
-
-`/s-continue` artık ikisini de listeliyor ve geri yüklüyor. Bir Codex rollout'u ikinci bir parser'a teslim edilmiyor — Claude Code'un yazdığı biçime, **girdi satırı başına bir çıktı satırı** olacak şekilde yeniden yazılıyor; böylece aynı pipeline her ikisine de hizmet veriyor ve her `L{n}` işareti hâlâ orijinal Codex dosyasındaki tam olarak aynı satırı gösteriyor. Ölçüldü: 12 MB, 1,540-line bir rollout **0.13 s**'de ön işlemden geçiyor.
-
-|                             | Claude Code oturumu | Codex oturumu |
-| --------------------------- | ---------------------- | --------------- |
-| `/s-continue` tarafından listelenir | Evet | Evet, geçerli projeyle sınırlı |
-| Sıfır LLM maliyetiyle geri yüklenir | Evet | Evet |
-| Orijinale `L{n}` ile atlama | Evet | Evet — satır numaraları rollout'un kendisine ait |
-| Context kaybı (`#0`) sonrası geri yükleme | `/compact`, otomatik compact | Codex sıkıştırması ve thread geri alma |
-| `/s-compact` devir notu | Proje başına paylaşılır — birinde yazın, diğerinde yükleyin |
+Metin çıkarılırken özet istenmez. Geri yüklenen metin bağlamda yer kaplar.
 
 ```
-/s-continue codex                    only Codex sessions
-/s-continue codex : rust migration   the turns matching a topic, restored in full
+/s-continue
+/s-continue last
+/s-continue codex
+/s-continue codex : rust migration
 ```
 
-Doğru bir listeyle inandırıcı görünen yanlış bir liste arasındaki farkı yaratan iki ayrıntı var: Codex'te `session_id`, tetiklenen bir sub-agent'ın devraldığı **thread** id'sidir; bu yüzden oturumlar `payload.id` üzerinden anahtarlanır ve sub-agent rollout'ları, Claude Code'un kendi alt görev transkriptlerini zaten filtrelediği yöntemle elenir. `<codex_internal_context source="goal">` ise sistem tarafından eklenir; bu yüzden geri yüklenen context'te kalır ama sizin yazdığınız bir tur olarak asla sayılmaz.
+### `/s-compact` → `/s-continue last`
 
-Eklenti Codex'e de kuruluyor — bkz. **[README-CODEX.md](./README-CODEX.md)**
-([한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)).
-`usage-view` şimdilik yalnızca Claude Code'da. `report-limit` artık Codex limit pencerelerini de raporluyor; `setup-statusline` yalnızca Claude Code'da kalmaya devam ediyor.
+Önceki devri, konuşmayı ve önemli araç sonuçlarını birleştirir. Kaydetme adımlarını bekleyen işlere eklemez.
+
+`~/.claude/super-token-saver-data/<project>/handoff.md`
+
+### Claude Code ↔ Codex
+
+Proje önce etkin hesapta, ardından varsayılan klasörde, ek klasörlerde ve her iki vmux dizin yapısında aranır. Her klasör bir kez okunur. Son devir kaydında kimliği yer alan oturum arka planda çalışmış olsa da listede görünür.
+
+`CLAUDE_CONFIG_DIR` · `CODEX_HOME` · `SUPER_TOKEN_SAVER_CONFIG_DIRS`
+
+[README-CODEX.md](./README-CODEX.md) · [한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)
+
 ---
 
 ## 📊 Özellik 3: Canlı Durum Çubuğu
@@ -240,7 +211,6 @@ Gerçek prompt metnini, token sayısını ve tam maliyet dökümünü (Input/Out
 ![Saatlik kullanım takvimi ısı haritası](docs/images/usage-view-calendar.png)
 
 **O penceredeki oturumların ayrıntılarını açmak için herhangi bir hücreye tıklayın.** O zaman dilimindeki her oturum, maliyet, mesaj sayısı, token dökümü ve her konuşmadan gerçek ilk/son mesajlarla birlikte. En fazla token yakan belirli alışverişleri görmek için "Top Token Conversations"ı genişletin — her giriş prompt metnini, maliyet uyarı etiketlerini ve optimizasyon ipuçlarını gösterir:
-
 
 **Yapay zeka destekli analiz (isteğe bağlı).** `/usage-view`'ı `--no-ai` olmadan çalıştırdığınızda, bir yapay zeka analisti tüm pano verilerinizi okur — API fiyatlandırma referansı dahil — ve yazılı bir rapor üretir: maliyet sürücüleri, anomaliler, optimizasyon önerileri. OS dilinizde otomatik olarak görüntülenir (23 dil, RTL dahil; grafikler/tablolar her zaman LTR kalır):
 
@@ -405,7 +375,7 @@ The prompt cache has expired. Continuing will resend the full context.
 Cost may increase significantly.
 
 👉 /context — Check current context usage before deciding
-👉 /clear → /s-continue — Reset, then restore previous context (recommended, cheapest)
+👉 /clear → /s-continue — Reset, then restore previous context
 👉 Re-send — Continue as-is (full re-cache cost incurred)
 ```
 
@@ -461,7 +431,7 @@ Ağır çalışma SubTask'lara devredilir. Main yalnızca tasarım/kararları y�
 | ----------- | -------------------------------------------- | --------------------------- | ---------------------------------- |
 | Sabah 3s    | Kodlama (Main: tasarım, SubTask: uygulama)   | Main 100K → 300K (ort 200K) | 900 çağrı × 200K × ＄0.50/M = ＄90 |
 | Öğle/top.   | 2 saat uzakta                                | —                           | —                                  |
-| Dönüş       | ⚡ Token Guardian (block modu) → /clear + /s-continue | —                        | ＄0 (LLM çağrısı yok)              |
+| Dönüş       | ⚡ Token Guardian (block modu) → /clear + /s-continue | — | Metin çıkarılırken özet istenmez. Geri yüklenen metin bağlamda yer kaplar. |
 | Öğleden sonra 3s | Kodlama devam eder                      | Main 100K → 300K (ort 200K) | 900 çağrı × 200K × ＄0.50/M = ＄90 |
 |             | Toplam                                       |                             | ~＄180                              |
 
@@ -492,7 +462,7 @@ Ağır çalışma SubTask'lara devredilir. Main yalnızca tasarım/kararları y�
     │
 [Oturum yeniden başlatma]
     │
-    └─ /s-continue → Önceki context'i sıfır maliyetle geri yükler (LLM çağrısı yok)
+    └─ /s-continue → Metin çıkarılırken özet istenmez. Geri yüklenen metin bağlamda yer kaplar.
 ```
 
 ---
@@ -567,7 +537,7 @@ git-lite etkinse, eklenti oturum başına ~1.920 token **tasarruf eder** (2.200'
 
 - **CLAUDE.md'yi kısa tutun.** Her API çağrısında system prompt'a yüklenir. Her satır para harcar.
 - **Ağır işleri SubTask'lara devredin.** Kod üretimi, çoklu dosya düzenlemeleri, test çalıştırmaları Main'e ait değil. SubTask'ların daha küçük context ve daha ucuz cache katmanı vardır.
-- **1+ saat uzaktaysanız?** `/clear` → dönün → `/s-continue`. Context $0 ile geri yüklendi.
+- `/clear` → `/s-continue` · Metin çıkarılırken özet istenmez. Geri yüklenen metin bağlamda yer kaplar.
 - **[5H] %70'in üzerinde (🟡)?** Yavaşlayın. Hafif inceleme görevlerine geçin veya Main'in API çağrısı sayısını azaltmak için SubTask devrini artırın.
 - **Yan sorular için `/btw` kullanın.** Konuşma geçmişine girmez, bu yüzden context'iniz kısa kalır.
 
@@ -575,7 +545,7 @@ git-lite etkinse, eklenti oturum başına ~1.920 token **tasarruf eder** (2.200'
 
 Yukarıdakilerin hepsi geçerlidir, artı bu API'ye özgü öncelikler:
 
-- **[CTX]'i hız göstergesi gibi izleyin.** Hiçbir hız sınırı sizi durdurmaz — ancak 500K+'da context, her API çağrısının olması gerekenden 2-3 kat daha fazlaya mal olduğu anlamına gelir. `/clear` → `/s-continue` ücretsizdir ve maliyet çarpanınızı taban çizgisine sıfırlar.
+- **[CTX]'i hız göstergesi gibi izleyin.** Hiçbir hız sınırı sizi durdurmaz — ancak 500K+'da context, her API çağrısının olması gerekenden 2-3 kat daha fazlaya mal olduğu anlamına gelir.
 - **Haftalık `/usage-view` çalıştırın.** Max Plan kullanıcıları hız sınırına çarptıklarında doğal bir "ah" anına sahiptir. Siz değil — maliyetler sessizce tırmanır. Pano erken uyarı sisteminizdir.
 - **Zihinsel bir günlük bütçe belirleyin.** Bir tavan olmadan, $200'lük günler fark edilmeden gerçekleşir. Durum çubuğunun RUN göstergesi tur başına maliyeti görünür kılar. Tek bir tur $1'ı (🔴) aşarsa, context'iniz çok büyüktür.
 

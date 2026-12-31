@@ -139,6 +139,21 @@ for (const { matcher, command } of commands) {
   }
 }
 
+// An account's plugin cache can be under Application Support. A fail-open
+// command can exit successfully while silently skipping the entire hook.
+const spaced = path.join(emptyPluginRoot, "Application Support", "account one");
+fs.mkdirSync(path.join(spaced, "hooks"), { recursive: true });
+for (const entry of [...sessionStartEntries, ...registry.hooks.UserPromptSubmit]) {
+  for (const { command } of entry.hooks) {
+    const name = command.match(/\/hooks\/([\w.-]+)/)?.[1];
+    if (!name) continue;
+    fs.writeFileSync(path.join(spaced, "hooks", name), name.endsWith(".md") ? "__PLUGIN_ROOT__" :
+      '#!/bin/sh\nprintf "%s" "$CLAUDE_PLUGIN_ROOT"\n', { mode: 0o700 });
+    const result = run(command, { CLAUDE_PLUGIN_ROOT: spaced }, stdinFor(entry.matcher));
+    check(name + " actually runs from a spaced account path", result.stdout.trim() === spaced);
+  }
+}
+
 fs.rmSync(emptyPluginRoot, { recursive: true, force: true });
 
 console.log(`\n${failures === 0 ? "ALL PASS" : `${failures} FAILURE(S)`}`);

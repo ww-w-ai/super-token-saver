@@ -4,9 +4,11 @@
 
 > Your last session ran out of budget mid-sprint. Everything it learned is still on disk — in a file no tool will read for you.
 
-Codex writes every session to `~/.codex/sessions/`. Claude Code writes every session to `~/.claude/projects/`. Neither tool reads the other's, and the usual way back — asking the model to summarize what happened — costs a full context window before you have typed a single instruction.
+The plugin searches for this project in the active account first, then the default folder, extra folders and both vmux layouts. Aliases of the same folder count once. The picker includes a background session when it wrote the stamped project handoff.
 
-**This plugin reads the transcripts instead.** `/s-continue` restores a prior session from either tool by parsing its JSONL directly: no summarization call, no token spend, and every restored turn carries a `L{n}` marker that addresses the exact line of the original rollout, so you can pull the full text of anything that was truncated.
+`CLAUDE_CONFIG_DIR` · `CODEX_HOME` · `SUPER_TOKEN_SAVER_CONFIG_DIRS`
+
+`/s-continue` extracts dialogue without a summarization call. Restored text uses context. Each `L{n}` points to the original transcript.
 
 ## What you get
 
@@ -17,13 +19,15 @@ Codex writes every session to `~/.codex/sessions/`. Claude Code writes every ses
 | `usage-view` | See where your Codex usage went: an interactive HTML dashboard with an AI analysis, built from your rollouts. |
 | `report-limit` | Share your Codex limit data: each limit window Codex reports, paired with the tokens you spent in it, as a pre-filled GitHub Discussion. |
 
-The handoff is stored per project, not per tool. End a sprint in Codex, pick it up in Claude Code, and the file is already there. Go back the other way and it still is. No other plugin restores both tools' history, so when one side runs out of budget the other picks up from the same line.
+`/s-compact` → `/s-continue last`
+
+Combine the last handoff, dialogue and key tool findings into a project handoff.
 
 ## Why it fits Codex
 
-- **Codex compaction is understood, not ignored.** A rollout that hit auto-compact is restored from its pre-compaction content — the part that is no longer in the model's head — instead of re-reading what it already knows.
-- **Subagent rollouts are filtered out.** In Codex a spawned subagent inherits its parent's `session_id`, so three files can claim one id. Sessions are keyed on `payload.id` and only the ones you actually typed in appear in the list.
-- **Goal-control prompts do not masquerade as your instructions.** `<codex_internal_context source="goal">` is machine-injected; it is kept in the restored context but never counted as a turn you wrote.
+- `/s-continue last` restores the last completed span of the running session or the last span of a past session. Choose older spans or a start time. If there are fewer than five user turns, earlier excerpts fill the gap. A handoff must match the selected span and its author.
+- **Subagent rollouts are excluded.** Sessions use `payload.id`.
+- The restore includes the compact result and your full messages. Each turn keeps the first and last replies and other replies with at least three nonblank lines. A count and line range mark shorter replies. Earlier excerpts show up to 200 characters of your message and 100 of the reply. Use `L{n}` to find the original.
 - **One parser, both tools.** A Codex rollout is rewritten into the shape Claude Code writes, one output line per input line, so the same code path serves both and line numbers still point at your original file.
 - **Host-specific hooks.** Codex receives Codex-native session guidance and compact restoration without running Claude Code's prompt-cache, statusline, or git-context hooks.
 - **No install step.** Node only — no npm dependencies, no build.
@@ -68,13 +72,15 @@ codex plugin marketplace upgrade ww-w-ai
 
 ## Restored after compaction, without being asked
 
-Both Claude Code and Codex prepare a summary under the same rule as each approaches its own compaction limit. The dated history covers exchanges since the previous compaction, reaching back at least five when available within budget, newest first. Messages and tool results outside the summary remain intact; a prepared summary is used once.
+Both Claude Code and Codex prepare a summary under the same rule as each approaches its own compaction limit. Automatic compaction keeps the dialogue since the previous compaction. Only when you sent fewer than five messages does it add older excerpts to reach five. Uncovered messages and tool results stay intact unless they would overflow the session. Omissions point to the original lines. Each prepared summary is used once.
+
+**Codex can still pause for its own compaction.** The plugin never waits for the background writer. Codex can wait for its own summary even when it starts asynchronously. When a summary is late, the continuation and the next summary request include the last complete summary and directions to the original transcript.
 
 Codex keeps its native summary too. If preparation is unavailable, it uses the native summary, the last 5% verbatim and the history. The full session record remains on disk.
 
-`/s-continue` brings back your messages and the model's replies word for word, without the tool calls.
-One restore holds about 100K tokens: in a longer conversation the oldest messages keep only their
-start, and still older ones are left out. `L{n}` leads to the original of each.
+`/s-continue last` · `/s-continue codex` · `/s-continue 1 --span 2`
+
+`/s-continue last --span 2,4` · `/s-continue last --since 09:30`
 
 `CODEX_HOME` is honoured if you keep Codex state somewhere other than `~/.codex`.
 
@@ -88,8 +94,8 @@ The skill names are the same on both hosts, so a command you learn in one works 
 
 Apache-2.0. See [LICENSE](./LICENSE).
 
-## Antigravity · 3.11.0
+## Antigravity · 3.11.1
 
 Includes s-compact, s-continue, usage-view and report-limit for Claude Code and Codex data. No native Antigravity transcript parser, hooks or status-line installer.
 
-[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.11.0/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)
+[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.11.1/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)

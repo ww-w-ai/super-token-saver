@@ -43,8 +43,7 @@ output line per input line**, and everything downstream runs unchanged.
 - **Never read a whole Codex rollout into one string.** A rollout can pass V8's max string length
   (~512 MB) and the throw stops usage-view and restoration alike. Use
   `forEachLine()` in `codex-transcript.js`; its chunk-boundary cases are in the adapter test.
-- **The Claude path is byte-identical** and must stay so; `preprocess.js` only changes its footer
-  when `--original` is passed. Verify by diffing against `git show main:scripts/preprocess.js`.
+- Keep Claude transcript rows byte-identical. The footer points to the exact source path printed above it, including custom accounts.
 
 ### One repo, two hosts
 
@@ -62,9 +61,8 @@ Three manifests, **one version between them**:
 | `manifest.json` | Codex marketplace listing |
 
 The hook registries are host-specific. Claude Code auto-discovers `hooks/hooks.json`, which keeps
-the prompt-cache, statusline, git-context, architecture, super-compact (watch, `PreCompact` wait,
-mod) and compact-restoration hooks. Codex's manifest points to `hooks/hooks-codex.json`, which
-injects `session-architecture-codex.md` and keeps the super-compact watch, the `PreCompact` wait and
+the prompt-cache, statusline, git-context, architecture, super-compact (watch and mod) and compact-restoration hooks. Codex's manifest points to `hooks/hooks-codex.json`, which
+injects `session-architecture-codex.md` and keeps the super-compact watch and
 compact restoration, without loading the three Claude Code-only hook contracts. A super-compact
 hook added to one registry goes into the other in the same change, or it silently never runs there.
 
@@ -76,18 +74,17 @@ is the only event that carries injected context on both hosts — Codex's `PostC
 outcome with no context field, Claude Code's is absent from the union — so neither host may be
 moved to `PostCompact`.
 
-**What comes back, in `/s-continue` and in the hook restore.** What the person saw (their messages, the
-assistant's texts to them) comes back whole; tool steps are left out; over the room the oldest messages
-keep their start, then are left out, and the restore says so. The rule is in `scripts/lib/visible-text.js`,
-its limits ONLY in `scripts/lib/visible-limits.js`. The super-compact mod follows another rule (below),
-because it has a summary: what the summary covers does not come back beside it.
+**Manual and automatic restoration.** Manual restore selects the last finished span here or the
+final span of a previous session. Restore the compact result and whole requests. The shared `dialogue` filter keeps the first and last assistant texts and all others with three or more nonblank lines. Below five user
+turns fill just the gap with 200/100 starts. No total limit. Keep the automatic ledger independent.
+Limits live in `scripts/lib/visible-limits.js`. Gate: `node scripts/test-continue-current.js`.
 What the person typed is decided by `typedText` in `visible-text.js`, for every script.
 A compaction writes the conversation again behind its boundary:
 `copyFilter` there decides which rows are such copies, and no script may have a second rule for it.
 Gate: `node scripts/test-visible-text.js`.
 
 **Two restore paths, two implementations, on purpose.** The user-invoked `/s-continue` is asked for
-and renders the selected sessions from `compact.txt`, about 100,000 tokens at most: `scripts/restore.js`
+and renders the selected sessions from the original numbered rows, one span by default: `scripts/restore.js`
 owns that rendering and nothing else may copy it. There are no restore levels any more; a `--level N` from an
 older habit is accepted and ignored. The after-compact hook is not asked for and must not lose the thread of an autonomous run,
 so it spends tokens: `scripts/restore-ledger.js` keeps a per-session ledger
@@ -110,27 +107,27 @@ dropped. Gate: `node scripts/test-restore-ledger.js`.
 **super-compact prepares the summary before the threshold, on both hosts.** The trigger is a shell hook, not the
 mod: `scripts/precompact-watch.js` (PostToolUse + Stop, registered for both hosts) measures the
 context and, the first time it crosses the arm point, starts `scripts/precompact-prepare.js`
-exactly once (`O_EXCL` marker, up to 3 attempts; one whose process died is started again at once). The
-arm point (`armPoint`) leaves 10% of the threshold or 30,000 tokens, whichever is more, and never lies
-under half of the threshold: 330,300 for 367,000. Claude Code is measured the way the engine's
+once per segment, with one replacement for a dead, failed, expired or rejected generation.
+The lead is the greater of 10% and 30,000 tokens. Growth of half that lead in the past
+120 seconds raises it to the greater of 18% and 40,000. Never arm below half the threshold. Claude Code is measured the way the engine's
 auto-compact check does; Codex by the usage its rollout reports against the point of
 `scripts/lib/codex-limit.js`.
 prepare forks the session (`claude -p --resume … --fork-session`; Codex `codex exec … fork <id>`,
 exec options BEFORE `fork` or they are refused) and writes
 `~/.claude/super-token-saver-data/.super-compact/<sid>.prepared.json`
-(`{status, summary, lastSeen, coveredLine, pid}`). `coveredLine` is the transcript's line count when
+(`{status, summary, coveredLine, pid}`). `coveredLine` is the transcript's line count when
 the fork began — every later line is newer than the summary. **The summary instruction lives ONLY in
 `scripts/super-compact-prompt.txt`**, read by prepare and by the mod.
 
 - **The threshold comes from the engine.** The mod writes it to `.super-compact/<sid>.engine.json` at the
   start of a turn whenever it moved: it does within a session (`/autocompact`, a setting, the model), and
-  a summary made for the old point is then made again (`clearUsed`). The settings files cannot give it for sure: the engine may take the window from a
+  an early summary may spend the segment’s one replacement (`clearUsed`). The settings files cannot give it for sure: the engine may take the window from a
   server-side setting. The watcher's own calculation, from the settings of the running environment
   (`scripts/lib/host-paths.js`: `CLAUDE_CONFIG_DIR`, project, managed), is for hosts without the mod.
 - **The transcript path comes from the hook, never from `~/.claude/projects`.** The watcher records the
   path its hook was given in `<sid>.seen.json` and `scripts/transcript-lines.js` reads it, else every
   root of `lib/transcript-roots.js`. Looking under `~/.claude` alone gave a session of another config dir
-  no line pointers, which would force immediate summarization.
+  no line pointers and no way to verify summary coverage.
 - **A marker is cleared by a compaction, never by the size of the context.** A used marker, one older than
   the newest boundary, one made from another transcript and one made for another threshold are removed. The old rule, "under half of the
   threshold", kept a used marker when much of the conversation came back, and nothing was prepared.
@@ -143,23 +140,23 @@ the fork began — every later line is newer than the summary. **The summary ins
   conversation over 200K tokens (`CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`) quiet for about 54 minutes is
   compacted before its one-hour cache expires. `"idleCompaction": false` turns it off. The watcher
   skips a boundary that started 45+ minutes after the last user/assistant
-  row. The mod handles it like any other compaction: in the terminal it is `auto` (immediate summary
-  when nothing is prepared); in VS Code and the desktop app it is `precompute`, a result the engine keeps
+  row. The mod handles it like any other compaction: in the terminal it is `auto` (no deferral after 45 quiet minutes); in VS Code and the desktop app it is `precompute`, a result the engine keeps
   and installs later.
 - **A `precompute` is always declined** (`PRECOMPUTE_DECLINED`). The engine installs a kept result without
   calling the mod again, so no handled marker stood there and the after-compact hook restored the whole
   dialogue a second time. Declined, the compaction itself comes to the mod.
-- **Compaction waits for a running preparation.** `scripts/precompact-wait.js` owns when to give up:
-  the marker stops running, its pid is gone, 5 minutes, or the fork's 10-minute timeout since arming.
-  The mod runs it through `$.process.run` (a `$.clock` wait spends the hook's 10 s budget). Without
-  the mod a `PreCompact` hook runs it (`--hook`, timeout 330 s).
+- **Claude Code never waits for a writer.** The mod can return a short skip message while
+  the current writer is alive (under ten minutes), a new message has arrived, and the measured
+  context is at or above the threshold but below the configured window. For any model, leave
+  128,000 output and 64,000 input tokens in the reported model window. Unknown limits,
+  a repeated message or an idle session prevent deferral. There is no refusal count limit.
 
 | | ① CC, mod on | ② Codex | ③ CC before 2.1.287 |
 |---|---|---|---|
 | prepare at the arm point | fork → `prepared.json` | same | same |
-| preparation still running | the mod waits | the `PreCompact` hook waits | as Codex |
-| compaction | the mod: prepared summary; else summarizes then and there; else core untouched | Codex's own summary, encrypted; it keeps the person's newest messages | engine default |
-| after-compact shell hook | handled marker → pointer to `restore.md` only; no marker → full ledger restore | claims a ready summary before restoring the three parts below | claims a ready summary before ledger restore; else the ledger as-is |
+| preparation still running | continue if safe, otherwise switch | continue to native compaction | engine default |
+| compaction | prepared summary or local recovery on auto, immediate summary on explicit requests | Codex's own summary, encrypted; it keeps the person's newest messages | engine default |
+| after-compact shell hook | handled marker → short pointer, detached ledger update. Otherwise restore from the verified range | claims a ready summary before restoring the three parts below | claims a ready summary before ledger restore; else the ledger as-is |
 | machine messages (teammate reports, subagent notices) | their content in the summary; behind its boundary verbatim | same | summary layer when prepared, else re-injected verbatim |
 
 **One set of rules, two adapters.** What stands after a compaction is decided in `scripts/lib/compact-rules.js`
@@ -215,12 +212,11 @@ rows and writes text for the hook. Never write a rule into an adapter. Gate for 
 - **The size** counts from the `token_usage_record` of the last response. `token_count` is written only after
   the results of that response's calls and does not hold them. The rows behind it count by their JSON, but a picture or a sound by `IMAGE_TOKENS`: counting base64 starts preparation too early. On both hosts all that is counted by its JSON goes
   through `jsonTokens`; a new shape that holds base64 is added to `isPicture`, nowhere else.
-- **What cannot be the same without a module:** Codex's own summary stays beside ours and cannot be read; our
-  parts are one developer message of text, not messages.
-- **What differs by choice, not for want of a module:** with no summary ready none is written; Codex's own
-  stands and the dated history and last 5% come back.
+- **Codex may wait for its native compaction.** A veto aborts the turn. Keep both registries free
+  of PreCompact waits. The plugin restores a single developer message at SessionStart.
+  With no prepared summary, Codex’s own summary stands and the dated history and last 5% come back.
 - **The person's newest messages stay in Codex's conversation** (`replacement_history` of the `compacted` row, on
-  disk before the hook runs), so a long live one comes back by its start, marked `(whole above)`.
+  disk before the hook runs). Reserve their space and keep live messages whole.
 - **The after-compact hook uses a summary only for the rollout its marker names.** A session resumed in another
   home writes another file under the same id, and `coveredLine` counts the lines of the first one (as in
   `clearUsed`). For a subagent Codex does not run this hook (`run_pending_session_start_hooks`): its compaction
@@ -235,26 +231,35 @@ as follows.
    The [instruction](scripts/super-compact-prompt.txt) dates quotes and states what remains open.
    The record labels speakers, local times, original lines and the request awaiting a reply.
    Missing transcript metadata is marked unknown.
-2. [Transcript lines](scripts/transcript-lines.js) finds originals across compactions. A partial
-   read skips copies behind every boundary and a short result triggers a full read, which also
-   recovers a fork's only copies. Keep the covered span or five exchanges, whichever is longer.
-   Fit newest first within 20,000 estimated tokens and 10% of the engine threshold. Reserve the
-   summary and live turns first, leaving at least 25% free when possible. Give the count and line
-   range of omitted exchanges when the notice fits. If the newest exchange alone exceeds the
-   budget, shorten its longest messages in the middle and mark the original lines.
+2. [Transcript lines](scripts/transcript-lines.js) finds originals across compactions.
+   The background writer prepares a verified offset and recent exchanges. On a partial read
+   at the switch, restore the available tail without inventing line numbers. Automatic compaction keeps the covered
+   dialogue since the previous boundary using the same filter as explicit restore. Count
+   live requests too. Only below five user turns, fill to five with older excerpts (first
+   200 user and 100 assistant characters). Reserve the host prefix, summary and live turns.
+   Leave the smaller of 13,000 tokens or 10% of the effective threshold free. Only when needed
+   omit whole messages with references, retaining the newest requests first. An oversized live
+   tool result may be replaced by its original line. Both writers use [writer-input](scripts/lib/writer-input.js)
+   and [the same instructions](scripts/super-compact-prompt.txt).
 3. Only messages after the cutoff stay live, including tool results.
 
 Both the mod and the shell restore use [the same claim](scripts/precompact-wait.js). The ready
 marker becomes consumed before either receives its text. A claim at or before the latest boundary or beyond the transcript end
-requires a fresh summary in the mod. Codex restores its native fallback and Claude Code without the mod restores the ledger.
+is rejected. Codex restores its native fallback and Claude Code without the mod restores the ledger.
 
 The boundary is behind the last message known to be covered (`coveredLine`): one whose transcript row is not
 found counts as not covered. It moves back only to the call of a tool result that
 arrived behind it (`verbatimStart`).
-With no prepared summary the boundary is the start of the last 5% of the conversation and the module
-summarizes the rest itself (`$.model.complete` on the session's model; a 400/413 refusal splits the request in two,
-the older half carried as a continuation summary). When that fails too it returns `next(e)`
-untouched and writes no handled marker.
+With no prepared summary the last 5% stays live. Preserve the last complete summary
+separately from the single-use result. Carry its body, queued requests and a lookup
+for work since then into the continuation. The next writer receives the body and
+the pointer, even if the host recorded no continuation. Never infer coverage from
+conversation text or replay a range of old rows. A shell hook with limited space
+saves the full summary before returning its location.
+Explicit commands can still call `$.model.complete` with the user's instructions.
+If rebuilding cannot shrink the context safely, return `next(e)` without a handled marker.
+The background writer saves a complete JSONL offset. The switch reads the suffix or a
+bounded recent window with no guessed line numbers. The local timing logs keep 32 entries.
 
 - **Messages sent while the assistant works are attachments, which the engine leaves out of what it hands
   the mod.** It writes one again by itself only behind the first verbatim message. So a summary written at
@@ -273,26 +278,31 @@ untouched and writes no handled marker.
 - **A prepared summary is used by the version that made it, and by no other**. The
   watcher stamps the plugin's version into the marker (`scripts/lib/plugin-version.js`). One of another
   version, or without a stamp, is neither used nor waited for, by the mod, `precompact-wait.js` and
-  `restore-ledger.js` alike; the watcher makes it again at the arm point, at most 3 times before one
+  `restore-ledger.js` alike; the watcher makes it again at the arm point, at most twice before one
   compaction, or two versions on one session would replace each other's marker at every tool call. A
   compaction that comes first finds no prepared summary. A change of the plugin without a new version keeps
-  the stamp.
+  the stamp. A ready result also needs the current preparation schema and a matching source.
 - **A transcript in which no message is found counts as unreadable** (`readTranscript`): nothing is known
   to be covered then, and the whole conversation would come back beside its summary.
-- **How to read an original is not in the summary**: the after-compact hook injects it with the transcript
-  path (`lookupGuide` in `scripts/restore-ledger.js`, gate `test-restore-ledger.js`).
+- **Include the original transcript guide once in every continuation.** The common
+  `originalGuide` supplies the path or lookup, range and single-line read. When the module
+  handled compaction the shell hook does not repeat it.
 - **Sizes are counted with a measured estimate.** `estimateTokens` in `scripts/lib/compact-rules.js` is ~2.1
   ASCII chars per token and ~1.35 tokens per other char. The ledger has a separate restore budget.
-- **PreCompact hooks do not run when the mod replaces the summary** (the engine runs them inside its
-  own summary step). The mod waits for the prepared summary itself (`takePrepared` →
-  `precompact-wait.js`), so the `PreCompact` entry matters only without the mod.
 
 The mod writes the handled marker `~/.claude/super-token-saver-data/.super-compact/<sid>.json` (the
-after-compact hook consumes it if under 300 s old → pointer only) and persists each compaction's
+after-compact hook consumes it if under 300 s old → pointer only) and persists each accepted
 summary to `<session cache>/super-compact/<n>.md`, which the next session's `/s-continue` loads
 (the latest one with text; section A carries the rest). Gates: `claude plugin test .` (module),
-`node scripts/test-precompact-watch.js` (watch, prepare, wait, Codex), `node scripts/test-host-paths.js` (isolated environments), and the handled-marker and
+`node scripts/test-precompact-watch.js` (watch, prepare, claim, Codex), `node scripts/test-host-paths.js` (isolated environments), and the handled-marker and
 path-③ checks in `scripts/test-restore-ledger.js`.
+
+**Known limits of automatic compaction**
+
+- A session given another session’s transcript may restore that other conversation.
+- Rewriting a transcript in place can leave stale dialogue in the restore.
+- An edited cache that still parses can present altered text as a complete summary.
+- A damaged transcript row can cause a live message between intact rows to disappear at the switch.
 
 Codex agent dispatches and incoming agent envelopes use ledger-only normalized records. They do
 not become user turns in manual restoration or usage reports. Earlier Codex sessions are discovered
@@ -358,7 +368,7 @@ mismatch that no test catches.
 - Hook stderr goes to user; stdout is parsed by CC. Never mix them.
 
 ### preprocess.js and analyze-usage.js parse transcripts independently
-No cross-dependency between these two. Each reads JSONL from `~/.claude/projects/` on its own.
+Both parse JSONL independently. Use [transcript roots](scripts/lib/transcript-roots.js) for discovery. Check the active configuration first, then the default, extra roots and both vmux layouts. Keep explicit paths from hook events. The [emergency lookup](scripts/lib/transcript-lookup.sh) also works without Node.
 
 ### Pricing lives in model-pricing.json
 All model rates (input, cacheCreate5m, cacheCreate1h, cacheRead, output, contextWindow) in `scripts/model-pricing.json`. A model whose price rises with the length of the prompt (Haiku 5.5, over 100,000 tokens) has its higher rates under `longPrompt`; a cost is worked out per request, never from added-up tokens. When a new model appears, add it there from the official price page (`_source`) with a line in `scripts/test-pricing.js` — `pricing.js` auto-resolves aliases and warns on unknown models via stderr.
@@ -380,8 +390,8 @@ Skills have no runtime code — `SKILL.md` files contain the full execution plan
 ### /usage-view runs as background agent
 `/usage-view` launches a background Agent (SubTask) so the user can keep working. The agent runs `analyze-usage.js` → `build-report.js` → opens browser. Agent prompt is in `skills/usage-view/agent-prompt-template.txt`.
 
-### /s-continue restores sessions at zero LLM cost
-Reads preprocessed `compact.txt` directly — no summarization, no token expenditure. Topic matching (`/s-continue : topic`) loads only relevant sessions to save context size. `--current-source` names the host tool so `isCurrent` marks the running session rather than whichever transcript is newest.
+### /s-continue extracts dialogue without summarization
+Reads original rows or line-preserving normalized Codex rows — no summarization call, but the selected text uses context. Topic matching (`/s-continue : topic`) loads only relevant sessions to save context size. `--current-source` and the host session ID identify the transcript so `isCurrent` marks the running session rather than whichever transcript is newest.
 
 ## Key Constants
 
@@ -402,8 +412,7 @@ skills/usage-view/SKILL.md
 skills/s-continue/SKILL.md
   → calls scripts/list-sessions.js   (enumerate sessions, both sources)
     → calls scripts/lib/codex-transcript.js (Codex rollout → CC-shaped JSONL)
-  → calls scripts/preprocess.js      (JSONL → compact.txt)
-  → calls scripts/restore.js         (compact.txt → the restore)
+  → calls scripts/restore.js         (numbered dialogue and matching summaries → the restore)
 
 scripts/lib/visible-limits.js        (the limits of every restore)
   → read by scripts/lib/visible-text.js ← preprocess.js, restore.js, restore-ledger.js, transcript-lines.js
@@ -444,7 +453,7 @@ scripts/test-window-account.js
 
 scripts/test-list-sessions-nonint.js
   → gates list-sessions on both hosts: `claude -p` (entrypoint "sdk-cli") and `codex exec`
-    (session_meta source "exec") runs are left out; the running session is always kept
+    (session_meta source "exec") runs are hidden unless current, stamped as the handoff writer, or explicitly requested with --all
 
 hooks/cache-expiry-check.sh
   → reads CC transcript JSONL directly (last assistant timestamp)

@@ -69,7 +69,7 @@ fs.writeFileSync(path.join(tmp, `${idC}.jsonl`), [
 const out = execFileSync(
   "node",
   [path.join(__dirname, "list-sessions.js"), tmp, "--source", "claude", "--current-source", "claude", "--limit", "10"],
-  { encoding: "utf8" },
+  { encoding: "utf8", env: { ...process.env, CLAUDE_CODE_SESSION_ID: idC } },
 );
 const sessions = JSON.parse(out);
 const byId = Object.fromEntries(sessions.map((s) => [s.id, s]));
@@ -109,7 +109,7 @@ fs.mkdirSync(emptyClaudeDir);
 const codexOut = execFileSync(
   "node",
   [path.join(__dirname, "list-sessions.js"), emptyClaudeDir, "--source", "codex", "--cwd", codexProject, "--current-source", "codex", "--limit", "10"],
-  { encoding: "utf8", env: codexEnv },
+  { encoding: "utf8", env: { ...codexEnv, CODEX_THREAD_ID: cxC } },
 );
 const codexSessions = JSON.parse(codexOut);
 const cxById = Object.fromEntries(codexSessions.map((s) => [s.id, s]));

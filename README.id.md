@@ -2,7 +2,7 @@
 
 **Satu-satunya plugin Claude Code yang benar-benar membaca kode sumber CC untuk menemukan ke mana token Anda pergi — dan memperbaikinya secara otomatis. Keluarkan lebih sedikit, bekerja lebih lama.**
 
-> Hasil terukur: **pengurangan biaya 45%** pada beban kerja nyata $326/hari → $180/hari. Delegasi SubTask otomatis, pemulihan konteks tanpa biaya, dasbor analitik lengkap, dan guard untuk kedaluwarsa cache — dalam satu instalasi, tanpa konfigurasi.
+> Hasil terukur: **pengurangan biaya 45%** pada beban kerja nyata $326/hari → $180/hari. Delegasi SubTask otomatis, dasbor analitik lengkap, dan guard untuk kedaluwarsa cache — dalam satu instalasi, tanpa konfigurasi.
 
 Bekerja dengan **Max Plan ($200/bln)** dan **API bayar-per-penggunaan**. Plugin yang sama, fitur yang sama. Lebih kuat untuk setiap pengguna — terutama saat setiap token adalah uang nyata.
 
@@ -14,8 +14,8 @@ Bekerja dengan **Max Plan ($200/bln)** dan **API bayar-per-penggunaan**. Plugin 
 | ----- | ------------ | ------ |
 | 🧠 Session Architect | Mendelegasikan pekerjaan berat ke SubTasks secara otomatis (cache 37,5% lebih murah) | Konteks tetap kecil, biaya turun |
 | 🪶 Concise Mode | Memangkas padding respons, mempertahankan substansi | Lebih sedikit token output per respons |
-| 🔄 /s-continue | Menggantikan /compact — nol panggilan LLM, nol biaya, nol kehilangan informasi, dan kini juga memulihkan sesi **Codex** | Pemulihan konteks gratis di kedua tool |
-| 🤝 /s-compact | Menulis serah terima sesi yang otomatis dimuat /s-continue — menangkap temuan sub-agent & hasil tool yang hilang dari transcript | Sesi berikutnya juga resume dengan konteks tersembunyi |
+| 🔄 /s-continue | Ekstraksi tidak meminta ringkasan. Teks yang dipulihkan memakai konteks. | Claude Code · Codex |
+| 🤝 /s-compact | Menggabungkan serah terima sebelumnya, dialog dan hasil alat yang penting. Langkah penyimpanan tidak dicatat sebagai tugas tertunda. | `/s-compact` → `/s-continue last` |
 | 📊 Status Line | Biaya real-time, ukuran konteks, batas rate — di bawah 50ms | Lihat masalah sebelum menguras kantong |
 | 📈 /usage-view | Dasbor HTML interaktif dengan analisis bertenaga AI | Forensik biaya lengkap dalam satu klik |
 | ✂️ /setup-git-lite | Menghapus 2.200 token tersembunyi yang CC suntikkan setiap sesi | ~$48/bln hemat dari instruksi git saja |
@@ -66,7 +66,9 @@ Untuk memangkas 2.200 token tersembunyi dari instruksi git bawaan CC ([detail](#
 
 ## 🗜️ super-compact · Claude Code & Codex
 
-Kedua host menyiapkan ringkasan dengan aturan yang sama mendekati batas compaction masing-masing. Riwayat bertanggal sejak compaction sebelumnya mencakup setidaknya lima pertukaran jika tersedia dalam anggaran, yang terbaru lebih dahulu. Pesan dan hasil tool di luar ringkasan tetap ada; ringkasan siap dipakai sekali. Codex mempertahankan ringkasannya sendiri; jika persiapan tidak tersedia, ringkasan itu, 5% terakhir secara verbatim, dan riwayat digunakan.
+Plugin menyiapkan ringkasan di latar belakang tanpa menunggunya. Aplikasi dapat berhenti sejenak. Saat ruang terbatas, nomor baris menunjukkan bagian yang dilewati.
+
+Kedua host menyiapkan ringkasan dengan aturan yang sama mendekati batas compaction masing-masing. Percakapan sejak pemadatan terakhir disimpan. Jika pesan Anda kurang dari lima, kutipan lama ditambahkan hanya sampai lima. Pesan dan hasil tool di luar ringkasan tetap ada; ringkasan siap dipakai sekali. Codex mempertahankan ringkasannya sendiri; jika persiapan tidak tersedia, ringkasan itu, 5% terakhir secara verbatim, dan riwayat digunakan.
 
 ---
 
@@ -109,63 +111,34 @@ Instal sekali, berlaku di mana saja.
 
 ## 🔄 Fitur 2: /s-continue — Pemulihan Konteks
 
-**Menggantikan `/compact`. Nol panggilan LLM. Nol biaya token. Nol kehilangan informasi.**
+`/s-continue last` memulihkan bagian percakapan terakhir yang selesai. Pilih bagian sebelumnya atau waktu mulai. Jika pesan Anda kurang dari lima, sisanya diambil dari bagian sebelumnya. Catatan serah terima hanya berlaku untuk sesi tepat sebelumnya yang menulisnya.
 
-`/compact` mengirimkan seluruh konteks Anda (~1M token) ke LLM untuk dikompres menjadi ringkasan 3,3%. Jika cache telah kedaluwarsa, itu saja sudah memicu re-cache penuh. Kehilangan informasi tidak terhindarkan.
+Hasil pemadatan dan pesan Anda dipulihkan secara utuh. Setiap giliran memuat jawaban pertama dan terakhir serta jawaban lain dengan setidaknya tiga baris tidak kosong. · Awal pesan sebelumnya **200 / 100** · `L{n}`
 
-`/s-continue` mengambil pendekatan yang sama sekali berbeda. Ini memproses transkrip sesi sebelumnya dan memuatnya langsung. Tidak ada panggilan LLM. Tidak ada biaya. Pesan Anda dan balasan Claude kembali kata demi kata; panggilan tool dan hasilnya tidak disertakan. Satu pemulihan memuat sekitar 100K token: jika percakapan lebih panjang, pesan-pesan terlama hanya menyisakan bagian awalnya, dan yang lebih lama lagi ditinggalkan. Setiap pesan yang dipulihkan membawa `L{n}`, nomor barisnya di transkrip asli.
+`/s-continue last --span 2,4` · `/s-continue last --since 09:30`
 
-|                         | /compact                                    | /s-continue                                   |
-| ----------------------- | ------------------------------------------- | ------------------------------------------- |
-| Cara kerja              | Mengirim konteks penuh ke LLM untuk diringkas | Memproses transkrip, membaca langsung      |
-| Panggilan LLM           | Diperlukan (biasanya 100K+ token)            | 0                                           |
-| Biaya token             | Tinggi                                       | 0                                           |
-| Kehilangan informasi    | Ya (ringkasan 3,3%)                          | Tidak ada (asli dipertahankan)              |
-| Kecepatan pemrosesan    | Puluhan detik                                | < 1 detik (bahkan file 60MB+)               |
-| Saat cache kedaluwarsa  | Biaya re-cache penuh ditambahkan             | Tidak ada dampak                            |
-| Pemulihan multi-sesi    | Tidak mungkin                                | Didukung                                    |
-
-Penggunaan: `/clear` lalu `/s-continue`. Anda akan melihat daftar sesi sebelumnya. Pilih satu untuk dipulihkan. Untuk pemulihan cepat: `/s-continue last`.
-
-**Hasil:** Lanjutkan pekerjaan sebelumnya tanpa biaya. Tidak ada kehilangan informasi. Memproses transkrip 60MB+ dalam kurang dari 1 detik.
-
----
-### 🤝 Pasangannya: `/s-compact` — serah terima lapisan tersembunyi
-
-`/s-continue` memulihkan transkrip — apa yang Anda dan Claude katakan. Tapi pengetahuan paling berguna dari sesi kerja seringkali hidup DI LUAR dialog itu: apa yang ditemukan sub-agent (transkripnya adalah file terpisah yang tidak pernah dimuat oleh pemulihan), angka penting dalam hasil tool (jumlah test, benchmark), atau pelajaran dari proses ("tidak bisa direproduksi headless ← ternyata masalahnya di build, bukan kode").
-
-Jalankan `/s-compact` di akhir sesi dan ia akan menyaring persis lapisan tersembunyi itu menjadi sebuah serah terima, disimpan ke `~/.claude/super-token-saver-data/<project>/handoff.md`. Di sesi berikutnya, `/s-continue` otomatis memuatnya di atas transkrip yang dipulihkan — tanpa perlu menempel manual.
-
-|                     | `/s-continue` sendiri           | `/s-compact` + `/s-continue` (satu paket)       |
-| Memulihkan          | Transkrip (apa yang dikatakan)   | Transkrip plus lapisan tersembunyi               |
-| Temuan sub-agent    | Hilang (file terpisah)           | Disaring ke dalam serah terima                    |
-| Angka hasil tool    | Hanya jika dikutip ke chat       | Diekstrak secara sengaja                          |
-| Pelajaran proses    | —                                | Ditangkap agar jalan buntu tidak diulang          |
-
-Alur kerja: akhiri sesi dengan `/s-compact` → mulai sesi berikutnya dengan `/s-continue`.
-
-### 🔀 Dua tool, satu riwayat — sesi Codex juga dipulihkan di sini
-
-Codex menulis sesinya ke `~/.codex/sessions/`; Claude Code menulis ke `~/.claude/projects/`. Tidak ada tool yang membaca milik tool lain. Jadi sprint yang kehabisan budget di Codex dulu tidak bisa dijangkau dari Claude Code, begitu juga sebaliknya.
-
-`/s-continue` kini mendaftar dan memulihkan keduanya. Rollout Codex tidak diserahkan ke parser kedua — ia ditulis ulang ke bentuk yang ditulis Claude Code, **satu baris output untuk setiap baris input**, sehingga pipeline yang sama melayani keduanya dan setiap penanda `L{n}` tetap menunjuk ke baris persis di file Codex aslinya. Hasil pengukuran: rollout 12 MB dengan 1,540 baris diproses dalam **0.13 s**.
-
-|                        | Sesi Claude Code | Sesi Codex |
-| ---------------------- | ------------------- | ------------- |
-| Terdaftar di `/s-continue` | Ya | Ya, dibatasi pada project saat ini |
-| Dipulihkan tanpa biaya LLM | Ya | Ya |
-| Pencarian `L{n}` ke file asli | Ya | Ya — nomor baris milik rollout itu sendiri |
-| Pemulihan kehilangan konteks (`#0`) | `/compact`, auto-compact | Compaction dan thread rollback milik Codex sendiri |
-| Serah terima `/s-compact` | Dibagikan per project — tulis di satu tool, muat di tool lainnya |
+Ekstraksi tidak meminta ringkasan. Teks yang dipulihkan memakai konteks.
 
 ```
-/s-continue codex                    hanya sesi Codex
-/s-continue codex : rust migration   turn yang cocok dengan sebuah topik, dipulihkan utuh
+/s-continue
+/s-continue last
+/s-continue codex
+/s-continue codex : rust migration
 ```
 
-Dua detail inilah yang membedakan daftar yang benar dari daftar yang tampak benar tapi salah: `session_id` milik Codex sebenarnya adalah id **thread**, yang diwarisi oleh sub-agent mana pun yang di-spawn, sehingga sesi dikunci berdasarkan `payload.id` dan rollout sub-agent disaring dengan cara yang sama seperti transkrip subtask Claude Code sudah disaring. Sementara `<codex_internal_context source="goal">` disisipkan otomatis oleh sistem, sehingga tetap ada di konteks yang dipulihkan tapi tidak pernah dihitung sebagai turn yang Anda ketik.
+### `/s-compact` → `/s-continue last`
 
-Plugin ini juga terpasang di dalam Codex — lihat **[README-CODEX.md](./README-CODEX.md)** ([한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)). `usage-view` untuk saat ini masih khusus Claude Code. `report-limit` kini juga melaporkan limit window Codex; `setup-statusline` masih khusus Claude Code.
+Menggabungkan serah terima sebelumnya, dialog dan hasil alat yang penting. Langkah penyimpanan tidak dicatat sebagai tugas tertunda.
+
+`~/.claude/super-token-saver-data/<project>/handoff.md`
+
+### Claude Code ↔ Codex
+
+Proyek dicari di akun aktif dahulu, lalu di folder bawaan, folder tambahan dan kedua struktur vmux. Tiap folder dibaca sekali. Sesi yang menyimpan serah terima terakhir beserta ID-nya tetap muncul meskipun berjalan di latar belakang.
+
+`CLAUDE_CONFIG_DIR` · `CODEX_HOME` · `SUPER_TOKEN_SAVER_CONFIG_DIRS`
+
+[README-CODEX.md](./README-CODEX.md) · [한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)
 
 ---
 
@@ -238,7 +211,6 @@ Arahkan kursor ke titik manapun untuk melihat teks prompt sebenarnya, jumlah tok
 ![Peta panas kalender penggunaan per jam](docs/images/usage-view-calendar.png)
 
 **Klik sel mana pun untuk menelusuri sesi jendela tersebut.** Setiap sesi dalam slot waktu tersebut, dengan biaya, jumlah pesan, rincian token, dan pesan pertama/terakhir aktual dari setiap percakapan. Perluas "Top Token Conversations" untuk melihat pertukaran spesifik mana yang paling banyak dibakar — setiap entri menampilkan teks prompt, tag peringatan biaya, dan petunjuk optimasi:
-
 
 **Analisis bertenaga AI (opsional).** Saat Anda menjalankan `/usage-view` tanpa `--no-ai`, analis AI membaca seluruh data dasbor Anda — dengan referensi harga API yang sudah tertanam — dan menghasilkan laporan tertulis: pendorong biaya, anomali, rekomendasi optimasi. Ditampilkan dalam bahasa OS Anda secara otomatis (23 bahasa, termasuk RTL; bagan/tabel selalu LTR):
 
@@ -459,7 +431,7 @@ Pekerjaan berat didelegasikan ke SubTasks. Main hanya menangani desain/keputusan
 | ----------- | --------------------------------------------- | --------------------------- | ----------------------------------- |
 | Pagi 3j     | Pengodean (Main: desain, SubTask: implementasi) | Main 100K → 300K (rata-rata 200K) | 900 panggilan × 200K × ＄0.50/M = ＄90 |
 | Makan siang/rapat | Pergi 2 jam                             | —                           | —                                   |
-| Kembali     | ⚡ Token Guardian (mode block) → /clear + /s-continue | —                        | ＄0 (tanpa panggilan LLM)            |
+| Kembali     | ⚡ Token Guardian (mode block) → /clear + /s-continue | — | Ekstraksi tidak meminta ringkasan. Teks yang dipulihkan memakai konteks. |
 | Sore 3j     | Pengodean berlanjut                           | Main 100K → 300K (rata-rata 200K) | 900 panggilan × 200K × ＄0.50/M = ＄90 |
 |             | Total                                         |                             | ~＄180                               |
 
@@ -490,7 +462,7 @@ Pekerjaan berat didelegasikan ke SubTasks. Main hanya menangani desain/keputusan
     │
 [Restart sesi]
     │
-    └─ /s-continue → Memulihkan konteks sebelumnya tanpa biaya (tanpa panggilan LLM)
+    └─ /s-continue → Ekstraksi tidak meminta ringkasan. Teks yang dipulihkan memakai konteks.
 ```
 
 ---
@@ -565,7 +537,7 @@ Jika git-lite diaktifkan, plugin **menghemat** ~1.920 token per sesi (menggantik
 
 - **Jaga CLAUDE.md tetap ramping.** File ini dimuat ke system prompt pada setiap panggilan API. Setiap baris menghabiskan uang.
 - **Delegasikan pekerjaan berat ke SubTasks.** Pembuatan kode, pengeditan multi-file, menjalankan tes tidak termasuk dalam Main. SubTasks memiliki konteks yang lebih kecil dan tingkat cache yang lebih murah.
-- **Pergi 1+ jam?** `/clear` → kembali → `/s-continue`. Konteks dipulihkan seharga $0.
+- `/clear` → `/s-continue` · Ekstraksi tidak meminta ringkasan. Teks yang dipulihkan memakai konteks.
 - **[5H] di atas 70% (🟡)?** Perlambat. Beralih ke tugas tinjauan ringan atau tingkatkan delegasi SubTask untuk mengurangi jumlah panggilan API Main.
 - **Gunakan `/btw` untuk pertanyaan sampingan.** Ini tidak masuk ke riwayat percakapan, sehingga konteks Anda tetap ramping.
 
@@ -573,7 +545,7 @@ Jika git-lite diaktifkan, plugin **menghemat** ~1.920 token per sesi (menggantik
 
 Semua di atas berlaku, ditambah prioritas khusus API ini:
 
-- **Pantau [CTX] seperti speedometer.** Tidak ada batas rate yang akan menghentikan Anda — tetapi konteks di 500K+ berarti setiap panggilan API biayanya 2-3x lebih dari seharusnya. `/clear` → `/s-continue` gratis dan mengatur ulang pengganda biaya Anda ke baseline.
+- **Pantau [CTX] seperti speedometer.** Tidak ada batas rate yang akan menghentikan Anda — tetapi konteks di 500K+ berarti setiap panggilan API biayanya 2-3x lebih dari seharusnya.
 - **Jalankan `/usage-view` setiap minggu.** Pengguna Max Plan memiliki momen "aduh" alami saat mencapai batas rate. Anda tidak — biaya naik diam-diam. Dasbor adalah sistem peringatan dini Anda.
 - **Tetapkan anggaran harian mental.** Tanpa batas, hari $200 terjadi tanpa disadari. Indikator RUN status line membuat biaya per giliran terlihat. Jika satu giliran melewati $1 (🔴), konteks Anda terlalu besar.
 

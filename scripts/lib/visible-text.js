@@ -24,11 +24,18 @@ function textBlocks(content) {
  * Claude Code stores it as a `queued_command` attachment, not as a user record. Notifications and
  * messages of other agents come the same way; they carry another mode, `isMeta` or another origin.
  */
-function queuedText(obj) {
+function ownerText(content, line) {
+  if (!Array.isArray(content) || !line) return textBlocks(content);
+  return textBlocks(content.map(b => b?.type === "image" || b?.type === "input_image"
+    ? { type: "text", text: "[image L" + line + "]" } : b));
+}
+
+function queuedText(obj, line) {
   const a = obj && obj.type === "attachment" ? obj.attachment : undefined;
   if (!a || a.type !== "queued_command" || a.commandMode !== "prompt" || a.isMeta) return null;
   if (a.origin && a.origin.kind !== "human") return null;
-  return textBlocks(a.prompt).trim() || null;
+  const text = ownerText(a.prompt, line).trim();
+  return !text || isNotice(text) ? null : text;
 }
 
 /** How a compaction's summary message opens, core's and the super-compact module's alike. */
@@ -38,10 +45,14 @@ const SUMMARY_HEAD = "This session is being continued from a previous conversati
  * record. It opens the record; a message of the person that only mentions such a tag is theirs.
  */
 const AGENT_MESSAGE = /^\s*(?:Another Claude session sent a message:\s*)?<(?:teammate-message|cross-session-message)\b/;
-const TASK_NOTICE = /^\s*<task-notification>/;
+const TASK_NOTICE = /^\s*<(?:task-notification|hook-output|hook_prompt|subagent_notification|system-notice)\b/;
+function isNotice(text) {
+  return [AGENT_MESSAGE, TASK_NOTICE, HOST_TEXT].some(re => re.test(text)) ||
+    /^\s*\{\s*"type"\s*:\s*"idle_notification"/.test(text) || text.startsWith(SUMMARY_HEAD);
+}
 
 /** Rows Claude Code writes itself as a user's: reminders, local commands, the note of an interrupted turn. */
-const HOST_TEXT = /^\s*(?:<(?:system-reminder|local-command|command-name)|\[Request interrupted)/;
+const HOST_TEXT = /^\s*(?:<(?:system-reminder|local-command|command-name|turn_aborted\b|codex_internal_context\b|bash-std(?:out|err)>)|\[Request interrupted)/;
 
 /**
  * The message a transcript record holds when the person typed it, also while the assistant worked; else
@@ -49,13 +60,14 @@ const HOST_TEXT = /^\s*(?:<(?:system-reminder|local-command|command-name)|\[Requ
  * person called with a slash is theirs (`<command-message>`), a local command (`/login`) is not a message,
  * and neither is a copy a compaction built.
  */
-function typedText(obj) {
+function typedText(obj, line) {
   if (!obj) return null;
-  if (obj.type === "attachment") return queuedText(obj);
-  if (obj.type !== "user" || obj.isMeta || obj.isCompactSummary || !obj.message) return null;
+  if (obj.type === "attachment") return queuedText(obj, line);
+  if (obj.type !== "user" || obj.isMeta || obj.isCompactSummary || obj.message?.isCompactSummary || !obj.message) return null;
   if (obj.origin && obj.origin.kind !== "human") return null;
-  const text = textBlocks(obj.message.content).trim();
-  const isTheirs = text && builtText(text) === null && !text.startsWith(SUMMARY_HEAD) && ![AGENT_MESSAGE, TASK_NOTICE, HOST_TEXT].some((re) => re.test(text));
+  const text = ownerText(obj.message.content, line).trim();
+  // Numbered reads already passed copyFilter. A literal line pointer can be user text.
+  const isTheirs = text && (builtText(text) === null || (line && /^\[L\d+\] /.test(text))) && !isNotice(text);
   return isTheirs && text !== "Tool loaded." ? text : null;
 }
 
@@ -238,7 +250,7 @@ module.exports = {
   fitNewestFirst,
   guard,
   indent,
-  isBoundary,
+  isBoundary, isNotice, ownerText,
   queuedText,
   startOf,
   textBlocks,

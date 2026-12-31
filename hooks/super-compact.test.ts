@@ -115,7 +115,16 @@ test('a summary without its closing line was cut, and the report says so', async
   const report: Record<string, unknown> = {}
   const complete: Complete = async () => answered('## A\nold\n## B\n- work in fli')
 
-  expect(await summarizeMessages(exchanges(3), 'INSTRUCTION', complete, report)).toBe('## A\nold\n## B\n- work in fli')
+  expect(await summarizeMessages(exchanges(3), 'INSTRUCTION', complete, report)).toBe(undefined)
+  expect(report.immediateCut).toBe(true)
+})
+
+test('B3 an incomplete split stops before the newer half can acknowledge it', async () => {
+  const report: Record<string, unknown> = {}
+  let calls = 0
+  const complete: Complete = async () => ++calls === 1 ? refused(400) : answered(calls === 2 ? 'cut' : 'SUMMARY\nLAST SEEN: x')
+  expect(await summarizeMessages(exchanges(8), 'INSTRUCTION', complete, report)).toBe(undefined)
+  expect(calls).toBe(2)
   expect(report.immediateCut).toBe(true)
 })
 

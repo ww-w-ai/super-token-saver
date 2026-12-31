@@ -6,7 +6,7 @@
  * Runs against a synthetic transcript under a throwaway HOME. Pins: the path is resolved from the
  * cwd with every non-alphanumeric char replaced by '-'; a session filed under another project dir
  * is still found; line numbers are 1-based JSONL lines; only rows after the last compaction boundary
- * are printed, so the output of a very long session stays small; what the person typed is marked; the covered span and at least five exchanges come from originals across boundaries; a row without
+ * are printed, so the output of a very long session stays small; what the person typed is marked; history reaches earlier originals across boundaries; a row without
  * text carries its tool id; each assistant content block row stands alone; head is the first 120 chars
  * with whitespace collapsed; a message a person queued comes whole, a queued notification does not; a
  * missing transcript exits 1.
@@ -63,7 +63,7 @@ check("path resolved from the cwd", parsed.path === path.join(projDir, `${SID}.j
 const got = (parsed.rows || []).map((r) => `${r.line}:${r.role}:${r.head}${r.tool ? `#${r.tool}` : ""}${r.typed ? "!typed" : ""}`);
 const want = ["4:user:first question with gaps!typed", "5:user:meta row", "6:assistant:block one", "7:assistant:#t1", "8:user:#t1", `12:assistant:${"x".repeat(120)}`, "13:user:typed while running!typed"];
 check("rows since the last boundary: 1-based lines, what the person typed marked, tool ids, head collapsed and cut to 120", JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
-const sent = JSON.stringify([{ line: 9, text: "typed  while\nit worked" }, { line: 10, text: "with a picture" }]);
+const sent = JSON.stringify([{ line: 9, text: "typed  while\nit worked" }, { line: 10, text: "with a picture\n[image L10]" }]);
 check("messages the person queued come whole; notifications do not", JSON.stringify(parsed.queued) === sent, JSON.stringify(parsed.queued));
 
 // ── the last exchanges ──
@@ -119,7 +119,7 @@ const autonomous = (n) => Array.from({ length: n }, (_, i) => [...compaction(cop
 same("they are found across many compactions without a word of the person", [...old, ...autonomous(7)], ["1:q1=>2:to q1", "3:q2=>4:to q2"]);
 const many = Array.from({ length: 6 }, (_, i) => [person(`n${i}`), text(`m${i}`, `to n${i}`)]).flat();
 const late = exchangesFor([...old, ...autonomous(7), ...many]);
-check("all six exchanges in the current span are kept", late.length === 6 && late[0].includes("n0=>") && late[5].includes("n5=>"), JSON.stringify(late));
+check("six current requests need no earlier ones", late.length === 6 && late[0].includes("n0=>") && late[5].includes("n5=>"), JSON.stringify(late));
 const lateRows = JSON.parse(run([EX_SID, CWD]).out);
 check("the latest boundary and both original timestamps are present", lateRows.boundaryLine === 47 && lateRows.lineCount === old.length + 7 * 7 + many.length &&
   lateRows.exchanges[0].person[0].timestamp === many[0].timestamp && lateRows.exchanges[0].answer.timestamp === many[1].timestamp);
@@ -127,12 +127,12 @@ const beforeLate = JSON.parse(run([EX_SID, CWD, "53"]).out);
 check("new live exchanges do not displace covered ones", beforeLate.exchanges[0].person[0].line === 1);
 
 const across = exchangesFor([person("before"), ...compaction([]), person("follow up"), text("end", "done"), ...many]);
-check("a follow-up in the covered span keeps its earlier question", across.length === 7 && across[0].includes("before+") && across[0].includes("follow up=>"));
+check("a follow-up stays when the earlier span is outside the five", across.length === 7 && !across[0].includes("before+") && across[0].includes("follow up=>"));
 
 const spanning = exchangesFor([person("open"), ...Array.from({ length: 6 }, () => compaction([])).flat(),
   person("follow up"), text("done", "answer"), ...many]);
-check("an exchange starting before the window survives even with more than five current exchanges",
-  spanning.length === 7 && spanning[0].startsWith("1:open+") && spanning[0].includes("follow up=>"), JSON.stringify(spanning));
+check("only the current part survives above five user turns",
+  spanning.length === 7 && !spanning[0].startsWith("1:open+") && spanning[0].includes("follow up=>"), JSON.stringify(spanning));
 
 // Each boundary can carry a different copy whose original precedes the four-span window.
 // Four genuine new pairs plus one mistaken copy would wrongly suppress the full read.
@@ -193,6 +193,136 @@ check("missing transcript exits 1 with a message", missing.code === 1 && missing
 const usage = run([]);
 check("missing arguments exit 1", usage.code === 1, usage.err);
 
+// The fake refuses reads of the prepared prefix, even when the suffix is empty.
+function transcriptPort(list) {
+  const encode = (items) => Buffer.from(items.map((row) => JSON.stringify(row) + "\n").join(""));
+  const cache = new Map();
+  const port = {
+    data: encode(list),
+    floor: 0,
+    bytes: 0,
+    ino: 7,
+    mtimeMs: 1,
+    append(items) {
+      this.data = Buffer.concat([this.data, encode(items)]);
+      this.mtimeMs++;
+    },
+    openSync: () => 1,
+    closeSync() {},
+    fstatSync() {
+      return { dev: 1, ino: this.ino, birthtimeMs: 1, mtimeMs: this.mtimeMs, size: this.data.length };
+    },
+    statSync() { return this.fstatSync(); },
+    readSync(fd, target, start, length, position) {
+      if (position < this.floor) throw new Error("old transcript read at " + position);
+      const n = this.data.copy(target, start, position, position + length);
+      this.bytes += n;
+      if (this.onRead) this.onRead();
+      return n;
+    },
+    mkdirSync() {},
+    writeFileSync(file, data) { cache.set(file, data); },
+    renameSync(from, to) { cache.set(to, cache.get(from)); cache.delete(from); },
+    readFileSync(file) { return cache.get(file); },
+    corrupt() { for (const file of cache.keys()) cache.set(file, cache.get(file).replace('"lineCount":', '"lineCount":9')); },
+  };
+  return port;
+}
+
+const { prepareSnapshot, readFast } = require("./transcript-lines.js");
+const file = "/synthetic/transcript.jsonl";
+const seed = [...old, ...autonomous(7), { type: "progress", pad: "x".repeat(9 << 20) },
+  person("first"), text("work", "thinking")];
+const port = transcriptPort(seed);
+const covered = prepareSnapshot(file, SID, port).lineCount;
+check("preparation counts complete rows including old spans and large records", covered === seed.length);
+port.floor = port.data.length;
+port.bytes = 0;
+const unchanged = readFast(file, SID, covered, port);
+check("an unchanged file needs no transcript bytes and restores original pointers",
+  unchanged.bytesRead === 0 && port.bytes === 0 && unchanged.boundaryLine === 47 &&
+  unchanged.exchanges[0].person[0].line === 1 && unchanged.exchanges[0].person[0].liveLine === 49);
+const message = { ...queued("prompt", "계속 🧭"), timestamp: at() };
+const response = text("answer", "done");
+const suffix = [use("work"), result("work"), message, response, text("answer", "more"),
+  person("notice", { isSidechain: true }), queued("task-notification", "notify")];
+port.append(suffix);
+const fast = readFast(file, SID, covered, port);
+check("only new UTF-8 bytes are read; tool calls retract an answer across the cut",
+  fast.bytesRead === port.bytes && port.bytes === port.data.length - port.floor &&
+  fast.lineCount === covered + suffix.length && fast.exchanges.at(-1).answer.text === "done\nmore");
+check("queued requests retain dates and lines; sidechains and machine notices do not set activity",
+  fast.queued.length === 1 && fast.queued[0].line === covered + 3 && fast.queued[0].text === "계속 🧭" &&
+  fast.queued[0].timestamp === message.timestamp &&
+  fast.exchanges.at(-1).person.at(-1).timestamp === message.timestamp &&
+  fast.lastActivityAt === Date.parse(suffix[4].timestamp));
+port.append(compaction(copies));
+const rebuilt = readFast(file, SID, covered, port);
+check("a later boundary replaces live rows and does not duplicate copied exchanges",
+  Number.isFinite(rebuilt.boundaryAt) && rebuilt.boundaryLine === fast.lineCount + 1 && rebuilt.queued.length === 0 &&
+  rebuilt.exchanges.length === 3 && rebuilt.exchanges[0].person[0].liveLine === fast.lineCount + 3);
+
+function checkPartial(name, source) {
+  source.bytes = 0;
+  source.floor = Math.max(0, source.data.length - (1 << 20));
+  const partial = readFast(file, SID, covered, source);
+  check(name, partial.partial && partial.path === file && partial.bytesRead === source.bytes &&
+    source.bytes <= 1 << 20 && !("lineCount" in partial) && !("boundaryLine" in partial) &&
+    !JSON.stringify([partial.exchanges, partial.queued]).includes('"line":'));
+  return partial;
+}
+const missingSnapshot = transcriptPort([...seed, ...suffix]);
+const recent = checkPartial("missing large snapshot reads a bounded tail without invented lines", missingSnapshot);
+check("the tail still carries complete recent messages and queued requests",
+  recent.queued[0].text === message.attachment.prompt && recent.exchanges.at(-1).answer.text === "done\nmore");
+port.ino++;
+checkPartial("replacement rejects the saved position", port);
+port.ino--;
+port.data = port.data.subarray(0, port.floor - 1);
+checkPartial("truncation rejects the saved position", port);
+port.append(suffix);
+port.corrupt();
+checkPartial("a corrupt line count is never trusted", port);
+
+const writing = transcriptPort(old);
+writing.data = Buffer.concat([writing.data, Buffer.from('{"type":"user"')]);
+check("preparation stops at the last complete newline", prepareSnapshot(file, SID, writing).lineCount === old.length);
+const incomplete = readFast(file, SID, old.length, writing);
+check("an incomplete suffix cannot claim a line count", incomplete.partial && !("lineCount" in incomplete));
+writing.data = Buffer.concat([writing.data, Buffer.from(',"message":{"content":"done"}}\n')]);
+check("a finished row is counted once", readFast(file, SID, old.length, writing).lineCount === old.length + 1);
+const racing = transcriptPort(old);
+racing.onRead = () => { racing.onRead = null; racing.append([person("new")]); };
+check("a concurrent append stays outside the saved cut", prepareSnapshot(file, SID, racing).lineCount === old.length &&
+  readFast(file, SID, old.length, racing).lineCount === old.length + 1);
+racing.onRead = () => { racing.onRead = null; racing.ino++; };
+const replaced = readFast(file, SID, old.length, racing);
+check("a replacement during a read cannot combine two transcripts",
+  replaced.partial && !("lineCount" in replaced) && !replaced.exchanges.length && !replaced.queued.length);
+const latePort = transcriptPort([...old, ...autonomous(7)]);
+const lateCut = prepareSnapshot(file, SID, latePort).lineCount;
+latePort.floor = latePort.data.length;
+latePort.append(many);
+const lateFast = readFast(file, SID, lateCut, latePort);
+check("later exchanges cannot displace the covered history", JSON.stringify(lateFast.exchanges) === JSON.stringify(beforeLate.exchanges));
+const boundaryPort = transcriptPort([...old, ...compaction([])]);
+const boundaryCut = prepareSnapshot(file, SID, boundaryPort).lineCount;
+boundaryPort.floor = boundaryPort.data.length;
+boundaryPort.append(copies);
+const copied = readFast(file, SID, boundaryCut, boundaryPort);
+check("preparing mid-rebuild preserves live pointers into the original exchange",
+  copied.exchanges.length === 2 && copied.exchanges[0].person[0].liveLine === 7 && copied.exchanges[1].answer.liveLine === 10);
+const small = transcriptPort([...old, ...compaction(copies)]);
+const smallFast = readFast(file, SID, 10, small);
+check("an uncached small transcript retains the original exchanges", JSON.stringify(smallFast.exchanges) === JSON.stringify(copiedRows));
+const viaCli = JSON.parse(run([OTHER_SID, CWD, "0", "--fast"], { CLAUDE_CONFIG_DIR: OTHER }).out);
+check("fast CLI handles a small transcript with no snapshot", viaCli.lineCount === 1 &&
+  viaCli.bytesRead === fs.statSync(otherFile).size && viaCli.path === otherFile);
+
+fs.writeFileSync(otherFile, JSON.stringify(person("a".repeat((4 << 20) + 10))) + "\n");
+const oversized = JSON.parse(run([OTHER_SID, CWD, "1", "--fast"], { CLAUDE_CONFIG_DIR: OTHER }).out);
+check("oversized output keeps the path and a trusted range without a truncated JSON document",
+  oversized.partial && oversized.lineCount === 1 && oversized.path === otherFile && !oversized.rows.length);
 fs.rmSync(HOME, { recursive: true, force: true });
 console.log(failures ? `\n${failures} FAILED` : "\nPASS");
 process.exit(failures ? 1 : 0);

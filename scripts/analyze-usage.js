@@ -9,7 +9,7 @@
  *                       Scans {root}/{name}/ in every transcript root.
  *                       Default: all projects.
  *
- * Transcript roots: ~/.claude/projects, $CLAUDE_CONFIG_DIR/projects, and
+ * Transcript roots: $CLAUDE_CONFIG_DIR/projects, the default directory, and
  * per-account config dirs (see lib/transcript-roots.js).
  *   --force             Force re-analyze, ignore cached results
  *
@@ -68,7 +68,7 @@ const {
   selectLongestRateLimitLane,
 } = require("./lib/codex-usage");
 const { normalizeCodexPlan } = require("./lib/plan-info");
-const { claudeProjectRoots } = require("./lib/transcript-roots");
+const { claudeProjectRoots, projectDirs } = require("./lib/transcript-roots");
 
 const PRICING_JSON_PATH = path.join(__dirname, "model-pricing.json");
 const PRICING_SOURCE_URL = "https://platform.claude.com/docs/en/about-claude/pricing#model-pricing";
@@ -152,16 +152,15 @@ function computeCutoff(opts) {
 }
 
 function findTranscriptDirs(opts) {
-  const roots = claudeProjectRoots();
   if (opts.project) {
     // --project accepts a projectName (hashed CWD, e.g. -Users-foo-myproject)
-    const dirs = roots.map((r) => path.join(r, opts.project)).filter((d) => fs.existsSync(d));
+    const dirs = projectDirs(opts.project);
     if (dirs.length === 0) process.stderr.write(`Warning: transcripts dir not found for project: ${opts.project}\n`);
     return dirs;
   }
   // Default: all projects under every root
   const dirs = [];
-  for (const root of roots) {
+  for (const root of claudeProjectRoots()) {
     for (const d of fs.readdirSync(root)) {
       const full = path.join(root, d);
       try {
@@ -1052,7 +1051,7 @@ async function main() {
 // Codex has no per-model pricing table in this plugin and its rollout has a
 // completely different row shape, so discovery/parsing is a parallel path
 // (reusing codex-transcript.js for normalization — never a second scanner of
-// ~/.codex/sessions — and codex-usage.js for the delta/rate-limit math).
+// live and archived Codex sessions — and codex-usage.js for the delta/rate-limit math).
 // But the *output* of this path is deliberately shaped to match what a
 // Claude session already looks like — same cache tree (getSessionDir/
 // getSummaryPath/getTimelinePath), same 14-column timeline.csv — so

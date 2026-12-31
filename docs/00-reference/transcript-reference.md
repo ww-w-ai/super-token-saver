@@ -7,7 +7,7 @@ How Claude Code transcripts work — for any skill or tool that needs to analyze
 ## File Location
 
 ```
-~/.claude/projects/{PROJECT_HASH}/{SESSION_ID}.jsonl
+${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/{PROJECT_HASH}/{SESSION_ID}.jsonl
 ```
 
 - `PROJECT_HASH`: working directory path with non-alphanumeric chars replaced by `-`
@@ -212,7 +212,7 @@ console.log(JSON.stringify({first, last, userMsgs, asstMsgs, totalLines: lines.l
 
 ### Subagent/Subtask Sessions
 
-When Agent tool is used, subtask sessions are created as separate JSONL files in the same directory. The parent transcript contains `tool_use` blocks with `name: "Agent"` — the agent's session ID can be found in the tool result or in `~/.claude/projects/{HASH}/` by matching timestamps.
+When Agent tool is used, subtask sessions are created as separate JSONL files in the same directory. The parent transcript contains `tool_use` blocks with `name: "Agent"` — the agent's session ID can be found in the tool result or in `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/{HASH}/` by matching timestamps.
 
 ## What Local Commands Record
 

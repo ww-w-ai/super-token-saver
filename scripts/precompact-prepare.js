@@ -3,9 +3,9 @@
  * precompact-prepare.js — started detached by precompact-watch.js when the context first reaches
  * the arm point under the auto-compact threshold (armPoint in precompact-watch.js). Forks the session from its transcript on disk and asks the
  * fork for the continuation summary — Claude Code: `claude -p --resume <sid> --fork-session`, which
- * reuses the session's prompt cache; Codex: `codex exec … fork <sid>` — then rewrites the marker:
+ * reuses the session's prompt cache; Codex: `codex exec … fork <sid>` — then publishes the outcome for its own generation:
  *
- *   { status: "ready", summary, lastSeen, coveredLine, ... }   or   { status: "failed", reason, ... }
+ *   { status: "ready", schema: 1, source, summary, coveredLine, ... }   or   { status: "failed", reason, ... }
  *
  * coveredLine is the transcript's line count when the fork started: the fork read the file as it
  * was then, so every line after it is newer than the summary. The version the watcher stamped stays in the
@@ -14,7 +14,7 @@
  * A Codex session is sent only when it is certain where it goes (lib/codex-fork.js). Otherwise it gets no summary:
  * the marker fails without a retry, and NO_SUMMARY_LOG beside it names the session and the reason once.
  *
- * Usage: node precompact-prepare.js <sessionId> <transcriptPath> <cwd> <markerPath> [claude|codex]
+ * Usage: node precompact-prepare.js <sessionId> <transcriptPath> <cwd> <markerPath> [claude|codex] [generation]
  * Runs with SUPER_COMPACT_FORK=1 (set by the watcher) so the fork's own hooks never arm again.
  */
 
@@ -25,10 +25,10 @@ const { forkSettings } = require("./lib/codex-fork.js");
 const { sessionEnvironment } = require("./lib/codex-launch.js");
 const hostPaths = require("./lib/host-paths.js");
 
-const FORK_TIMEOUT_MS = 10 * 60_000;
-const LAST_SEEN = "LAST SEEN:";
-/** The instruction asks for 80 characters; models overshoot. */
-const LAST_SEEN_MAX_CHARS = 400;
+const { FORK_TIMEOUT_MS, readMarker, finish } = require("./precompact-wait.js");
+const { isOwn } = require("./lib/plugin-version.js");
+const { splitReply, writerContext } = require("./lib/compact-rules.js");
+const { previousSummary } = require("./lib/compact-state.js");
 const NO_SUMMARY_LOG = "no-summary.log";
 /** What Codex says, before it sends anything, when it has no such provider, no key for it, or no login. */
 const REFUSED_BY_CODEX = /Model provider `[^`]*` not found|Missing environment variable: `[^`]*`|Not logged in/;
@@ -38,50 +38,7 @@ const REFUSED_BY_CODEX = /Model provider `[^`]*` not found|Missing environment v
  * prepared summary is ready at compaction. It asks for sections A and B and ends with the LAST SEEN
  * line splitReply() reads.
  */
-const SUMMARY_PROMPT = fs.readFileSync(path.join(__dirname, "super-compact-prompt.txt"), "utf8").trimEnd();
-
-function countLines(file) {
-  const fd = fs.openSync(file, "r");
-  const buf = Buffer.alloc(1 << 20);
-  let lines = 0;
-  try {
-    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) {
-      for (let i = 0; i < n; i++) if (buf[i] === 10) lines++;
-    }
-  } finally {
-    fs.closeSync(fd);
-  }
-  return lines;
-}
-
-/**
- * Splits the fork's reply at its closing LAST SEEN line; undefined when it does not close with one. The
- * line copies the first 80 characters of a message, line breaks included, so it may run over several
- * lines. A longer rest means the words stand inside the summary.
- */
-function splitReply(text) {
-  const reply = String(text ?? "").trimEnd();
-  const at = reply.lastIndexOf(`\n${LAST_SEEN}`);
-  const lastSeen = reply.slice(at + 1 + LAST_SEEN.length).trim();
-  if (at < 0 || lastSeen.length > LAST_SEEN_MAX_CHARS) return undefined;
-  return { summary: reply.slice(0, at).trim(), lastSeen: lastSeen.replace(/\s+/g, " ") };
-}
-
-/**
- * Writes the outcome, unless the marker was cleared or armed anew meanwhile: a compaction ran, and a
- * summary of what stood before it must not pass for one of what came after.
- */
-function finish(marker, body) {
-  let current;
-  try { current = JSON.parse(fs.readFileSync(marker, "utf8")); } catch { return; }
-  if (current.armedAt === body.armedAt && current.pid === body.pid) writeMarker(marker, body);
-}
-
-function writeMarker(marker, body) {
-  const tmp = `${marker}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(body, null, 2));
-  fs.renameSync(tmp, marker);
-}
+const { SUMMARY_PROMPT, writerInput } = require("./lib/writer-input.js");
 
 /** Writes down why a session gets no summary, once: every later compaction of it would say the same. */
 function logOnce(marker, sid, reason) {
@@ -93,31 +50,47 @@ function logOnce(marker, sid, reason) {
 }
 
 function main() {
-  const [sid, transcript, cwd, marker, host] = process.argv.slice(2);
-  if (!sid || !transcript || !marker) process.exit(1);
-  let armed = {};
-  try { armed = JSON.parse(fs.readFileSync(marker, "utf8")); } catch { /* rewritten below */ }
-  // The pid lets a compaction waiting on this marker stop at once when this process is gone. Only
-  // this process writes the marker while it runs, so no "ready" can be overwritten here.
-  armed = { ...armed, pid: process.pid };
-  writeMarker(marker, armed);
-
+  const [sid, transcript, cwd, marker, host = "claude", generation] = process.argv.slice(2);
+  if (!sid || !transcript || !marker || !["claude", "codex"].includes(host)) process.exit(1);
+  const current = readMarker(marker);
+  if (!isOwn(current) || current.status !== "running" || current.generation !== generation) return;
+  if (current.sid !== sid || current.transcript !== transcript || current.host !== host) return;
+  const armed = { ...current, pid: process.pid };
   const startedAt = Date.now();
-  const coveredLine = countLines(transcript);
-  const fork = host === "codex" ? forkCodex({ sid, transcript, cwd, marker, launch: armed.launch }) : forkClaude(sid, cwd);
-  const base = { ...armed, host: host || "claude", coveredLine, startedAt, durationMs: Date.now() - startedAt };
+  let cut, input;
+  try {
+    cut = host === "codex"
+      ? require("./lib/codex-conversation.js").prepareRollout(transcript, sid)
+      : require("./transcript-lines.js").prepareSnapshot(transcript, sid);
+    if (!cut.source || !Number.isSafeInteger(cut.lineCount) || cut.lineCount < 1) throw Error("invalid-snapshot");
+    const previous = previousSummary(marker, host, sid, transcript);
+    const context = writerContext({ ...cut, path: transcript, previous }, { host, sid });
+    const prompt = writerInput(cwd, sid, context);
+    if (prompt !== SUMMARY_PROMPT) input = prompt;
+  } catch {
+    finish(marker, { ...armed, status: "failed", reason: "context-unavailable" });
+    return;
+  }
+  // A snapshot can outlast the compaction that requested it.
+  const active = readMarker(marker);
+  if (!isOwn(active) || active.status !== "running" || active.generation !== generation ||
+      active.armedAt !== armed.armedAt || active.transcript !== transcript || active.sid !== sid || active.host !== host) return;
+  const fork = host === "codex"
+    ? forkCodex({ sid, transcript, cwd, marker, launch: armed.launch, input })
+    : forkClaude(sid, cwd, input);
+  const base = { ...armed, coveredLine: cut.lineCount, startedAt, durationMs: Date.now() - startedAt };
   if (fork.unusable) {
     finish(marker, { ...base, status: "failed", reason: fork.unusable, retry: false });
     logOnce(marker, sid, fork.unusable);
     return;
   }
-  const reply = fork.text !== undefined ? splitReply(fork.text) : undefined;
-  if (!reply) {
-    const reason = fork.reason || (fork.text !== undefined ? `no ${LAST_SEEN} line in the reply` : "no reply");
-    finish(marker, { ...base, status: "failed", reason: String(reason).slice(0, 500), ...(fork.retry === false && { retry: false }) });
+  const summary = splitReply(fork.text);
+  if (!summary) {
+    const reason = fork.reason || (fork.text !== undefined ? "invalid-result" : "empty-reply");
+    finish(marker, { ...base, status: "failed", reason });
     return;
   }
-  finish(marker, { ...base, status: "ready", summary: reply.summary, lastSeen: reply.lastSeen, ...fork.extra });
+  finish(marker, { ...base, status: "ready", schema: 1, source: cut.source, summary, ...fork.extra });
 }
 
 const spawnOptions = (cwd, env = process.env) => ({ cwd, env, encoding: "utf8", timeout: FORK_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
@@ -135,24 +108,18 @@ function resultEvent(out) {
 }
 
 /** Claude Code: one tool-less turn on a fork of the session, which reuses its prompt cache. */
-function forkClaude(sid, cwd) {
+function forkClaude(sid, cwd, input) {
+  const prompt = input ? [] : [SUMMARY_PROMPT];
   const run = spawnSync(
     process.env.SUPER_COMPACT_CLAUDE || "claude",
-    ["-p", SUMMARY_PROMPT, "--resume", sid, "--fork-session", "--output-format", "json", "--max-turns", "1", "--settings", FORK_SETTINGS],
-    spawnOptions(cwd),
+    ["-p", ...prompt, "--resume", sid, "--fork-session", "--output-format", "json", "--max-turns", "1", "--settings", FORK_SETTINGS],
+    { ...spawnOptions(cwd), input },
   );
   let parsed;
   try { parsed = JSON.parse(run.stdout); } catch { /* reported below */ }
   const out = resultEvent(parsed);
-  // A parsed reply with no result object fails the same way on every retry, and each retry is a
-  // full-context fork.
-  if (parsed && (!out || typeof out !== "object")) return { reason: `exit ${run.status}: unexpected output shape`, retry: false };
-  if (!out || out.is_error) {
-    // Measured: a fork that exited 1 left stderr empty, so the reason said only "exit 1". stdout is
-    // where `claude -p` puts its own error text, so its tail goes in too.
-    const detail = run.error?.message || out?.result || (run.stderr || "").trim().slice(-500) || (run.stdout || "").trim().slice(-500);
-    return { reason: `exit ${run.status}${detail ? `: ${detail}` : ""}` };
-  }
+  if (parsed && (!out || typeof out !== "object")) return { reason: "invalid-result" };
+  if (!out || out.is_error || run.status !== 0) return { reason: run.error ? "claude-spawn-failed" : "claude-fork-failed" };
   return {
     text: out.result,
     extra: {
@@ -170,7 +137,7 @@ function forkClaude(sid, cwd) {
  * lib/codex-fork.js gives its settings, or { unusable } with the reason why the session is not sent. It runs in the
  * session's own environment, never in that of the hook.
  */
-function forkCodex({ sid, transcript, cwd, marker, launch }) {
+function forkCodex({ sid, transcript, cwd, marker, launch, input }) {
   const { env, unread } = launch?.pid ? sessionEnvironment(launch) : {};
   // It could be read when the session started, so its Codex has ended: the session's next hook tries again.
   if (unread && launch.start?.address) return { reason: unread };
@@ -178,10 +145,11 @@ function forkCodex({ sid, transcript, cwd, marker, launch }) {
   const settings = forkSettings({ env: env ?? {}, home: hostPaths.homeDir(env), transcript, launch });
   if (settings.unusable) return settings;
   const lastMessage = `${marker}.codex-reply-${process.pid}.txt`;
+  const prompt = input ? "-" : SUMMARY_PROMPT;
   const run = spawnSync(
     process.env.SUPER_COMPACT_CODEX || "codex",
-    ["exec", "--ephemeral", "-s", "read-only", "--skip-git-repo-check", "--json", ...settings.args, "-o", lastMessage, "fork", sid, SUMMARY_PROMPT],
-    { ...spawnOptions(cwd, env), input: "" },
+    ["exec", "--ephemeral", "-s", "read-only", "--skip-git-repo-check", "--json", ...settings.args, "-o", lastMessage, "fork", sid, prompt],
+    { ...spawnOptions(cwd, env), input: input ?? "" },
   );
   let text;
   try { text = fs.readFileSync(lastMessage, "utf8"); } catch { /* reported below */ }
@@ -189,8 +157,10 @@ function forkCodex({ sid, transcript, cwd, marker, launch }) {
   const usage = codexUsage(run.stdout);
   if (text === undefined || run.status !== 0) {
     const said = `${run.stderr ?? ""}\n${codexError(run.stdout) ?? ""}`;
-    const unusable = REFUSED_BY_CODEX.exec(said)?.[0];
-    return unusable ? { unusable } : { reason: run.error?.message || said.trim().slice(-500) || `exit ${run.status}` };
+    const refusal = REFUSED_BY_CODEX.exec(said)?.[0];
+    if (refusal) return { unusable: refusal.startsWith("Model") ? "provider-not-found" :
+      refusal.startsWith("Missing") ? "missing-provider-variable" : "Not logged in" };
+    return { reason: run.error ? "codex-spawn-failed" : "codex-fork-failed" };
   }
   return { text, extra: { cacheReadTokens: usage?.cached_input_tokens, inputTokens: usage?.input_tokens } };
 }
@@ -217,4 +187,4 @@ function codexError(stdout) {
 
 if (require.main === module) main();
 
-module.exports = { splitReply, countLines, codexUsage, SUMMARY_PROMPT };
+module.exports = { finish, splitReply, codexUsage, SUMMARY_PROMPT };

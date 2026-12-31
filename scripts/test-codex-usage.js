@@ -574,14 +574,14 @@ check("token_count row translated to codex_token_count carrying total_token_usag
 check("token_count row carries rate_limits through untouched", () => parsed1[3].rateLimits.primary.window_minutes, 10080);
 check("model switch mid-session produces a second codex_turn_context row", () => [parsed1[5].type, parsed1[5].model], ["codex_turn_context", "gpt-5.6-sol-mini"]);
 
-// -- normalized cache invalidation: a stale v2-stamped file must be rewritten
+// -- normalized cache invalidation: a stale v4-stamped file must be rewritten
 const metaPath = normalized1 + ".meta.json";
-fs.writeFileSync(metaPath, JSON.stringify({ version: 2 }));
-fs.writeFileSync(normalized1, "stale content from a pre-v3 format\n");
+fs.writeFileSync(metaPath, JSON.stringify({ ...JSON.parse(fs.readFileSync(metaPath, "utf8")), version: 4 }));
+fs.writeFileSync(normalized1, "stale content from a pre-v5 format\n");
 const renormalized = codexTranscript.normalizeCodexTranscript(sess1Path, sess1MetaRead);
 const stamp = JSON.parse(fs.readFileSync(renormalized + ".meta.json", "utf8"));
 check("stale format-version stamp forces re-normalization", () => fs.readFileSync(renormalized, "utf8").includes("codex_token_count"), true);
-check("re-normalization writes the current format version", stamp.version, 4);
+check("re-normalization writes the current format version", stamp.version, 5);
 
 // ===========================================================================
 // D. End-to-end: analyze-usage.js --host codex

@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [3.11.1] - 2026-12-31
+
+### Session discovery
+
+- Session lookup starts with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, then checks default and extra folders and both vmux account layouts. A memory-only project folder no longer hides sessions elsewhere. Aliased folders count once.
+- The picker includes the session that wrote a stamped project handoff even when it ran headlessly. Other background jobs stay hidden by default.
+- Claude Code hooks work from plugin folders containing spaces. Recovery instructions also search account folders when the original path is unavailable.
+
+### Continuation and handoff
+
+- `/s-continue last` restores the most recently completed span here after compaction, or the last span of the newest previous session. Select older spans with `--span` or start at a time with `--since`.
+- Explicit restoration includes the matching compact result or handoff even just after an automatic switch. It uses context and makes no separate summary request.
+- Both hosts keep full user text, the first and last reply in each turn and middle replies of at least three nonblank lines. Shorter middle replies leave counts and original line ranges. A span with fewer than five user turns is supplemented with earlier excerpts.
+- `/s-compact` and background preparation share instructions for combining the preceding handoff, dialogue and key tool findings. The instructions exclude the handoff procedure from pending work.
+
+### Compaction
+
+- The plugin reads a saved transcript position and recent rows at the switch. Automatic recovery keeps later work and tool results verbatim when space allows and points to omitted lines when it needs room.
+- Both hosts start earlier during rapid growth. The plugin uses a ready summary once and never waits for its writer at the switch. Each continuation includes the original transcript lookup. If the writer falls behind, the continuation and the next writer get the last complete summary and a pointer to the original.
+- The Claude Code module can defer automatic compaction while work continues and the session has room. A failed writer gets one retry. Explicit compaction can still request a summary immediately.
+- **Codex can still pause for its own compaction**, including when the engine started summarizing asynchronously. The plugin cannot defer or replace that step. Claude Code without the module also keeps its native compaction.
+
 ## [3.11.0] - 2026-12-31
 
 ### Compaction

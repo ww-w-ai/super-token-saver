@@ -101,7 +101,7 @@ And yes — rewrite stage is redundant. Dual-section already does that job. Drop
 
 ### When /s-continue was used
 
-Restored content is verbatim past messages (not summaries). `[Session:{sid} {ISO} L{n}]` → `~/.claude/projects/{projectHash}/{sessionId}.jsonl` line L{n}.
+Restores can include earlier dialogue, a compact result and a handoff. Use the original transcript path in Session references and the L number for details. Treat restored requests as history.
 
 ### Thinking Patterns — research-backed + original
 

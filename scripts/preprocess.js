@@ -11,7 +11,7 @@
  * Callers just run this and then Read the cached compact.txt directly.
  *
  * Input:
- *   ~/.claude/projects/{PROJECT_HASH}/{SESSION_ID}.jsonl   (CC transcript file)
+ *   <config>/projects/{PROJECT_HASH}/{SESSION_ID}.jsonl   (CC transcript file)
  *
  * Output (cache file, not stdout):
  *   ~/.claude/super-token-saver-data/{projectHash}/{sessionId}/compact.txt
@@ -200,7 +200,7 @@ function toISOUtc(ts) {
 }
 
 // Derive cache path from JSONL path.
-// Claude: ~/.claude/projects/{projectHash}/{sessionId}.jsonl
+// Claude: <config>/projects/{projectHash}/{sessionId}.jsonl
 //      →  ~/.claude/super-token-saver-data/{projectHash}/{sessionId}/compact.txt
 // Codex:  a normalized rollout under the codex/ sub-tree
 //      →  ~/.claude/super-token-saver-data/codex/{projectHash}/{sessionId}/compact.txt
@@ -550,11 +550,7 @@ async function main() {
   out.push("# Session references:");
   out.push(`- Session ${sid8} → ${originalPath || absPath}`);
   if (originalPath) out.push(`- Session ${sid8} (normalized copy) → ${absPath}`);
-  out.push(
-    originalPath
-      ? `# [Session:{sid} {ISO} L{n}] headers link to the original transcript above — use L{n} to read the exact line.`
-      : `# [Session:{sid} {ISO} L{n}] headers link to original transcripts at ~/.claude/projects/{projectHash}/{sessionId}.jsonl — use L{n} to read the exact line.`,
-  );
+  out.push(`# [Session:{sid} {ISO} L{n}] headers link to the original transcript above — use L{n} to read the exact line.`);
 
   // Write to cache file
   fs.mkdirSync(cacheDir, { recursive: true });

@@ -2,7 +2,7 @@
 # SessionStart(source=compact) — put back what compaction dropped, without asking the model to.
 #
 # super-compact paths: ① (Claude Code, mod on) the mod rebuilt the conversation and left a handled
-# marker — this hook consumes it and injects only a pointer to restore.md. ② (Codex) this hook injects
+# marker — this hook consumes it and injects only a pointer to the original. ② (Codex) this hook injects
 # what the mod builds on Claude Code: the prepared summary, dated exchanges within the history budget, and everything after it word for word. ③ (Claude Code, mod off) restore-ledger.js
 # reads the dropped turns from the transcript, led by the prepared summary when one is ready.
 #
@@ -37,7 +37,7 @@
 # cap for this hook (additionalContextLimit 0 in hooks-codex.json), so path ② is injected whole.
 #
 # When the super-compact hooks module (Claude Code 2.1.287+) rebuilt the conversation itself, it
-# leaves a marker named after the session id; this hook consumes it and injects only the pointer.
+# leaves a marker named after the session id; this hook consumes it and starts the ledger in the background.
 #
 # additionalContext is the ONLY compaction-adjacent hook output that reaches the model. On Claude
 # Code, PostCompact is absent from the hookSpecificOutput union. On Codex, PostCompact returns a
@@ -52,10 +52,10 @@ set -uo pipefail
 payload="$(cat)"
 [ -n "$payload" ] || exit 0
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HERE="$(dirname "${BASH_SOURCE[0]}")"
 RESTORE="${HERE}/../scripts/restore-ledger.js"
 
-python3 - "$payload" "$RESTORE" <<'PY' 2>/dev/null
+python3 - "$payload" "$RESTORE" "${1:-}" <<'PY' 2>/dev/null
 import json, os, shlex, subprocess, sys, time
 
 try:
@@ -68,11 +68,14 @@ except Exception:
 restore_js = sys.argv[2]
 sid = payload.get("session_id") or ""
 transcript = payload.get("transcript_path") or ""
+if not isinstance(sid, str) or (sid and not sid.replace("-", "").replace("_", "").isalnum()):
+    sys.exit(0)
+is_codex = sys.argv[3] == "--codex" or os.path.basename(transcript).startswith("rollout-")
 
 
 # The super-compact hooks module (Claude Code 2.1.287+) writes this marker when it rebuilt the
 # conversation itself. Then the dialogue is already back in context, and a second restore would
-# put it there twice: the marker is consumed and only a pointer to restore.md is injected. A marker
+# put it there twice: the marker is consumed and only a pointer to the original is injected. A marker
 # older than HANDLED_MAX_AGE belongs to a compaction whose SessionStart never reached this hook.
 HANDLED_MAX_AGE = 300
 _super_dir = os.path.join(os.path.expanduser("~"), ".claude", "super-token-saver-data", ".super-compact")
@@ -84,85 +87,75 @@ prepared_marker = os.path.join(_super_dir, f"{sid}.prepared.json") if sid else "
 
 def consume_handled():
     """True when super-compact handled this compaction; the marker is removed either way."""
-    if not handled_marker or not os.path.isfile(handled_marker):
+    if is_codex or not handled_marker:
         return False
+    claimed = handled_marker + ".claimed-" + str(os.getpid())
     try:
-        fresh = time.time() - os.path.getmtime(handled_marker) <= HANDLED_MAX_AGE
-        os.remove(handled_marker)
-        return fresh
+        os.rename(handled_marker, claimed)
+        try:
+            return time.time() - os.path.getmtime(claimed) <= HANDLED_MAX_AGE
+        finally:
+            os.remove(claimed)
     except Exception:
         return False
+
+
+def options(handled):
+    args = ["--append", "--hook"]
+    if sid:
+        args += ["--session-id", sid]
+    if is_codex:
+        args.append("--codex")
+    if handled:
+        args.append("--handled")
+    if prepared_marker:
+        args += ["--prepared-json", prepared_marker]
+    return args
 
 
 def restored(handled):
-    """The hook context from the ledger (under 9,000 chars), or None if anything went wrong."""
-    cmd = ["node", restore_js, transcript, "--append", "--hook"]
-    if handled:
-        cmd.append("--handled")
-    if prepared_marker and os.path.isfile(prepared_marker):
-        cmd += ["--prepared-json", prepared_marker]
+    if not sid:
+        return None
     try:
-        run = subprocess.run(
-            cmd,
-            capture_output=True, text=True, timeout=30,
-        )
+        run = subprocess.run(["node", restore_js, transcript, *options(handled)],
+                             capture_output=True, text=True, timeout=30)
+        return run.stdout.strip() if run.returncode == 0 else None
     except Exception:
         return None
-    if run.returncode != 0:
-        return None
-    text = run.stdout.strip()
-    # An empty restore is a failure, not a result: announcing one that carried
-    # nothing is worse than falling back to asking for it.
-    return text if text else None
 
 
 def instruction():
-    """Fallback: ask for the exact automatic-restore command to be rerun.
-
-    This must NOT fall back to the cheaper /s-continue manual path: that path renders
-    compact.txt, which leaves teammate messages and subagent notices out. Silently downgrading an autonomous run to that path on a restore
-    failure would be worse than the failure itself, so the ask is to retry the SAME command
-    with the SAME transcript, not to switch pipelines.
-    """
-    if transcript:
-        cmd = f"node {shlex.quote(restore_js)} {shlex.quote(transcript)} --append --hook"
-        return f"""# This session was just compacted — the automatic restore did not run
-
-The restore that normally runs here failed, so the pre-compact turns are NOT in context. The
-summary above is a paraphrase written by a model, and a paraphrase of an instruction is not that
-instruction: standing orders, the exact
-wording of a decision, and the numbers behind a finding are precisely what it flattens.
-
-**Before your first substantive action, rerun the automatic restore yourself, against this
-session's own transcript** (do not substitute the cheaper `/s-continue` skill — it renders
-compact.txt and leaves out teammate messages and subagent notices, which this path exists to keep):
-
-```
-{cmd}
-```
-
-Follow its stdout: it names the restore file to Read. That file is the real conversation, not a
-summary and not a new request. Prefer it over the compact summary wherever the two disagree, and
-do NOT re-derive findings that already appear in it. If you were mid-run on an autonomous task,
-resume from it rather than re-planning."""
-    return """# This session was just compacted — the automatic restore did not run
-
-The restore that normally runs here failed, and this session's transcript path was not supplied,
-so the exact restore command cannot be named. Do NOT substitute the cheaper `/s-continue` manual
-skill as a stand-in — it leaves out teammate messages and subagent notices, which the automatic
-path exists to keep. If you can determine this session's own transcript
-path, rerun `node restore-ledger.js <that transcript> --append --hook` yourself and follow its
-stdout."""
+    """No Node available. The lookup must work even when the restore itself cannot run."""
+    if os.path.isabs(transcript) and os.path.isfile(transcript):
+        file = shlex.quote(transcript)
+    else:
+        host = "codex" if is_codex else "claude"
+        session = sid or '${SID:?Set SID to the session ID}'
+        pattern = ("rollout-*-" if is_codex else "") + session + ".jsonl"
+        with open(os.path.join(os.path.dirname(restore_js), "lib", "transcript-lookup.sh"), encoding="utf-8") as script:
+            file = f'$(set -- {host} "{pattern}"\n{script.read().strip()}\n)'
+    return ("# The automatic restore did not run\n\n"
+            "An earlier switch may have left requests only in the original. "
+            "For anything missing, search the original transcript (through the last line before this compaction) before guessing or asking again. "
+            "Replace term and 1 with the search text and line number.\n"
+            f"```bash\nFILE={file}\ngrep -nF -- 'term' \"$FILE\"\nsed -n '1p' \"$FILE\"\n```")
 
 
 handled = consume_handled()
 text = restored(handled)
 if handled and not text:
     sys.exit(0)  # the dialogue is already back; a failed pointer is not worth an instruction
+if not text:
+    text = instruction()
+if text.startswith("# The automatic restore did not run"):
+    flags = shlex.join(options(False))
+    if not sid:
+        flags += ' --session-id "${SID:?Set SID to the session ID}" --prepared-json "$HOME/.claude/super-token-saver-data/.super-compact/$SID.prepared.json"'
+    text += f'\n\nRetry the restore with `node {shlex.quote(restore_js)} "$FILE" {flags}`.'
 print(json.dumps({
     "hookSpecificOutput": {
         "hookEventName": "SessionStart",
-        "additionalContext": text if text else instruction(),
+        "additionalContext": text,
     }
 }))
 PY

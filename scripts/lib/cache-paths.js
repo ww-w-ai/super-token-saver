@@ -276,7 +276,7 @@ const { listProjects, listSessions, listSubagents } = _claudePaths;
  *
  * 1. Scan YYMM dirs (match /^\d{4}$/)
  * 2. For each summary-{sessionId}.json, read filePath to get projectName
- * 3. For timeline-{sessionId}.csv without summary, scan ~/.claude/projects/
+ * 3. For timeline-{sessionId}.csv without summary, scan all Claude project roots
  * 4. For agent files, find parent session via CC's subagents/ folder
  * 5. Copy files to new structure (mkdir -p, then copy)
  * 6. After all files in YYMM dir are migrated, rename to {YYMM}.migrated
@@ -287,7 +287,13 @@ const { listProjects, listSessions, listSubagents } = _claudePaths;
 function migrateFromYYMM() {
   if (!fs.existsSync(CACHE_BASE)) return;
 
-  const ccProjectsDir = path.join(os.homedir(), '.claude', 'projects');
+  const roots = require('./transcript-roots').claudeProjectRoots();
+  const findAcrossRoots = lookup => {
+    for (const root of roots) {
+      const match = lookup(root);
+      if (match) return match;
+    }
+  };
   const yymmDirs = fs.readdirSync(CACHE_BASE).filter(d => {
     return /^\d{4}$/.test(d) && fs.statSync(path.join(CACHE_BASE, d)).isDirectory();
   });
@@ -344,7 +350,7 @@ function migrateFromYYMM() {
       if (!sid || sessionProjectMap[sid]) continue;
 
       // Try to find in CC projects
-      const proj = _findProjectForSession(ccProjectsDir, sid);
+      const proj = findAcrossRoots(root => _findProjectForSession(root, sid));
       if (proj) {
         sessionProjectMap[sid] = proj;
       }
@@ -361,7 +367,7 @@ function migrateFromYYMM() {
       const aid = agentTlMatch ? agentTlMatch[1] : (agentSumMatch ? agentSumMatch[1] : null);
       if (!aid || agentParentMap[aid]) continue;
 
-      const parent = _findParentSession(ccProjectsDir, aid, sessionProjectMap);
+      const parent = findAcrossRoots(root => _findParentSession(root, aid, sessionProjectMap));
       if (parent) {
         agentParentMap[aid] = parent;
       }
@@ -452,7 +458,7 @@ function migrateFromYYMM() {
 // ---------------------------------------------------------------------------
 
 /**
- * Scan ~/.claude/projects/ for a transcript matching sessionId.
+ * Scan a Claude project root for a transcript matching sessionId.
  * Returns projectName or null.
  */
 function _findProjectForSession(ccProjectsDir, sessionId) {

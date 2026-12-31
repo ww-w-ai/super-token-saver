@@ -2,7 +2,7 @@
 
 **Den eneste Claude Code-utvidelsen som faktisk leser CC-kildekoden for å finne ut hvor tokenene dine tar veien — og fikser det automatisk. Bruk mindre, kod lenger.**
 
-> Målt resultat: **45% kostnadsreduksjon** på en virkelig arbeidsmengde på $326/dag → $180/dag. Automatisk SubTask-delegering, konteksGjenoppretting uten kostnad, et fullstendig analystedashbord og en vakt mot cache-utløp — i én installasjon, null konfigurasjon.
+> Målt resultat: **45% kostnadsreduksjon** på en virkelig arbeidsmengde på $326/dag → $180/dag. Automatisk SubTask-delegering, et fullstendig analystedashbord og en vakt mot cache-utløp — i én installasjon, null konfigurasjon.
 
 Fungerer med **Max Plan ($200/mnd)** og **API betal-per-bruk**. Samme utvidelse, samme funksjoner. Sterkere for hver bruker — spesielt når hver token er ekte penger.
 
@@ -14,8 +14,8 @@ Fungerer med **Max Plan ($200/mnd)** og **API betal-per-bruk**. Samme utvidelse,
 | ------- | ------------ | ------ |
 | 🧠 Session Architect | Delegerer tungt arbeid automatisk til SubTasks (37,5% billigere cache) | Kontekst forblir liten, kostnader synker |
 | 🪶 Concise Mode | Kutter responsutfylling, beholder substansen | Færre output-tokens per respons |
-| 🔄 /s-continue | Erstatter /compact — null LLM-anrop, null kostnad, null informasjonstap, og gjenoppretter nå også **Codex**-økter | Gratis konteksGjenoppretting på tvers av begge verktøy |
-| 🤝 /s-compact | Skriver en øktoverlevering som /s-continue laster automatisk — fanger opp subagent-funn og verktøyresultater transkriptet mister | Neste økt gjenopptar også med den skjulte konteksten |
+| 🔄 /s-continue | Hentingen ber ikke om et sammendrag. Gjenopprettet tekst tar plass i konteksten. | Claude Code · Codex |
+| 🤝 /s-compact | Samler forrige overlevering, dialogen og viktige verktøyresultater. Lagring av overleveringen står ikke på oppgavelisten. | `/s-compact` → `/s-continue last` |
 | 📊 Status Line | Sanntidskostnad, kontekststørrelse, hastighetsgrense — under 50ms | Se problemer før de koster deg penger |
 | 📈 /usage-view | Interaktivt HTML-dashbord med AI-analyse | Fullstendig kostnadsetterforskning med ett klikk |
 | ✂️ /setup-git-lite | Fjerner 2 200 skjulte tokens som CC injiserer hver økt | ~$48/mnd spart bare på git-instruksjoner |
@@ -66,7 +66,9 @@ For å trimme 2 200 skjulte tokens fra CC-ens innebygde git-instruksjoner ([deta
 
 ## 🗜️ super-compact · Claude Code & Codex
 
-Begge vertene forbereder et sammendrag etter samme regel nær sin egen komprimeringsgrense. Datert historikk siden forrige komprimering inneholder minst fem utvekslinger når de finnes og får plass i budsjettet, nyeste først. Meldinger og verktøyresultater utenfor sammendraget beholdes; det forberedte sammendraget brukes én gang. Codex beholder også sitt eget sammendrag; uten forberedelse brukes dette, de siste 5 % ordrett og historikken.
+Tillegget lager sammendraget i bakgrunnen uten å vente. Programmet kan fortsatt ta en pause. Ved plassmangel viser linjenumre hvor utelatt tekst finnes.
+
+Begge vertene forbereder et sammendrag etter samme regel nær sin egen komprimeringsgrense. Samtalen siden forrige komprimering beholdes. Har du skrevet færre enn fem meldinger, fyller eldre utdrag opp til fem. Meldinger og verktøyresultater utenfor sammendraget beholdes; det forberedte sammendraget brukes én gang. Codex beholder også sitt eget sammendrag; uten forberedelse brukes dette, de siste 5 % ordrett og historikken.
 
 ---
 
@@ -109,71 +111,34 @@ Installer én gang, gjelder overalt.
 
 ## 🔄 Funksjon 2: /s-continue — KonteksGjenoppretting
 
-**Erstatter `/compact`. Null LLM-anrop. Null tokenkostnad. Null informasjonstap.**
+`/s-continue last` henter siste avsluttede del av samtalen. Velg eldre deler eller starttid. Ved færre enn fem egne meldinger fylles det på med eldre. Overleveringen gjelder bare forrige økt hvis den skrev den.
 
-`/compact` sender hele konteksten din (~1M tokens) til LLM-en for å komprimere den til et 3,3%-sammendrag. Hvis cachen har utløpt, utløser det alene en full re-caching. Informasjonstap er uunngåelig.
+Sammendraget og hele meldingene dine følger med. Hver runde beholder første og siste svar og alle svar imellom med minst tre linjer med innhold. · Starten av eldre innlegg **200 / 100** · `L{n}`
 
-`/s-continue` tar en helt annen tilnærming. Den forhåndsbehandler det forrige økt-transkriptet og laster det direkte. Intet LLM-anrop. Ingen kostnad. Meldingene dine og svarene fra Claude kommer tilbake ord for ord; verktøykall og resultatene deres utelates. Én gjenoppretting rommer rundt 100K tokens: Er samtalen lengre, beholder de eldste meldingene bare begynnelsen, og de som er enda eldre, faller ut. Hver gjenopprettede melding har `L{n}`, linjenummeret i det opprinnelige transkriptet.
+`/s-continue last --span 2,4` · `/s-continue last --since 09:30`
 
-|                         | /compact                          | /s-continue                        |
-| ----------------------- | --------------------------------- | -------------------------------- |
-| Hvordan det fungerer    | Sender full kontekst til LLM for sammendrag | Forhåndsbehandler transkripsjon, leser direkte |
-| LLM-anrop               | Påkrevd (vanligvis 100K+ tokens)  | 0                                |
-| Tokenkostnad            | Høy                               | 0                                |
-| Informasjonstap         | Ja (3,3% sammendrag)              | Ingen (original bevart)          |
-| Behandlingshastighet    | Titalls sekunder                  | < 1 sek (selv 60MB+ filer)       |
-| Når cache er utløpt     | Full re-cachekostnad på toppen    | Ingen innvirkning                |
-| Multi-økt-gjenoppretting | Ikke mulig                       | Støttet                          |
-
-Bruk: `/clear` deretter `/s-continue`. Du ser en liste over tidligere økter. Velg én for å gjenopprette. For rask gjenoppretting: `/s-continue last`.
-
-**Resultat:** Gjenoppta tidligere arbeid uten kostnad. Ingen informasjonstap. Behandler 60MB+ transskripter på under 1 sekund.
-
-### 🤝 Makkeren: `/s-compact` — overlever det skjulte laget
-
-`/s-continue` gjenoppretter **transkriptet** — det du og Claude sa. Men den mest nyttige kunnskapen fra
-en arbeidsøkt lever ofte UTENFOR den dialogen: hva en **subagent** fant (transkriptet dens er en egen
-fil som gjenopprettingen aldri laster), et avgjørende **tall i verktøyresultater** (et testantall, en
-benchmark), en **lærdom fra prosessen** ("kunne ikke reprodusere i headless-modus → det var byggingen, ikke koden").
-
-Kjør `/s-compact` på **slutten** av en økt, så destillerer den nettopp det skjulte laget til en
-overlevering, lagret i `~/.claude/super-token-saver-data/<project>/handoff.md`. I neste økt
-laster `/s-continue` den **automatisk** oppå det gjenopprettede transkriptet — ingen liming nødvendig.
-
-|                     | Bare `/s-continue`             | `/s-compact` + `/s-continue` (paret)            |
-| ------------------- | -------------------------------- | ------------------------------------------------ |
-| Gjenoppretter       | Transkriptet (det som ble sagt)  | Transkriptet **pluss** det skjulte laget          |
-| Subagent-funn       | Tapt (separate filer)            | Destillert inn i overleveringen                    |
-| Tall fra verktøyresultater | Kun hvis sitert i chatten  | Hentet ut bevisst                                 |
-| Lærdommer fra prosessen | —                            | Fanget opp så blindveier ikke gjentas             |
-
-**Arbeidsflyten:** avslutt en økt med `/s-compact` → start den neste med `/s-continue`.
-
-
-### 🔀 To verktøy, én historikk — Codex-økter gjenopprettes her også
-
-Codex skriver øktene sine til `~/.codex/sessions/`, Claude Code til `~/.claude/projects/`. Ingen av dem leser filene til den andre. En sprint som gikk tom for budsjett i Codex var derfor utilgjengelig fra Claude Code — og motsatt.
-
-`/s-continue` lister og gjenoppretter nå begge deler. En Codex-rollout sendes ikke til en ny parser — den skrives om til nøyaktig det formatet Claude Code bruker, **én utdatalinje per inndatalinje**, slik at samme pipeline betjener begge verktøy og hver `L{n}`-markør fortsatt peker på nøyaktig samme linje i den opprinnelige Codex-filen. Målt: en 12 MB, 1,540-line rollout forhåndsbehandles på **0.13 s**.
-
-|                             | Claude Code-økt | Codex-økt |
-| --------------------------- | ------------------ | ----------- |
-| Listet i `/s-continue`     | Ja | Ja, avgrenset til gjeldende prosjekt |
-| Gjenopprettet uten LLM-kostnad | Ja | Ja |
-| `L{n}`-hopp til originalen | Ja | Ja — linjenumrene er rollout'ens egne |
-| Gjenoppretting etter kontekstap (`#0`) | `/compact`, auto-compact | Codex-komprimering og tråd-tilbakestilling |
-| `/s-compact`-overlevering | Delt per prosjekt — skriv i det ene verktøyet, last i det andre |
+Hentingen ber ikke om et sammendrag. Gjenopprettet tekst tar plass i konteksten.
 
 ```
-/s-continue codex                    only Codex sessions
-/s-continue codex : rust migration   the turns matching a topic, restored in full
+/s-continue
+/s-continue last
+/s-continue codex
+/s-continue codex : rust migration
 ```
 
-To detaljer avgjør forskjellen mellom en korrekt liste og en som bare ser riktig ut: Codex' `session_id` er id-en til **tråden**, som en startet subagent arver, så økter nøkles på `payload.id`, og subagent-rollouter filtreres bort på samme måte som Claude Code allerede filtrerer sine egne deloppgave-transkripsjoner. Og `<codex_internal_context source="goal">` settes inn av maskinen selv, så den beholdes i den gjenopprettede konteksten, men telles aldri som en tur du skrev.
+### `/s-compact` → `/s-continue last`
 
-Pluginet installerer seg også i Codex — se **[README-CODEX.md](./README-CODEX.md)**
-([한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)).
-`usage-view` er foreløpig bare for Claude Code. `report-limit` rapporterer nå også Codex-grensevinduer; `setup-statusline` er fortsatt bare for Claude Code.
+Samler forrige overlevering, dialogen og viktige verktøyresultater. Lagring av overleveringen står ikke på oppgavelisten.
+
+`~/.claude/super-token-saver-data/<project>/handoff.md`
+
+### Claude Code ↔ Codex
+
+Søket etter prosjektet starter i aktiv konto og fortsetter i standardmappen, ekstra mapper og begge vmux-oppsettene. Hver mappe leses én gang. Økten med ID-en i den siste overleveringen vises også hvis den kjørte i bakgrunnen.
+
+`CLAUDE_CONFIG_DIR` · `CODEX_HOME` · `SUPER_TOKEN_SAVER_CONFIG_DIRS`
+
+[README-CODEX.md](./README-CODEX.md) · [한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)
 
 ---
 
@@ -246,7 +211,6 @@ Hold musepekeren over et punkt for å se den faktiske promptteksten, tokenantall
 ![Timelig brukskalender varmekart](docs/images/usage-view-calendar.png)
 
 **Klikk på en celle for å gå inn på det vinduets økter.** Hver økt i den tidsluka, med kostnad, meldingsantall, tokenfordeling og de faktiske første/siste meldingene fra hver samtale. Utvid "Top Token Conversations" for å se hvilke spesifikke utvekslinger som brente mest — hvert oppføring viser promptteksten, kostnadsvarselkoder og optimaliseringstips:
-
 
 **AI-drevet analyse (valgfritt).** Når du kjører `/usage-view` uten `--no-ai`, leser en AI-analytiker alle dashborddata dine — med innebygd API-prisereferanse — og produserer en skriftlig rapport: kostnadsdrivere, anomalier, optimaliseringsanbefalinger. Vises automatisk på OS-språket ditt (23 språk, RTL inkludert; diagrammer/tabeller forblir alltid LTR):
 
@@ -467,7 +431,7 @@ Tungt arbeid delegeres til SubTasks. Main håndterer bare design/beslutninger.
 | ----------- | -------------------------------------------- | --------------------------- | ---------------------------------- |
 | Morgen 3t   | Koding (Main: design, SubTask: implementering) | Main 100K → 300K (snitt 200K) | 900 anrop × 200K × ＄0.50/M = ＄90 |
 | Lunsj/møte  | Borte i 2 timer                              | —                           | —                                  |
-| Retur        | ⚡ Token Guardian (block-modus) → /clear + /s-continue | —                        | ＄0 (ingen LLM-anrop)               |
+| Retur        | ⚡ Token Guardian (block-modus) → /clear + /s-continue | — | Hentingen ber ikke om et sammendrag. Gjenopprettet tekst tar plass i konteksten. |
 | Ettermiddag 3t | Koding fortsetter                         | Main 100K → 300K (snitt 200K) | 900 anrop × 200K × ＄0.50/M = ＄90 |
 |             | Totalt                                       |                             | ~＄180                              |
 
@@ -498,7 +462,7 @@ Tungt arbeid delegeres til SubTasks. Main håndterer bare design/beslutninger.
     │
 [Økt-omstart]
     │
-    └─ /s-continue → Gjenoppretter tidligere kontekst uten kostnad (ingen LLM-anrop)
+    └─ /s-continue → Hentingen ber ikke om et sammendrag. Gjenopprettet tekst tar plass i konteksten.
 ```
 
 ---
@@ -573,7 +537,7 @@ Hvis git-lite er aktivert, **sparer** utvidelsen ~1 920 tokens per økt (erstatt
 
 - **Hold CLAUDE.md kort.** Den lastes inn i systemprompt ved hvert API-anrop. Hver linje koster penger.
 - **Deleger tungt arbeid til SubTasks.** Kodegenerering, flerfils-redigeringer, testkjøringer hører ikke hjemme i Main. SubTasks har mindre kontekst og et billigere cache-lag.
-- **Borte i 1+ time?** `/clear` → kom tilbake → `/s-continue`. Kontekst gjenopprettet for $0.
+- `/clear` → `/s-continue` · Hentingen ber ikke om et sammendrag. Gjenopprettet tekst tar plass i konteksten.
 - **[5H] over 70% (🟡)?** Bremse. Bytt til lette gjennomgangsoppgaver eller øk SubTask-delegering for å redusere Mains API-anropsantall.
 - **Bruk `/btw` for sideforespørsler.** Det går ikke inn i samtalehistorikken, slik at konteksten din forblir kompakt.
 
@@ -581,7 +545,7 @@ Hvis git-lite er aktivert, **sparer** utvidelsen ~1 920 tokens per økt (erstatt
 
 Alt ovennevnte gjelder, pluss disse API-spesifikke prioriteringene:
 
-- **Se [CTX] som et fartsmåler.** Ingen hastighetsgrense vil stoppe deg — men kontekst ved 500K+ betyr at hvert API-anrop koster 2-3x mer enn det burde. `/clear` → `/s-continue` er gratis og tilbakestiller kostnadsmultiplikatoren til grunnlinjen.
+- **Se [CTX] som et fartsmåler.** Ingen hastighetsgrense vil stoppe deg — men kontekst ved 500K+ betyr at hvert API-anrop koster 2-3x mer enn det burde.
 - **Kjør `/usage-view` ukentlig.** Max Plan-brukere har et naturlig "au"-øyeblikk når de treffer hastighetsgrensen. Det har ikke du — kostnader stiger stille. Dashbordet er ditt tidlige varslingssystem.
 - **Sett et mentalt daglig budsjett.** Uten et tak skjer $200-dager uten at du legger merke til det. RUN-indikatoren på statuslinjen gjør kostnad per tur synlig. Hvis en enkelt tur krysser $1 (🔴), er konteksten din for stor.
 

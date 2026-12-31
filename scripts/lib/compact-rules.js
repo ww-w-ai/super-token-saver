@@ -21,22 +21,18 @@
 if (typeof require !== "undefined") require("./visible-limits.js");
 
 const compactRules = (() => {
-  /** Include the covered span and at least five exchanges across spans, subject to room. */
-  const MIN_EXCHANGES = 5;
+  // Only explicit manual compaction uses a separate history budget.
   const HISTORY_TOKENS = 20_000;
   const HISTORY_SHARE = 0.1;
   const MAX_REBUILT_SHARE = 0.75;
-  /**
-   * Apply the shared per-message guard before fitting the newest exchange to the remaining budget.
-   * /s-continue reads the same limits from scripts/lib/visible-limits.js.
-   */
-  const { tooLong: TOO_LONG } = globalThis.superTokenSaverVisibleLimits;
+  // Native /compact keeps its own guard. Dialogue uses only the older-span fill lengths.
+  const { tooLong: TOO_LONG, manual: FILL } = globalThis.superTokenSaverVisibleLimits;
   /** With no prepared summary at compaction, this share of the conversation stays verbatim at the end. */
   const IMMEDIATE_TAIL_FRACTION = 0.05;
-  /** Core's own summary message opens with this; a later compaction finds the previous one by it. */
+  /** Match the host's continuation format. */
   const CONTINUATION_HEAD = "This session is being continued from a previous conversation that ran out of context.";
   const HISTORY_NOTE =
-    "Everything in this summary is earlier conversation. The summary gives each request’s state. Resume only unfinished work.";
+    "Everything in this summary is earlier conversation. A queued message with no reply is not answered yet. Resume only unfinished work.";
   const HISTORY_HEAD = "\n\n## Earlier conversation record (newest exchanges first, local time)\n";
   const CONTINUE = "Live messages follow. Continue from where the conversation left off.";
   // ───────────────────────────── text measures ─────────────────────────────
@@ -119,23 +115,18 @@ const compactRules = (() => {
 
   // ───────────────────────────── the boundary ─────────────────────────────
 
-  function lastCompactionIndex(msgs) {
-    for (let i = msgs.length - 1; i >= 0; i--) if (isContinuationSummary(msgs[i])) return i;
-    return -1;
-  }
-
   /**
    * Where the verbatim part starts: at `anchor`, the first message the summary does not cover, or at the
    * call of a tool result behind it. A summary is often begun while a tool runs, so its result comes later;
-   * calls made in parallel come along together. Never before `floor`.
+   * calls made in parallel come along together.
    */
-  function verbatimStart(msgs, anchor, floor) {
+  function verbatimStart(msgs, anchor) {
     const callAt = new Map();
     msgs.forEach((m, i) => m.toolUses.forEach((u) => callAt.set(u.tool_use_id, i)));
-    let start = Math.max(anchor, floor);
+    let start = anchor;
     for (let i = msgs.length - 1; i >= start; i--) {
       for (const r of msgs[i].toolResults ?? [])
-        start = Math.max(floor, Math.min(start, callAt.get(r.tool_use_id) ?? start));
+        start = Math.min(start, callAt.get(r.tool_use_id) ?? start);
     }
     return start;
   }
@@ -148,9 +139,9 @@ const compactRules = (() => {
     return false;
   }
 
-  const built = (role, mark, said) => ({
+  const built = (role, mark, said, whole = false) => ({
     role,
-    text: (said.line === undefined ? "" : `[L${said.line}] `) + mark + guard(said.text),
+    text: (said.line === undefined ? "" : `[L${said.line}] `) + mark + (whole ? said.text : guard(said.text)),
     toolUses: [],
   });
 
@@ -162,9 +153,9 @@ const compactRules = (() => {
     return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
   }
 
-  function entry(speaker, said, limit) {
+  function entry(speaker, said, limit, whole = false) {
     const line = said.line === undefined ? "line unknown" : `L${said.line}`;
-    let text = guard(said.text);
+    let text = whole ? said.text : guard(said.text);
     if (text.length > limit) {
       const start = safeCut(text, Math.ceil(limit / 2));
       const end = safeCut(text, text.length - Math.floor(limit / 2));
@@ -180,29 +171,55 @@ const compactRules = (() => {
     return asked.join("") + (answer ? entry("Assistant", answer, limit) : "");
   }
 
-  /** Keep the covered span and reach into earlier spans only to fill the minimum. */
+  // Keep all current messages, even those after preparation. Only covered
+  // requests count when the reader needs a snapshot up to a specific line.
   function recentHistory(all, boundaryLine = 0, until = Infinity) {
-    const current = all.filter((x) => x.person.some((p) => p.line > boundaryLine && p.line <= until)).length;
-    const covered = all.filter((x) => (x.person[0].line ?? 0) <= until).length;
-    return all.slice(Math.max(0, covered - Math.max(current, MIN_EXCHANGES)));
+    let needed = FILL.turns;
+    for (let i = all.length - 1; i >= 0; i--) {
+      const x = all[i];
+      for (let j = x.person.length - 1; j >= 0; j--) {
+        const p = x.person[j];
+        const old = p.spansAgo > 0 || p.line <= boundaryLine;
+        if (old && needed <= 0) {
+          const keep = x.person.slice(j + 1);
+          const rest = all.slice(i + 1);
+          if (keep.length) rest.unshift({ ...x, person: keep });
+          return rest;
+        }
+        if (p.line === undefined || p.line <= until) needed--;
+      }
+    }
+    return all;
   }
 
   /** Replies and follow-ups may cross the cut. Never quote a message the engine is keeping live. */
-  function coveredExchanges(transcript, through) {
+  function coveredExchanges(transcript, through, automatic) {
     const out = [];
-    for (const { person, answer } of transcript.exchanges) {
+    // Live turns count toward five even though they remain outside the record.
+    const all = automatic ? recentHistory(transcript.exchanges, transcript.boundaryLine) : transcript.exchanges;
+    for (const { person, answer, omittedFrom } of all) {
       const covered = person.filter((p) => (p.liveLine ?? p.line ?? 0) <= through);
       if (!covered.length) continue;
       const replied = answer && (answer.liveLine ?? answer.line ?? 0) <= through;
       const parts = replied && answer.more?.filter((part) => part.line <= through);
-      const reply = parts?.length ? { ...answer, text: [answer, ...parts].map((part) => part.text).join("\n") } : answer;
+      let reply = answer;
+      if (replied && automatic && answer.sections) {
+        const sections = answer.sections;
+        const more = sections.filter(s => s.line <= through).map((s, i) => ({
+          ...s, text: answer.text.slice(s.offset, sections[i + 1] ? sections[i + 1].offset - 1 : undefined),
+        }));
+        reply = { ...answer, text: answer.text.slice(0, sections[0].offset - 1), more };
+      } else if (replied && answer.more) {
+        reply = automatic ? { ...answer, more: parts }
+          : { ...answer, text: [answer, ...parts].map(part => part.text).join("\n") };
+      }
       out.push({
-        person: covered,
+        person: covered, omittedFrom,
         answer: replied ? reply : undefined,
         continued: covered.length < person.length || (!!answer && !replied),
       });
     }
-    return recentHistory(out, transcript.boundaryLine);
+    return automatic ? out : recentHistory(out, transcript.boundaryLine);
   }
 
   function omission(exchanges, count) {
@@ -257,6 +274,154 @@ const compactRules = (() => {
     return text;
   }
 
+  // Include visible replies even during autonomous work with no new user turn.
+  // The exchange reader only identifies the first complete answer. Match it
+  // by line, or by occurrence when the host cannot supply line numbers.
+  function withReports(exchanges, msgs, cut, transcript) {
+    const known = new Set();
+    const counts = new Map();
+    const out = [];
+    for (const x of exchanges) {
+      out.push(x);
+      if (!x.answer) continue;
+      for (const answer of [x.answer, ...(x.answer.more ?? [])]) {
+        if (answer.line != null) known.add(answer.liveLine ?? answer.line);
+        if (answer.spansAgo > 0 || answer.line <= transcript?.boundaryLine) continue;
+        counts.set(answer.text, (counts.get(answer.text) || 0) + 1);
+      }
+    }
+    for (let i = 0; i < cut; i++) {
+      const m = msgs[i];
+      if (m.role !== "assistant" || !m.text.trim() || REBUILT_MARKS.test(m.text)) continue;
+      const line = transcript?.lines?.[i];
+      const text = m.text.trim();
+      const n = counts.get(text) ?? 0;
+      if (n) counts.set(text, n - 1);
+      if (known.has(line) || n) continue;
+      out.push({ person: [], answer: { text, line, timestamp: transcript?.timestamps?.[i] } });
+    }
+    return out.sort((a, b) => ((a.person[0] ?? a.answer).line ?? Infinity) - ((b.person[0] ?? b.answer).line ?? Infinity));
+  }
+
+  /** Chronological visible messages only. Notices and tools never split a turn. */
+  function dialogue(entries) {
+    const out = [];
+    let replies = [];
+    function flush() {
+      let skipped;
+      for (let i = 0; i < replies.length; i++) {
+        const e = replies[i];
+        if (!i || i === replies.length - 1 || e.text.split(/\r?\n/).filter(line => line.trim()).length >= 3) {
+          out.push(e);
+        } else {
+          if (!skipped) {
+            skipped = { ...e, count: 0, notice: true };
+            out.push(skipped);
+          }
+          skipped.count++;
+          const range = skipped.line && e.line ? "L" + skipped.line + "–L" + e.line : "lines unavailable";
+          skipped.text = "[" + skipped.count + " short " + (skipped.count === 1 ? "reply" : "replies") + " omitted, " + range + "]";
+        }
+      }
+      replies = [];
+    }
+    let span;
+    for (const e of entries) {
+      if (e.user || e.span !== span) flush();
+      span = e.span;
+      if (e.user) out.push(e);
+      else replies.push(e);
+    }
+    flush();
+    return out.map(e => {
+      if (!e.fill || e.notice) return e;
+      const length = e.user ? FILL.fillUser : FILL.fillReply;
+      const chars = Array.from(e.text);
+      return chars.length <= length ? e : { ...e, text: chars.slice(0, length).join("") + "…" };
+    });
+  }
+
+  // Allow one more turn before the next trigger. Do not reserve a quarter
+  // of a large context when the host's normal output buffer is sufficient.
+  function safeLimit(threshold) {
+    return threshold - Math.min(13000, Math.ceil(threshold / 10));
+  }
+
+  // Keep requests before replies, newest first within each group.
+  function automaticHistory(exchanges, room, report, transcript) {
+    const last = transcript?.boundaryLine ?? 0;
+    const cuts = transcript?.boundaries ?? (last ? [last] : []);
+    const rows = [];
+    let boundary = 0;
+    for (const x of exchanges) {
+      const messages = [...x.person, x.answer, ...(x.answer?.more ?? [])];
+      for (const [index, said] of messages.entries()) {
+        if (!said) continue;
+        const answer = index >= x.person.length;
+        while (boundary < cuts.length && cuts[boundary] < said.line) boundary++;
+        const span = said.spansAgo ?? (said.line === undefined ? 0 : cuts.length - boundary);
+        const old = span > 0;
+        const speaker = answer ? "Assistant" : !old && !x.answer && !x.continued && said === x.person.at(-1)
+          ? "User (in progress, no reply yet)" : "User";
+        rows.push({ x, said, span, speaker, text: said.text, line: said.line, user: !answer, fill: old });
+      }
+    }
+    // Pending requests can occur between two reports from one assistant response.
+    rows.sort((a,b) => (a.line ?? Infinity) - (b.line ?? Infinity));
+    const items = dialogue(rows).map(e => {
+      const text = e.notice ? "\n" + e.text + "\n" : entry(e.speaker, { ...e.said, text: e.text }, Infinity, true);
+      return { ...e, text, cost: estimateTokens(text), rank: Number(!e.user) };
+    });
+    const heading = HISTORY_HEAD + "Earlier requests are dated records. Check the summary for what remains open.\n";
+    const marker = (span) => "\n--- Compaction " + (cuts.at(-span) ? "at L" + cuts.at(-span) : "(line unknown)") + " ---\n";
+    const marks = new Set();
+    let left = room - estimateTokens(heading);
+    const selected = new Set();
+    // Reserve a range even when the last available entry would use up the room.
+    const notice = (a, b) => "\nMessages omitted, " + (a && b ? "read L" + a + "–L" + b : "lines unavailable") + ".\n";
+    const prior = exchanges[0]?.omittedFrom;
+    const end = items.findLast(item => item.said.line)?.said.line;
+    const reserve = Math.max(estimateTokens(notice(end, end)), estimateTokens(notice()));
+    select: for (let rank = 0; rank < 2; rank++) {
+      for (let i = items.length - 1; i >= 0; i--) {
+        const item = items[i];
+        if (item.rank !== rank || item.said.omitted) continue;
+        const mark = item.span && !marks.has(item.span);
+        const cost = item.cost + (mark ? estimateTokens(marker(item.span)) : 0);
+        if (cost + (prior || selected.size + 1 < items.length ? reserve : 0) > left) break select;
+        left -= cost;
+        selected.add(item);
+        if (mark) marks.add(item.span);
+      }
+    }
+    const omitted = items.filter(item => !selected.has(item));
+    const first = prior ?? omitted[0]?.said.line;
+    const missing = omitted.length || prior ? notice(first, omitted.length ? omitted.at(-1).said.line : items[0].said.line - 1) : "";
+    const parts = [];
+    const kept = new Set();
+    // Newest turns first, original order within each turn, including standalone reports.
+    let group = [];
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      if (selected.has(item)) {
+        group.push(item.text);
+        kept.add(item.x);
+      }
+      if (i === 0 || item.user || items[i - 1].span !== item.span) {
+        if (group.length) {
+          if (marks.delete(item.span)) parts.push(marker(item.span));
+          parts.push(group.reverse().join(""));
+          group = [];
+        }
+      }
+    }
+    const text = (parts.length ? heading + parts.join("") : "") + missing;
+    const result = estimateTokens(text) <= room ? text : "";
+    Object.assign(report, { exchanges: kept.size, omittedExchanges: exchanges.length - kept.size,
+      omittedMessages: omitted.length, exchangeTokens: estimateTokens(result), historyRoom: room });
+    return result;
+  }
+
   function historyRoom(threshold, reserved) {
     if (!(threshold > 0)) return HISTORY_TOKENS;
     return Math.max(
@@ -266,6 +431,14 @@ const compactRules = (() => {
   }
 
   // ───────────────────────────── compacting ─────────────────────────────
+  // Both writers require the closing line. The copied excerpt can span lines, but is never stored.
+  function splitReply(text) {
+    const reply = String(text ?? "").trimEnd();
+    const at = reply.lastIndexOf("\nLAST SEEN:");
+    const suffix = reply.slice(at + "\nLAST SEEN:".length).trim();
+    if (at >= 0 && suffix && suffix.length <= 400) return reply.slice(0, at).trim() || undefined;
+  }
+
   function summaryMessage(text, history) {
     const body = text.startsWith(CONTINUATION_HEAD) ? text : `${CONTINUATION_HEAD}\n\n${text}`;
     return { role: "user", text: `${body}\n\n${HISTORY_NOTE}${history}\n\n${CONTINUE}`, toolUses: [] };
@@ -280,8 +453,7 @@ const compactRules = (() => {
    * by itself when it stands behind that message and skips earlier attachments.
    */
   function sentBeforeVerbatim(transcript, coveredLine, firstLine) {
-    if (coveredLine === undefined) return [];
-    return (transcript?.queued ?? []).filter((q) => q.line > coveredLine && q.line < firstLine);
+    return (transcript?.queued ?? []).filter((q) => q.line === undefined || (q.line > coveredLine && q.line < firstLine));
   }
 
   /** If the first live row is unaligned, stop at the last known covered row. */
@@ -295,23 +467,161 @@ const compactRules = (() => {
     return Math.min(covered ?? Infinity, end);
   }
 
+  function originalGuide({ path, lineCount, sid, host, lookup } = {}) {
+    const codex = host === "codex";
+    const id = /^[a-zA-Z0-9_-]+$/.test(sid || "") ? sid : '${SID:?Set SID to the session ID}';
+    let file;
+    if (path && /^(?:\/|[A-Za-z]:[\\/])/.test(path)) {
+      file = "'" + path.replace(/'/g, "'\\''") + "'";
+    } else {
+      // The printed recovery command also works if Node itself is unavailable.
+      if (!lookup && typeof require === "function") {
+        lookup = require("node:fs").readFileSync(require.resolve("./transcript-lookup.sh"), "utf8");
+      }
+      file = lookup ? '$(set -- ' + (codex ? 'codex "rollout-*-' : 'claude "') + id + '.jsonl"\n' + lookup.trim() + '\n)'
+        : '"${FILE:?Set FILE to the transcript path}"';
+    }
+    const end = lineCount > 0 ? "through L" + lineCount : "through the last line before this compaction";
+    return "An earlier switch may have left requests only in the original. " +
+      "For anything missing, search the original transcript (" + end + ") before guessing or asking again. " +
+      "Replace term and 1 with the search text and line number." + (codex ? "" : " Or Read FILE at offset N, limit 1.") +
+      "\n```bash\nFILE=" + file + "\ngrep -nF -- 'term' \"$FILE\"\nsed -n '1p' \"$FILE\"\n```";
+  }
+
+  function gapNote(pointer, includeBody = true) {
+    const end = pointer?.lineCount;
+    const previous = pointer?.previous?.summary;
+    const span = previous
+      ? "the messages since the last complete summary" + (end ? " through L" + end : " up to this switch")
+      : end ? "L1–L" + end : "the original conversation before this switch";
+    return "No summary for " + span + ". See FILE below." +
+      (includeBody && previous ? "\n\nLast complete summary (earlier work):\n" + previous : "");
+  }
+
+  function writerContext(pointer, { host, sid }) {
+    if (!pointer?.previous && !pointer?.boundaryLine) return "";
+    return gapNote(pointer) + "\n\n" + originalGuide({ ...pointer, host, sid }) +
+      "\nUse the original if needed and available. Carry this pointer forward for any details missing from the summary.";
+  }
+
+  // A partial read cannot establish coverage. Keep the watcher's dated
+  // quotations, supplement them from the readable tail and the engine, and
+  // account for repeated identical requests by occurrence, never by a Set.
+  function recoveredExchanges(msgs, cut, transcript) {
+    const out = [];
+    const counts = new Map();
+    const key = (role, text) => role + "\0" + text;
+    function include(list) {
+      const seen = new Map();
+      function fresh(role, said) {
+        const id = key(role, said.text);
+        const n = (seen.get(id) ?? 0) + 1;
+        seen.set(id, n);
+        if (n <= (counts.get(id) ?? 0)) return false;
+        counts.set(id, n);
+        return true;
+      }
+      for (const x of list) {
+        const person = x.person.filter(p => fresh("user", p));
+        const answer = x.answer && fresh("assistant", x.answer) ? x.answer : undefined;
+        if (person.length || answer) out.push({ ...x, person, answer });
+      }
+    }
+    const primary = transcript.backup ?? transcript.exchanges;
+    // The engine only echoes the current interval. A repeated instruction from
+    // an earlier interval must not cancel a new one with the same words.
+    const old = s => s.spansAgo > 0 || s.line <= transcript.boundaryLine;
+    for (const x of primary) {
+      const person = x.person.filter(old);
+      const answer = x.answer && old(x.answer) ? x.answer : undefined;
+      if (person.length || answer) out.push({ ...x, person, answer });
+    }
+    const earlier = out.length;
+    include(primary.map(x => ({
+      ...x, person: x.person.filter(p => !old(p)), answer: x.answer && !old(x.answer) ? x.answer : undefined,
+    })));
+    if (transcript.backup) include(transcript.exchanges.filter(x => !old(x.person[0])));
+    include(transcript.queued.map(q => ({ person: [q] })));
+    include(exchangesOf(msgs));
+    const selected = recentHistory(out, transcript.boundaryLine);
+    const live = new Map();
+    for (const m of msgs.slice(cut)) {
+      const id = key(m.role, unmarked(m));
+      live.set(id, (live.get(id) ?? 0) + 1);
+    }
+    function kept(role, said) {
+      const id = key(role, said.text);
+      if (!live.get(id)) return true;
+      live.set(id, live.get(id) - 1);
+      return false;
+    }
+    for (let i = out.length - 1; i >= earlier; i--) {
+      const x = out[i];
+      x.person = x.person.slice().reverse().filter(p => kept("user", p)).reverse();
+      if (x.answer && !kept("assistant", x.answer)) {
+        delete x.answer;
+        x.continued = true;
+      }
+    }
+    return selected.filter(x => x.person.length || x.answer);
+  }
+
   function assemble(msgs, summary, report, transcript) {
-    const cut = verbatimStart(msgs, summary.anchor, lastCompactionIndex(msgs) + 1);
+    const cut = verbatimStart(msgs, summary.anchor);
     const verbatim = msgs.slice(cut);
     const firstLine = lineFrom(transcript?.lines ?? [], cut) ?? Infinity;
-    const sent = sentBeforeVerbatim(transcript, summary.coveredLine, firstLine);
-    const before = sent.map((q) => built("user", SENT, q));
-    const exchanges = transcript
-      ? coveredExchanges(transcript, historyThrough(transcript, cut, verbatim.length, summary.coveredLine))
-      : exchangesOf(msgs, undefined, cut);
-    const reserved = messageTokens(summaryMessage(summary.text, "")) + sumTokens(before) + sumTokens(verbatim);
-    const room = historyRoom(Number(report.threshold), reserved);
-    const head = summaryMessage(summary.text, historySection(exchanges, room, report));
+    const automatic = report.trigger === "auto" || report.host === "codex";
+    const recover = automatic && transcript?.partial;
+    const exchanges = recover ? recoveredExchanges(msgs, cut, transcript)
+      : transcript && !transcript.partial
+        ? coveredExchanges(transcript, historyThrough(transcript, cut, verbatim.length, summary.coveredLine), automatic)
+        : exchangesOf(msgs, undefined, cut);
+    const quoted = new Set(exchanges.flatMap(x => x.person.map(p => p.line)));
+    const sent = recover ? [] : sentBeforeVerbatim(transcript, summary.source === "none" ? transcript?.boundaryLine ?? 0 : summary.coveredLine, firstLine)
+      .filter(q => q.line === undefined || !quoted.has(q.line));
+    const before = sent.map((q) => built("user", SENT, q, report.trigger === "auto"));
+    const text = summary.text + "\n\n" + originalGuide({ ...report, path: transcript?.path, lineCount: transcript?.lineCount });
+    let reserved = messageTokens(summaryMessage(text, "")) + sumTokens(before) + sumTokens(verbatim);
+    // On a reactive overflow the engine may be far below its usual threshold.
+    const threshold = Number(report.threshold);
+    const prefix = report.prefixTokens ?? transcript?.prefixTokens ?? 0;
+    const safeRoom = threshold ? safeLimit(threshold) - prefix : Infinity;
+    const ceiling = Math.min(safeRoom, report.tokensBefore || Infinity);
+    // A single late tool can fill the window. Preserve the call/result pairing,
+    // the original line and all user text. Never mutate the host's messages.
+    let requests = 0;
+    if (automatic && verbatim.length) {
+      for (const x of exchanges) for (const p of x.person) {
+        if (p.spansAgo > 0 || p.line <= transcript?.boundaryLine) continue;
+        requests += estimateTokens(entry("User", p, Infinity, true));
+      }
+      if (requests) requests += estimateTokens(HISTORY_HEAD) + 80; // record header and omission reference
+    }
+    if (automatic && reserved + requests >= safeRoom) {
+      for (let i = 0; i < verbatim.length && reserved + requests >= safeRoom; i++) {
+        const original = verbatim[i];
+        if (!original.toolResults?.length) continue;
+        const line = transcript?.lines?.[cut + i];
+        const reference = line ? "read L" + line : "see original transcript";
+        const toolResults = original.toolResults.map(r => ({ ...r, text: "[Tool result omitted, " + reference + "]" }));
+        const replacement = { ...original, toolResults };
+        const saved = messageTokens(original) - messageTokens(replacement);
+        if (saved <= 0) continue;
+        verbatim[i] = replacement;
+        reserved -= saved;
+      }
+    }
+    const room = automatic
+      ? Math.max(0, Math.floor(ceiling - reserved - 1))
+      : historyRoom(report.trigger ? Math.min(threshold || Infinity, sumTokens(msgs)) : threshold, reserved);
+    const history = automatic
+      ? automaticHistory(withReports(exchanges, msgs, cut, transcript), room, report, transcript)
+      : historySection(exchanges, room, report);
+    const head = summaryMessage(text, history);
     Object.assign(report, {
       messagesBefore: msgs.length,
       anchor: summary.anchor,
       verbatimStart: cut,
-      anchorFromLastSeen: summary.lastSeen ?? null,
       summaryTokens: messageTokens(head),
       sentBeforeVerbatim: sent.length,
       verbatimMessages: verbatim.length,
@@ -354,6 +664,7 @@ const compactRules = (() => {
     msgs.forEach((m, i) => {
       if (m.role !== "assistant") answering = undefined;
       const said = { ...(known ? { line: known.lines[i], timestamp: known.timestamps?.[i] } : {}), text: unmarked(m) };
+      if (known?.spansAgo) said.spansAgo = known.spansAgo[i];
       const last = out[out.length - 1];
       if (i >= cut) {
         if (last && !last.answer && (looksTyped(m) || (m.role === "assistant" && said.text && !goesOnToCall(msgs, i))))
@@ -384,9 +695,9 @@ const compactRules = (() => {
   }
 
   return Object.freeze({
+    originalGuide, gapNote, splitReply, writerContext,
     CONTINUATION_HEAD,
-    MIN_EXCHANGES,
-    recentHistory,
+    recentHistory, dialogue, safeLimit,
     SENT,
     anchorFromCovered,
     assemble,

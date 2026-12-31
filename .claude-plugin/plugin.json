@@ -1,7 +1,7 @@
 {
   "name": "super-token-saver",
   "version": "3.11.0",
-  "description": "45% cost reduction measured. Cache expiry prevention, SubTask auto-delegation, zero-cost context restoration, real-time cost dashboard. The only Claude Code plugin built from CC source analysis.",
+  "description": "Resume project conversations across Claude Code and Codex accounts, prepare summaries in the background, save handoffs and track usage.",
   "author": {
     "name": "ww-w-ai"
   },

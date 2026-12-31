@@ -1,16 +1,6 @@
 #!/usr/bin/env node
 /**
- * test-visible-text.js — gate for the rule that what the person saw comes back whole through
- * /s-continue (preprocess.js → restore.js), and for the limits it shares with the super-compact module.
- *
- * Runs on a synthetic transcript under a throwaway HOME. Pins: every message of the person and every
- * reply comes out letter for letter, code, tables, lists and line breaks included, also in the middle of
- * a long turn; text that looks like a line of the format changes nothing; a message sent while the
- * assistant worked stands in its place; the copies a compaction writes behind its boundary are left out
- * and rows that only look old are not; a far too long message keeps a long start and end with its line;
- * past the bound the oldest give way and the text says so; --whole keeps the chosen turns; --turns lists
- * them; the limits stand in one file only.
- *
+ * Manual and automatic restoration share dialogue selection.
  * Usage: node scripts/test-visible-text.js
  */
 
@@ -53,7 +43,7 @@ function restore(file, ...args) {
 }
 const times = (text, part) => text.split(part).length - 1;
 
-// ── 1. everything the person saw, whole ──────────────────────────────────────
+// ── 1. manual dialogue ──────────────────────────────────────
 
 const REPORT = (n) => `Report ${n}\n\n| table | rows |\n|---|---|\n| users | ${n}00 |\n\n- one\n- two\n- three\n\n★ Insight ─────\nthe reason ${n}\n─────────\n\n${"The counts still match. ".repeat(30)}\nNext: "part ${n + 1}"`;
 const ASK = "Please run this:\n\n```js\nif (a) {\n    b();\n}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n1. first\n2. second\n3. third\n\nand mention idle_notification.";
@@ -73,10 +63,11 @@ const rows = [
 let r = restore(transcript(rows));
 check("restore exits 0", r.code === 0, r.err);
 check("the person's message is whole: code, table, list, line breaks", r.plain.includes(`User: "${ASK}"\n`));
-check("all 60 reports of one turn are whole, those in the middle too", reports.every((t) => times(r.plain, `"${t}"\n`) === 1));
+check("all 60 substantive reports stay whole", reports.every((t) => times(r.plain, `"${t}"\n`) === 1));
 check("a message sent while the assistant worked stands between the replies around it",
-  r.plain.indexOf(reports[30]) < r.plain.indexOf(`User, while the assistant worked: "${SENT}"`) && r.plain.indexOf(SENT) < r.plain.indexOf(reports[31]) && r.plain.includes(SENT));
-check("text that looks like the format is whole and opens nothing", times(r.plain, `"${TRICKY}"\n`) === 2 && times(r.out, "\n[Session:") === 3, `${times(r.plain, `"${TRICKY}"\n`)} / ${times(r.out, "\n[Session:")}`);
+  r.plain.indexOf(reports[30].slice(0, 100)) < r.plain.indexOf(`User, while the assistant worked: "${SENT}"`) && r.plain.indexOf(SENT) < r.plain.indexOf(reports[31].slice(0, 100)) && r.plain.includes(SENT));
+check("format-like content opens nothing and stays whole",
+  r.plain.includes(`User: "${TRICKY}"`) && r.plain.includes(`"${TRICKY}"`) && times(r.out, "\n[Session:") === 3);
 check("tool calls, results, notifications and idle notices are left out", !/TOOL_INPUT|TOOL_OUTPUT|MACHINE_NOTE|AGENT_NOTE|"idle_notification"/.test(r.out));
 check("each reply carries the line of its record", r.out.includes(`\n2. [L5] "Report 1\n`));
 check("nothing is announced as cut", !r.out.includes("To fit the restore"));
@@ -106,7 +97,7 @@ check("a message stands once however often a compaction wrote it again", times(r
 check("a message the person really sent twice stands twice", times(r.out, '"QUESTION_A"') === 2, `${times(r.out, '"QUESTION_A"')}`);
 check("an old row that is no copy stays", r.out.includes("OLD_BUT_NEW"));
 check("no built message or note is taken for the person's", !/already handled\) |compaction note, not/.test(r.out));
-check("a compaction's summary is a mark, no message of the person", r.out.includes('System: "[summary of a compaction]"') && !r.out.includes("SUMMARY"));
+check("summary stands outside dialogue", r.out.includes("Compact result\nThis session") && !r.out.includes('User: "This session') && !r.out.includes("System:"));
 r = restore(transcript(compacted), "--before-boundary");
 check("--before-boundary leaves out what follows the last boundary", r.out.includes("ANSWER_B") && !r.out.includes("ANSWER_C"));
 const isCopy = copyFilter();
@@ -139,7 +130,7 @@ const forked = [
 r = restore(transcript(forked));
 check("a session forked after a compaction keeps the messages it got, without their marks",
   r.plain.includes('User: "FORK_QUESTION\n\nFORK_SECOND"') && r.plain.includes('"FORK_ANSWER\n\nFORK_REPORT"') && !/already handled\)|tool steps omitted/.test(r.out));
-check("and its summary, since nothing else tells what was before", /System: "This session is being continued[^"]*SUMMARY_OF_ALL"/.test(r.out));
+check("forked summaries are separate from dialogue", times(r.out, "SUMMARY_OF_ALL") === 1 && r.out.includes("Compact result"));
 
 // ── 2b. what is not the person's, and what only looks like it is not ─────────
 
@@ -169,8 +160,8 @@ fs.writeFileSync(codexFile, [
   said("user", "after"),
 ].map((x) => JSON.stringify(x)).join("\n") + "\n");
 r = restore(codexFile);
-check("Codex: the person's message and all 30 reports of a turn are whole, tool traffic is not there",
-  r.plain.includes(`User: "${ASK}"\n`) && reports.slice(0, 30).every((t) => times(r.plain, `"${t}"\n`) === 1) && !/TOOL_INPUT|TOOL_OUTPUT/.test(r.out));
+check("Codex: the person's message and all 30 fill reports keep their starts, tool traffic is not there",
+  r.plain.includes(`User: "${ASK}"\n`) && reports.slice(0, 30).every((t) => times(r.plain, `"${t.slice(0, 100)}…"\n`) === 1) && !/TOOL_INPUT|TOOL_OUTPUT/.test(r.out));
 check("Codex: each reply names the line of the rollout", r.out.includes('1. [L3] "Report 0') && r.out.includes(codexFile));
 const hook = spawnSync("bash", [path.join(__dirname, "..", "hooks", "s-continue-after-compact.sh")], {
   env: { ...process.env, HOME, CODEX_HOME: path.join(HOME, ".codex") }, encoding: "utf8",
@@ -195,16 +186,11 @@ check("a queued message of the person only", queuedText(queued("x")) === "x" && 
 const many = Array.from({ length: 400 }, (_, i) => [user(`ask ${i} ${"u".repeat(1000)}`), reply(`said ${i} ${"r".repeat(1500)}`)]).flat();
 const manyFile = transcript(many);
 r = restore(manyFile);
-const note = /\(To fit the restore, (\d+) older messages keep only their start and (\d+) are left out/.exec(r.out);
-check("past the bound the text says how many are cut and left out", Boolean(note) && Number(note[1]) > 0 && Number(note[2]) > 0);
-check("the newest are whole, the oldest gone", r.out.includes(`said 399 ${"r".repeat(1500)}`) && !r.out.includes("said 0 "));
-check("the restore stays within its bound", estimateTokens(r.out) <= (LIMITS.restore.whole + LIMITS.restore.starts) * 1.05, `${estimateTokens(r.out)}`);
-const half = restore(manyFile, "--sessions", "2");
-check("--sessions 2 halves the bound", Math.abs(estimateTokens(half.out) / estimateTokens(r.out) - 0.5) < 0.05);
+check("one span has no total ceiling", estimateTokens(r.out) > 100000 && r.out.includes("said 0 ") && r.out.includes("said 399 "));
 const turns = JSON.parse(restore(manyFile, "--turns").out);
-check("--turns lists every message of the person with its line", turns.length === 400 && turns[2].line === 5 && turns[2].text.startsWith("ask 2 ") && turns[2].text.length === 300);
+check("--turns lists selected user lines", turns.length === 400 && turns[2].line === 5 && turns[2].text === many[4].message.content);
 r = restore(manyFile, "--whole", "5,L7");
-check("--whole keeps old turns whole", r.out.includes(`ask 2 ${"u".repeat(1000)}`) && r.out.includes(`said 3 ${"r".repeat(1500)}`) && !r.out.includes("said 4 "));
+check("topic selects just those turns in full", r.out.includes("ask 2 " + "u".repeat(1000)) && r.out.includes("said 3 " + "r".repeat(1500)) && !r.out.includes("said 4 "));
 const fitted = fitNewestFirst([{ text: "old", line: 1 }, { text: "new", line: 2 }], { whole: 14, starts: 0 });
 check("the older message gives way first", fitted.texts[0] === null && fitted.texts[1] === "new" && fitted.leftOut === 1);
 

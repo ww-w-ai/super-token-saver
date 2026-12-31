@@ -21,17 +21,10 @@
 
 const fs = require("fs");
 const path = require("path");
-const os = require("os");
+const { codexSessionRoots } = require("./transcript-roots");
 const { CODEX_BASE, projectNameFromCwd } = require("./cache-paths");
 const { accountHash } = require("./accounts");
 
-// Codex resolves its own state directory through CODEX_HOME, so honour it —
-// a non-default Codex home would otherwise be invisible to this tool.
-const CODEX_HOME = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
-const CODEX_ROOTS = [
-  path.join(CODEX_HOME, "sessions"),
-  path.join(CODEX_HOME, "archived_sessions"),
-];
 // Inside the Codex sub-tree, dot-prefixed so forHost('codex').listProjects() skips it.
 const NORMALIZED_ROOT = path.join(CODEX_BASE, ".normalized");
 const INDEX_PATH = path.join(NORMALIZED_ROOT, "index.json");
@@ -48,7 +41,8 @@ const INDEX_PATH = path.join(NORMALIZED_ROOT, "index.json");
 // communication for Codex the way it already does for Claude Code's
 // SendMessage/teammate-message/task-notification records. A v3 file has none
 // of these rows, so it must be rewritten too.
-const NORMALIZED_FORMAT_VERSION = 4;
+// v5 retains boundary summaries and image positions without binary data.
+const NORMALIZED_FORMAT_VERSION = 5;
 // The session index caches readSessionMeta()'s result, so it versions with that shape,
 // not with the normalized files. v5 adds `account`. v6 adds `nonInteractive`.
 const INDEX_VERSION = 6;
@@ -125,7 +119,7 @@ function walkJsonl(dir, out) {
 
 function listCodexFiles() {
   const out = [];
-  for (const root of CODEX_ROOTS) walkJsonl(root, out);
+  for (const root of codexSessionRoots()) walkJsonl(root, out);
   return out;
 }
 
@@ -198,6 +192,7 @@ function listCodexSessions(cwd, options = {}) {
   const cached = loadIndex();
   const next = {};
   const results = [];
+  const seen = new Set();
   let dirty = false;
 
   for (const file of files) {
@@ -219,6 +214,8 @@ function listCodexSessions(cwd, options = {}) {
     // the user never typed in them, so they stay out of the session list by
     // the same rule list-sessions already applies to Claude subtasks.
     if (!includeSubagents && meta.isSubagent) continue;
+    if (seen.has(meta.sessionId)) continue;
+    seen.add(meta.sessionId);
     results.push({ path: file, ...meta, mtime: stat.mtime, size: stat.size });
   }
 
@@ -238,7 +235,7 @@ function normalizedPathFor(cwd, sessionId) {
  * Translate one Codex row into a CC-shaped row, or null to emit a placeholder.
  * `meta` carries sessionId/cwd so every emitted row looks like CC's own.
  */
-function translateRow(row, meta) {
+function translateRow(row, meta, line) {
   const ts = row.timestamp || null;
 
   // Context loss. CC's detector reads `system/compact_boundary`, so Codex's
@@ -246,7 +243,7 @@ function translateRow(row, meta) {
   // compacted Codex session earns the same "#0, restore the pre-loss part"
   // treatment a compacted Claude session gets.
   if (row.type === "compacted") {
-    return { type: "system", subtype: "compact_boundary", compactMetadata: { trigger: "auto" }, timestamp: ts };
+    return { type: "system", subtype: "compact_boundary", compactMetadata: { trigger: "auto" }, summary: row.payload?.message, timestamp: ts };
   }
   // The model id never rides on the usage row (see CODEX-PORT-BACKLOG.md) —
   // it is only on `turn_context`. Emitted as its own host-neutral row so the
@@ -335,7 +332,9 @@ function translateRow(row, meta) {
 
   if (role !== "user" && role !== "assistant") return null; // any other injected role
 
-  const text = textFromBlocks(p.content);
+  const content = Array.isArray(p.content) ? p.content.map(b =>
+    ["image", "input_image"].includes(b?.type) ? { type: "text", text: "[image L" + line + "]" } : b) : p.content;
+  const text = textFromBlocks(content);
   if (!text) return null;
 
   const out = {
@@ -345,7 +344,8 @@ function translateRow(row, meta) {
     sessionId: meta.sessionId,
     cwd: meta.cwd,
   };
-  if (role === "user" && isMetaUserText(text)) out.isMeta = true;
+  const kinds = p.internal_chat_message_metadata_passthrough?.content_item_kinds;
+  if (role === "user" && (Array.isArray(kinds) ? !kinds.some(k => String(k).startsWith("user.")) : isMetaUserText(text))) out.isMeta = true;
   return out;
 }
 
@@ -410,11 +410,11 @@ function forEachLine(filePath, fn, chunkBytes = 8 << 20) {
   }
 }
 
-function normalizeLine(line, meta) {
+function normalizeLine(line, meta, number) {
   if (!line.trim()) return SKIP_LINE;
   let row;
   try { row = JSON.parse(line); } catch { return SKIP_LINE; }
-  const translated = translateRow(row, meta);
+  const translated = translateRow(row, meta, number);
   return translated ? JSON.stringify(translated) : SKIP_LINE;
 }
 
@@ -444,7 +444,7 @@ function normalizeCodexTranscript(srcPath, meta) {
   try {
     let written = 0;
     forEachLine(srcPath, (line) => {
-      fs.writeSync(outFd, normalizeLine(line, resolved) + "\n");
+      fs.writeSync(outFd, normalizeLine(line, resolved, written + 1) + "\n");
       written++;
     });
     if (written === 0) fs.writeSync(outFd, "\n");
@@ -461,7 +461,7 @@ module.exports = {
   INCOMING_ENVELOPE,
   isMetaUserText,
   textFromBlocks,
-  CODEX_ROOTS,
+  get CODEX_ROOTS() { return codexSessionRoots(); },
   NORMALIZED_ROOT,
   listCodexSessions,
   readSessionMeta,

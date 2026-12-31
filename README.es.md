@@ -2,7 +2,7 @@
 
 **El único plugin de Claude Code que realmente lee el código fuente de CC para encontrar adónde van tus tokens — y lo corrige automáticamente. Gasta menos, programa más.**
 
-> Resultado medido: **reducción de costos del 45 %** en una carga de trabajo real de $326/día → $180/día. Delegación automática a SubTasks, restauración de contexto sin costo, un panel de análisis completo y un guardián para la expiración de caché. Una sola instalación, cero configuración.
+> Resultado medido: **reducción de costos del 45 %** en una carga de trabajo real de $326/día → $180/día. Delegación automática a SubTasks, un panel de análisis completo y un guardián para la expiración de caché. Una sola instalación, cero configuración.
 
 Funciona con **Max Plan ($200/mes)** y **API de pago por uso**. El mismo plugin, las mismas funciones. Más poderoso para cada usuario — especialmente cuando cada token es dinero real.
 
@@ -14,8 +14,8 @@ Funciona con **Max Plan ($200/mes)** y **API de pago por uso**. El mismo plugin,
 | ------- | ------------ | ------ |
 | 🧠 Session Architect | Delega automáticamente el trabajo pesado a SubTasks (caché 37,5 % más barata) | El contexto se mantiene pequeño, los costos bajan |
 | 🪶 Concise Mode | Elimina el relleno en respuestas, mantiene la sustancia | Menos tokens de salida por respuesta |
-| 🔄 /s-continue | Reemplaza /compact — cero llamadas LLM, cero costo, cero pérdida de información, y también restaura sesiones de **Codex** | Restauración de contexto gratuita en ambas herramientas |
-| 🤝 /s-compact | Escribe un traspaso de sesión que /s-continue carga automáticamente — captura hallazgos de subagentes y resultados de herramientas que la transcripción pierde | La siguiente sesión también recupera el contexto oculto |
+| 🔄 /s-continue | La extracción no pide un resumen. El texto recuperado ocupa contexto. | Claude Code · Codex |
+| 🤝 /s-compact | Combina el relevo anterior, el diálogo y los resultados clave de las herramientas. Excluye los pasos para guardar el relevo. | `/s-compact` → `/s-continue last` |
 | 📊 Status Line | Costo en tiempo real, tamaño de contexto, límite de velocidad — bajo 50 ms | Ver problemas antes de que te cuesten dinero |
 | 📈 /usage-view | Panel HTML interactivo con análisis impulsado por IA | Análisis forense de costos completo en un clic |
 | ✂️ /setup-git-lite | Elimina 2.200 tokens ocultos que CC inyecta cada sesión | ~$48/mes ahorrados solo en instrucciones de git |
@@ -66,7 +66,9 @@ Para eliminar 2.200 tokens ocultos de las instrucciones git integradas de CC ([d
 
 ## 🗜️ super-compact · Claude Code & Codex
 
-Ambos entornos preparan un resumen con la misma regla cerca de su propio límite de compactación. El historial fechado desde la compactación anterior incluye al menos cinco intercambios si están disponibles y caben en el presupuesto, con los más recientes primero. Se conservan los mensajes y resultados de herramientas no cubiertos; el resumen preparado se usa una vez. Codex conserva su propio resumen y, si no hay preparación, usa ese resumen, el último 5 % literal y el historial.
+El complemento prepara el resumen en segundo plano sin esperar a que termine. El programa puede pausar la conversación. Si falta espacio, los números de línea indican las omisiones.
+
+Ambos entornos preparan un resumen con la misma regla cerca de su propio límite de compactación. Se conserva el diálogo desde la última compactación. Si escribiste menos de cinco mensajes, se añaden fragmentos anteriores solo hasta llegar a cinco. Se conservan los mensajes y resultados de herramientas no cubiertos; el resumen preparado se usa una vez. Codex conserva su propio resumen y, si no hay preparación, usa ese resumen, el último 5 % literal y el historial.
 
 ---
 
@@ -109,63 +111,34 @@ Instala una vez, se aplica en todas partes.
 
 ## 🔄 Función 2: /s-continue — Restauración de Contexto
 
-**Reemplaza `/compact`. Cero llamadas LLM. Cero costo de tokens. Cero pérdida de información.**
+`/s-continue last` recupera el último tramo cerrado de la conversación. Puedes elegir tramos anteriores o una hora de inicio. Si hay menos de cinco mensajes tuyos, completa los que faltan. Solo se usa el relevo de la sesión inmediatamente anterior al seleccionarla.
 
-`/compact` envía tu contexto completo (~1M tokens) al LLM para comprimirlo en un resumen del 3,3 %. Si la caché ha expirado, eso solo ya desencadena un re-caché completo. La pérdida de información es inevitable.
+Recupera el resumen y tus mensajes completos. En cada turno conserva la primera y la última respuesta y todas las intermedias con al menos tres líneas no vacías. · Inicio de los anteriores **200 / 100** · `L{n}`
 
-`/s-continue` adopta un enfoque completamente diferente. Preprocesa la transcripción de la sesión anterior y la carga directamente. Sin llamada LLM. Sin costo. Tus mensajes y las respuestas de Claude vuelven palabra por palabra; las llamadas a herramientas y sus resultados quedan fuera. Una restauración admite unos 100K tokens: si la conversación es más larga, de los mensajes más antiguos solo queda el comienzo y los anteriores a esos se omiten. Cada mensaje restaurado lleva `L{n}`, su número de línea en la transcripción original.
+`/s-continue last --span 2,4` · `/s-continue last --since 09:30`
 
-|                         | /compact                          | /s-continue                        |
-| ----------------------- | --------------------------------- | -------------------------------- |
-| Cómo funciona            | Envía el contexto completo al LLM para un resumen | Preprocesa la transcripción, la lee directamente |
-| Llamadas LLM               | Necesarias (típicamente 100K+ tokens) | 0                                |
-| Costo de tokens              | Alto                              | 0                                |
-| Pérdida de información        | Sí (resumen del 3,3 %)                | Ninguna (original preservado)        |
-| Velocidad de procesamiento        | Decenas de segundos                   | < 1 seg (incluso archivos de 60MB+)       |
-| Cuando la caché expiró   | Costo adicional de re-caché completo         | Sin impacto                        |
-| Restauración de múltiples sesiones   | No posible                      | Compatible                        |
-
-Uso: `/clear` luego `/s-continue`. Verás una lista de sesiones anteriores. Elige una para restaurar. Para recuperación rápida: `/s-continue last`.
-
-**Resultado:** Reanuda el trabajo anterior a costo cero. Sin pérdida de información. Procesa transcripciones de 60MB+ en menos de 1 segundo.
-
-### 🤝 Su pareja: `/s-compact` — traspasa la capa oculta
-
-`/s-continue` restaura la **transcripción** — lo que tú y Claude dijeron. Pero el conocimiento más útil de una sesión de trabajo a menudo vive FUERA de ese diálogo: lo que encontró un **subagente** (su transcripción es un archivo separado que la restauración nunca carga), un **número decisivo en la salida de una herramienta** (un conteo de tests, un benchmark), una **lección aprendida del proceso** ("no se pudo reproducir en headless → era el build, no el código").
-
-Ejecuta `/s-compact` al **final** de una sesión y destila exactamente esa capa oculta en un traspaso, guardado en `~/.claude/super-token-saver-data/<project>/handoff.md`. En la siguiente sesión, `/s-continue` lo **carga automáticamente** encima de la transcripción restaurada — sin pegar nada.
-
-|                     | `/s-continue` solo            | `/s-compact` + `/s-continue` (el conjunto)          |
-| ------------------- | ------------------------------- | ------------------------------------------------ |
-| Recupera            | La transcripción (lo que se dijo)  | La transcripción **más** la capa oculta         |
-| Hallazgos de subagentes   | Perdidos (archivos separados)           | Destilados en el traspaso                       |
-| Números de salida de herramientas | Solo si se citan en el chat    | Extraídos deliberadamente                            |
-| Lecciones del proceso     | —                               | Capturadas para no repetir callejones sin salida              |
-
-**El flujo de trabajo:** termina una sesión con `/s-compact` → empieza la siguiente con `/s-continue`.
-
-### 🔀 Dos herramientas, un solo historial — las sesiones de Codex también se restauran aquí
-
-Codex guarda sus sesiones en `~/.codex/sessions/`; Claude Code, en `~/.claude/projects/`. Ninguno lee los archivos del otro, así que un sprint que se quedaba sin presupuesto en Codex era inalcanzable desde Claude Code, y viceversa.
-
-`/s-continue` ahora lista y restaura ambos. Un rollout de Codex no pasa por un segundo analizador: se reescribe en el formato que escribe Claude Code, **una línea de salida por cada línea de entrada**, así que el mismo pipeline sirve a los dos y cada marca `L{n}` sigue apuntando exactamente a la línea del archivo Codex original. Medido: un rollout de 12 MB y 1.540 líneas se preprocesa en **0,13 s**.
-
-|                        | Sesión de Claude Code | Sesión de Codex |
-| ---------------------- | ------------------- | ------------- |
-| Listada por `/s-continue` | Sí | Sí, limitada al proyecto actual |
-| Restaurada sin coste de LLM | Sí | Sí |
-| Salto `L{n}` al original | Sí | Sí — los números de línea son los del propio rollout |
-| Restauración tras pérdida de contexto (`#0`) | `/compact`, auto-compact | Compactación de Codex y reversión de hilo |
-| Traspaso de `/s-compact` | Compartido por proyecto — se escribe en una herramienta y se carga en la otra |
+La extracción no pide un resumen. El texto recuperado ocupa contexto.
 
 ```
-/s-continue codex                    only Codex sessions
-/s-continue codex : rust migration   the turns matching a topic, restored in full
+/s-continue
+/s-continue last
+/s-continue codex
+/s-continue codex : rust migration
 ```
 
-Dos detalles marcan la diferencia entre una lista correcta y otra que solo parece serlo. El `session_id` de Codex es en realidad el id del **hilo**, que hereda cualquier subagente que se lance, así que las sesiones se identifican por `payload.id` y los rollouts de subagentes se filtran igual que Claude Code ya filtra sus propias transcripciones de subtareas. Y `<codex_internal_context source="goal">` lo inyecta la máquina, así que se conserva en el contexto restaurado pero nunca cuenta como un turno que escribiste tú.
+### `/s-compact` → `/s-continue last`
 
-El plugin también se instala en Codex — mira **[README-CODEX.md](./README-CODEX.md)** ([한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)). `usage-view` sigue siendo exclusivo de Claude Code por ahora. `report-limit` ahora también reporta las ventanas de límite de Codex; `setup-statusline` sigue siendo exclusivo de Claude Code.
+Combina el relevo anterior, el diálogo y los resultados clave de las herramientas. Excluye los pasos para guardar el relevo.
+
+`~/.claude/super-token-saver-data/<project>/handoff.md`
+
+### Claude Code ↔ Codex
+
+Busca este proyecto primero en la cuenta activa y después en la carpeta predeterminada, las adicionales y ambas estructuras de vmux. Cada carpeta se lee una vez. La sesión que guardó el último relevo identificado aparece en la lista aunque se ejecutara en segundo plano.
+
+`CLAUDE_CONFIG_DIR` · `CODEX_HOME` · `SUPER_TOKEN_SAVER_CONFIG_DIRS`
+
+[README-CODEX.md](./README-CODEX.md) · [한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)
 
 ---
 
@@ -238,7 +211,6 @@ Pasa el cursor sobre cualquier punto para ver el texto real del prompt, el recue
 ![Mapa de calor de calendario de uso por hora](docs/images/usage-view-calendar.png)
 
 **Haz clic en cualquier celda para profundizar en las sesiones de esa ventana.** Cada sesión en ese intervalo de tiempo, con costo, recuento de mensajes, desglose de tokens y los primeros/últimos mensajes reales de cada conversación. Expande "Top Token Conversations" para ver qué intercambios específicos quemaron más — cada entrada muestra el texto del prompt, etiquetas de alerta de costo y sugerencias de optimización:
-
 
 **Análisis impulsado por IA (opcional).** Cuando ejecutas `/usage-view` sin `--no-ai`, un analista de IA lee todos tus datos del panel — con referencia de precios de la API incorporada — y produce un informe escrito: factores de costo, anomalías, recomendaciones de optimización. Se muestra automáticamente en el idioma de tu sistema operativo (23 idiomas, RTL incluido; los gráficos/tablas siempre permanecen en LTR):
 
@@ -403,7 +375,7 @@ The prompt cache has expired. Continuing will resend the full context.
 Cost may increase significantly.
 
 👉 /context — Check current context usage before deciding
-👉 /clear → /s-continue — Reset, then restore previous context (recommended, cheapest)
+👉 /clear → /s-continue — Reset, then restore previous context
 👉 Re-send — Continue as-is (full re-cache cost incurred)
 ```
 
@@ -459,7 +431,7 @@ El trabajo pesado se delega a SubTasks. Main solo maneja diseño/decisiones.
 | ----------- | -------------------------------------------- | --------------------------- | ---------------------------------- |
 | Mañana 3h  | Programando (Main: diseño, SubTask: implementación) | Main 100K → 300K (avg 200K) | 900 calls × 200K × ＄0,50/M = ＄90 |
 | Almuerzo/Reunión   | Fuera 2 horas                             | —                           | —                                  |
-| Regreso      | ⚡ Token Guardian (modo block) → /clear + /s-continue | —                           | ＄0 (no LLM calls)                 |
+| Regreso      | ⚡ Token Guardian (modo block) → /clear + /s-continue | — | La extracción no pide un resumen. El texto recuperado ocupa contexto. |
 | Tarde 3h | Continúa programando                             | Main 100K → 300K (avg 200K) | 900 calls × 200K × ＄0,50/M = ＄90 |
 |             | Total                                        |                             | ~＄180                              |
 
@@ -490,7 +462,7 @@ El trabajo pesado se delega a SubTasks. Main solo maneja diseño/decisiones.
     │
 [Session restart]
     │
-    └─ /s-continue → Restores previous context at zero cost (no LLM calls)
+    └─ /s-continue → La extracción no pide un resumen. El texto recuperado ocupa contexto.
 ```
 
 ---
@@ -565,7 +537,7 @@ Si git-lite está habilitado, el plugin **ahorra** ~1.920 tokens por sesión (re
 
 - **Mantén CLAUDE.md ligero.** Se carga en el system prompt en cada llamada a la API. Cada línea cuesta dinero.
 - **Delega el trabajo pesado a SubTasks.** La generación de código, las ediciones de múltiples archivos y las ejecuciones de pruebas no pertenecen a Main. Las SubTasks tienen contexto más pequeño y un nivel de caché más barato.
-- **¿Fuera 1+ hora?** `/clear` → regresa → `/s-continue`. Contexto restaurado a $0.
+- `/clear` → `/s-continue` · La extracción no pide un resumen. El texto recuperado ocupa contexto.
 - **¿[5H] por encima del 70 % (🟡)?** Baja el ritmo. Cambia a tareas de revisión ligeras o aumenta la delegación a SubTask para reducir el recuento de llamadas a la API de Main.
 - **Usa `/btw` para preguntas secundarias.** No entra en el historial de conversaciones, por lo que tu contexto se mantiene ligero.
 
@@ -573,7 +545,7 @@ Si git-lite está habilitado, el plugin **ahorra** ~1.920 tokens por sesión (re
 
 Todo lo anterior aplica, más estas prioridades específicas de la API:
 
-- **Vigila [CTX] como un velocímetro.** Ningún límite de velocidad te detendrá — pero el contexto en 500K+ significa que cada llamada a la API cuesta 2-3 veces lo que debería. `/clear` → `/s-continue` es gratuito y restablece tu multiplicador de costos a la línea base.
+- **Vigila [CTX] como un velocímetro.** Ningún límite de velocidad te detendrá — pero el contexto en 500K+ significa que cada llamada a la API cuesta 2-3 veces lo que debería.
 - **Ejecuta `/usage-view` semanalmente.** Los usuarios de Max Plan tienen un momento natural de "ay" cuando son limitados por velocidad. Tú no — los costos suben silenciosamente. El panel es tu sistema de alerta temprana.
 - **Establece un presupuesto diario mental.** Sin techo, los días de $200 suceden sin darse cuenta. El indicador RUN de la barra de estado hace visible el costo por turno. Si un solo turno supera $1 (🔴), tu contexto es demasiado grande.
 

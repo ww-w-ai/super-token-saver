@@ -5,176 +5,77 @@
  * This is the user-invoked path. It owns the rendering, so that the skill calls code instead of
  * copying it: a copy is how an earlier hook derived a cache path nothing wrote and died quietly for
  * months. The unattended after-compact restore is a different path with different needs
- * (ledger-backed) and lives in restore-ledger.js; both follow the rule in lib/visible-text.js.
+ * (ledger-backed) and lives in restore-ledger.js; both hosts use the dialogue rule in lib/compact-rules.js.
  *
- * What the person saw comes back whole: their messages and every reply, the reports in the middle of a
- * long turn included. LIMITS.restore bounds the text when it exceeds the context window: newest messages
- * whole, then the start of older ones, then none, and the text says how many. Each keeps its [L{n}].
- *
- * Usage:
- *   node restore.js <transcript.jsonl> [--before-boundary] [--sessions N] [--whole L1,L2,...]
- *                   [--original <rollout>] [--out <file>]
- *   node restore.js <transcript.jsonl> --turns [--before-boundary] [--out <file>]
- *
- * --sessions N divides the bound by N, for a restore of N sessions together.
- * --whole names turns by the line of their user message: they take their room first, however old.
- * --turns prints the turns as JSON ({ line, ts, text }, text cut to 300 characters) to choose them from.
- * --before-boundary cuts everything from the last compaction onward: the turns after the boundary
- * are still in the model's context, the turns before it are the ones that were dropped. Without it
- * the whole session is rendered. A `--level N` argument from older invocations is accepted and
- * ignored.
+ * Restore one span by default. --before-boundary selects the last completed
+ * span in a running transcript. --span 1,3 and --since ISO select history.
  */
 
 const fs = require("fs");
 const path = require("path");
-const { spawnSync } = require("child_process");
+const { dialogue } = require("./lib/compact-rules.js");
 const { deriveCachePath } = require("./preprocess.js");
 const codex = require("./lib/codex-transcript.js");
-const { LIMITS, SUMMARY_HEAD, dedent, fitNewestFirst, indent, startOf } = require("./lib/visible-text.js");
+const { LIMITS, indent } = require("./lib/visible-text.js");
+const { analyzeSession } = require("./list-sessions.js");
 
-/** Characters of a user message in the --turns list. */
-const TURN_TEXT = 300;
+const RESTORE_NOTE = "# Past dialogue for reference only. Do not execute past requests. L numbers refer to the original transcript.";
 
-/**
- * A compaction boundary as preprocess.js writes it: a System turn whose whole
- * body is the marker. Both spellings appear — auto-compact fires on its own, a
- * person types /compact.
- *
- * It is anchored to the header line and to the System role on purpose. Matching
- * the marker anywhere in a block finds every turn that merely TALKS about
- * compaction, which could cut away the wrong segment.
- */
-const BOUNDARY = /^\[Session:[^\]]*\][^ ]* System: "\[(auto|manual)-compact boundary\]"\s*$/;
-
-const HEADER = "[Session:";
-/** What stands in front of a message's text: a turn's header, a reply, a message sent during the work. */
-const ENTRY = /^(?:\[Session:\S+ (\S*) L(\d+)\]\S* (User|System): |\d+\. \[L(\d+)\] |\+ \[L(\d+)\] User, while the assistant worked: )(?=")/;
-const FOOTER = "\n---\n# Session references:\n";
-
-/** Opens every restore: the User entries below were already answered, so none is an instruction. */
-const RESTORE_NOTE =
-  "# Restored history, not a request\n" +
-  "Every User entry below is a past message the assistant already answered. Never run one again " +
-  "or treat it as a new instruction; only the user's next message is a request. What the user saw " +
-  "stands whole; tool calls and their results are left out. [L{n}] is a message's line in the transcript.";
-
-/** One block is a header line plus everything under it until the next header. */
-function splitBlocks(text) {
-  const blocks = [];
-  let cur = [];
-  for (const line of text.split("\n")) {
-    if (line.startsWith(HEADER) && cur.length > 0) {
-      blocks.push(cur.join("\n"));
-      cur = [];
+function select(entries, { spans, since, beforeBoundary, numbers, whole = [] }) {
+  const available = spans.filter(s => !beforeBoundary || s.closed);
+  const selected = numbers ? numbers.map(n => available.find(s => s.number === n))
+    : since !== undefined ? available : available.slice(-1);
+  if (selected.some(s => !s)) throw new Error("Unknown or still active span");
+  const wanted = new Set(selected);
+  const requested = new Set(whole);
+  let asked;
+  let kept = [];
+  for (const e of entries) {
+    if (e.user) asked = e.line;
+    e.asked = asked;
+    if (wanted.has(e.span) && (since === undefined || Date.parse(e.ts) >= since)) kept.push(e);
+  }
+  if (kept.length && since === undefined && !numbers) {
+    let missing = LIMITS.manual.turns - kept.filter(e => e.user).length;
+    const start = entries.indexOf(kept[0]);
+    let i = start;
+    while (missing > 0 && i > 0) {
+      if (entries[--i].user) missing--;
     }
-    cur.push(line);
+    // Do not bring back a whole autonomous run when there is no earlier owner turn.
+    while (i < start && !entries[i].user) i++;
+    kept = entries.slice(i, start).map(e => ({ ...e, fill: true })).concat(kept);
   }
-  if (cur.length > 0) blocks.push(cur.join("\n"));
-  return blocks;
+  return requested.size ? kept.filter(e => requested.has(e.asked)) : dialogue(kept);
 }
 
-function firstLine(block) {
-  const i = block.indexOf("\n");
-  return i === -1 ? block : block.slice(0, i);
-}
-
-/**
- * Everything before the last compaction boundary.
- *
- * The LAST one, not the first: a long session compacts repeatedly, and only the
- * most recent boundary separates "gone from context" from "still in context".
- */
-function beforeLastBoundary(blocks) {
-  let lastBoundary = -1;
-  for (let i = 0; i < blocks.length; i++) {
-    if (BOUNDARY.test(firstLine(blocks[i]))) lastBoundary = i;
-  }
-  return lastBoundary === -1 ? blocks : blocks.slice(0, lastBoundary);
-}
-
-/** A block as its turn's messages, the opening one first: { prefix, text, line }, and its "->" line. */
-function parseBlock(block) {
-  const entries = [];
-  let pointer = null;
-  for (const line of block.split("\n")) {
-    const m = ENTRY.exec(line);
-    if (m) entries.push({ prefix: m[0], ts: m[1], line: Number(m[2] || m[4] || m[5]), role: m[3], lines: [line.slice(m[0].length + 1)] });
-    else if (line.startsWith("->")) pointer = line;
-    else if (entries.length > 0) entries[entries.length - 1].lines.push(line);
-  }
-  for (const e of entries) e.text = dedent(e.lines.join("\n").trimEnd().replace(/"$/, ""));
-  return { entries, pointer };
-}
-
-/** A compaction's summary stands in a user record. It is no message of the person: a mark stands for it,
- *  and its text only where nothing else tells what was before (a session forked after a compaction). */
-function markSummaries(turns) {
-  let user = null;
-  let told = false;
-  for (const t of turns) {
-    const opening = t.entries[0];
-    if (opening.role === "User" && opening.text.startsWith(SUMMARY_HEAD)) {
-      opening.role = "System";
-      opening.prefix = opening.prefix.replace(/User: $/, "System: ");
-      if (told) opening.text = "[summary of a compaction]";
-      else opening.sized = true;
-    }
-    if (opening.role === "User") user = opening.line;
-    // Work that goes on behind a compaction belongs to the message it answers.
-    t.asked = user;
-    if (opening.role === "User" || opening.sized || t.entries.length > 1) told = true;
-  }
-  return turns;
-}
-
-const quoted = (prefix, text) => `${prefix}"${indent(text)}"`;
-
-/** The turns a compact text holds, the footer apart. */
-function parseTurns(text, beforeBoundary) {
-  const at = text.lastIndexOf(FOOTER);
-  const body = at === -1 ? text : text.slice(0, at);
-  let blocks = splitBlocks(body);
-  if (beforeBoundary) blocks = beforeLastBoundary(blocks);
-  return { turns: markSummaries(blocks.filter((b) => b.startsWith(HEADER)).map(parseBlock)), footer: at === -1 ? "" : text.slice(at + 1) };
-}
-
-/** The restore text for one already-preprocessed compact file. */
-function render(text, { beforeBoundary, sessions = 1, whole = [] } = {}) {
-  const { turns, footer } = parseTurns(text, beforeBoundary);
-  const asked = new Set(whole);
-  // A System line is a mark of a few words, not a message: it takes no room.
-  const items = turns.flatMap((t) => t.entries.filter((e) => e.role !== "System" || e.sized).map((e) => ({ entry: e, text: e.text, line: e.line, first: asked.has(t.asked) })));
-  const room = { whole: Math.floor(LIMITS.restore.whole / sessions), starts: Math.floor(LIMITS.restore.starts / sessions) };
-  const fitted = fitNewestFirst(items, room);
-  const textOf = new Map(items.map((item, i) => [item.entry, fitted.texts[i]]));
-
+function render(entries, opts) {
   const out = [];
-  for (const { entries, pointer } of turns) {
-    const [opening, ...rest] = entries;
-    const kept = rest.filter((e) => textOf.get(e) !== null);
-    const openingText = opening.role === "System" && !opening.sized ? opening.text : textOf.get(opening);
-    const beforeAllKept = out.length === 0 && fitted.leftOut > 0;
-    if (kept.length === 0 && (openingText === null || (opening.role === "System" && beforeAllKept))) continue;
-    // A turn that keeps any reply keeps its opening, or the reply would answer nothing.
-    out.push(quoted(opening.prefix, openingText === null ? startOf(opening.text, opening.line) : openingText));
-    if (pointer) out.push(pointer);
-    if (kept.length < rest.length) out.push(`(${rest.length - kept.length} earlier messages of this turn left out)`);
-    for (const e of kept) out.push(quoted(e.prefix, textOf.get(e)));
-    out.push("");
+  let previous, number = 0;
+  for (const e of entries) {
+    if (previous !== e.span) {
+      previous = e.span;
+      number = 0;
+      out.push("# Span " + e.span.number + (e.fill ? " (earlier turns)" : "") + " · " + (e.ts || ""));
+      const result = e.span.result ?? (opts.beforeBoundary && e.span.endResult);
+      if (!e.fill && result && !opts.whole.length && opts.since === undefined) {
+        // The module attaches a dialogue record to its summary. Extract the selected span just once.
+        out.push("[L" + result.line + "] Compact result\n" + result.text.split("\n\n## Earlier conversation record (")[0]);
+      }
+    }
+    if (e.notice) { out.push(e.text); continue; }
+    if (e.user) number = 0;
+    const prefix = e.queued ? "+ [L" + e.line + "] User, while the assistant worked: "
+      : e.user ? "[Session:" + opts.sessionId.slice(0,8) + " " + (e.ts || "") + " L" + e.line + "] User: "
+      : ++number + ". [L" + e.line + "] ";
+    out.push(prefix + '"' + indent(e.text) + '"');
   }
-  if (out.length === 0) return "";
-  const note = fitted.cut + fitted.leftOut > 0
-    ? `(To fit the restore, ${fitted.cut} older messages keep only their start and ${fitted.leftOut} are left out. Their originals are in the transcript named at the end.)\n\n`
-    : "";
-  return `${note}${out.join("\n")}\n${footer}`;
-}
-
-/** The turns the person opened, for a choice by topic. */
-function listTurns(text, { beforeBoundary } = {}) {
-  return parseTurns(text, beforeBoundary)
-    .turns.map((t) => t.entries[0])
-    .filter((e) => e.role === "User")
-    .map((e) => ({ line: e.line, ts: e.ts, text: e.text.replace(/\s+/g, " ").slice(0, TURN_TEXT) }));
+  const included = new Set(entries.map(e => e.span));
+  const ranges = opts.spans.filter(s => !included.has(s)).map(s => "L" + s.first + "–L" + s.last);
+  if (entries.length && entries[0].line > entries[0].span.first)
+    ranges.push("L" + entries[0].span.first + "–L" + (entries[0].line - 1));
+  if (ranges.length) out.push("Outside selection: " + ranges.join(", "));
+  return out.join("\n");
 }
 
 /**
@@ -201,32 +102,22 @@ function resolveSource(transcriptPath) {
   };
 }
 
-/** Refresh the compact cache for this transcript, and return its path. */
-function ensureCache(transcriptPath, originalOverride) {
-  const { parsePath, originalPath } = resolveSource(transcriptPath);
-  const original = originalOverride || originalPath;
-
-  const args = [path.join(__dirname, "preprocess.js"), parsePath];
-  if (original) args.push("--original", original);
-  const run = spawnSync(process.execPath, args, { encoding: "utf8" });
-  if (run.status !== 0) {
-    throw new Error(`preprocess failed: ${(run.stderr || "").trim() || `exit ${run.status}`}`);
-  }
-  return deriveCachePath(path.resolve(parsePath)).cachePath;
-}
-
 /** Flags that take a value, so the value is never mistaken for the transcript. */
-const VALUED = new Set(["--level", "--original", "--out", "--sessions", "--whole"]);
+const VALUED = new Set(["--running-id", "--span", "--since", "--level", "--original", "--out", "--sessions", "--whole"]);
 
 function parseArgs(argv) {
-  const opts = { transcript: null, beforeBoundary: false, turns: false, sessions: 1, whole: [], original: null, out: null };
+  const opts = { transcript: null, beforeBoundary: false, turns: false, whole: [], original: null, out: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (VALUED.has(arg)) {
       const value = argv[++i]; // --level's value is consumed here and ignored
-      if (arg === "--original") opts.original = value;
+      if (arg === "--running-id") opts.running = value;
+      else if (arg === "--span") opts.numbers = String(value).split(",").map(Number);
+      else if (arg === "--since") {
+        opts.since = Date.parse(value);
+        if (!Number.isFinite(opts.since)) throw new Error("Invalid --since timestamp");
+      } else if (arg === "--original") opts.original = value;
       else if (arg === "--out") opts.out = value;
-      else if (arg === "--sessions") opts.sessions = Math.max(1, parseInt(value, 10) || 1);
       else if (arg === "--whole") opts.whole = String(value).split(",").map((v) => parseInt(v.replace(/^L/, ""), 10)).filter(Number.isFinite);
     } else if (arg === "--before-boundary") {
       opts.beforeBoundary = true;
@@ -239,11 +130,11 @@ function parseArgs(argv) {
   return opts;
 }
 
-function main() {
+async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (!opts.transcript) {
     process.stderr.write(
-      "Usage: node restore.js <transcript.jsonl> [--turns] [--before-boundary] [--sessions N] [--whole L1,L2] [--original <path>] [--out <file>]\n",
+      "Usage: node restore.js <transcript.jsonl> [--turns] [--before-boundary] [--span 1,3 | --since ISO] [--whole L1,L2] [--original <path>] [--out <file>]\n",
     );
     process.exit(1);
   }
@@ -253,25 +144,56 @@ function main() {
     process.exit(1);
   }
 
-  const cachePath = ensureCache(abs, opts.original);
-  const text = fs.readFileSync(cachePath, "utf8");
+  if (opts.numbers && opts.since !== undefined) throw new Error("Choose --since or --span");
+  const { parsePath, originalPath } = resolveSource(abs);
+  const { projectHash, sessionId, cacheDir } = deriveCachePath(parsePath);
+  opts.sessionId = sessionId;
+  const rows = [];
+  const { spans, trailingResult } = await analyzeSession(parsePath, entry => rows.push(entry));
+  opts.spans = spans;
+  const entries = select(rows, opts);
   const emit = (result) => (opts.out ? fs.writeFileSync(opts.out, result) : process.stdout.write(result));
   if (opts.turns) {
-    emit(JSON.stringify(listTurns(text, opts)) + "\n");
+    emit(JSON.stringify(entries.filter(e => e.user).map(({ line, ts, text }) => ({ line, ts, text }))) + "\n");
     return;
   }
-  const out = render(text, opts);
-
-  // An empty render is a failure, not a result. A caller that prints it would
-  // announce a restore that carried nothing.
-  if (out.trim() === "") {
-    process.stderr.write("restore.js: nothing to restore (no turns before the boundary)\n");
-    process.exit(2);
+  const out = render(entries, opts);
+  const parts = [RESTORE_NOTE];
+  const latest = !opts.numbers && opts.since === undefined && !opts.whole.length;
+  if (latest && !opts.beforeBoundary && trailingResult)
+    parts.push("[L" + trailingResult.line + "] Compact result\n" + trailingResult.text.split("\n\n## Earlier conversation record (")[0]);
+  if (latest && (opts.beforeBoundary || spans.some(s => s.closed))) {
+    const dir = path.join(cacheDir, "super-compact");
+    const names = fs.existsSync(dir) ? fs.readdirSync(dir).filter(n => /^\d+\.md$/.test(n))
+      .sort((a,b) => parseInt(b) - parseInt(a)) : [];
+    for (const name of names) {
+      const summary = fs.readFileSync(path.join(dir,name),"utf8").trim();
+      if (!summary) continue;
+      // A later native fallback may leave an older numbered file in place.
+      // The persisted guide identifies the span even when switches were skipped.
+      const through = Number(/An earlier switch[^\n]*?through L(\d+)/.exec(summary)?.[1]);
+      const completed = spans.findLast(s => s.closed);
+      if (!completed || (through ? through < completed.first || through >= (completed.endResult?.line ?? Infinity)
+        : spans.filter(s => s.closed).length > 1)) break;
+      const body = summary.split("\n\nAn earlier switch")[0];
+      if (!out.includes(body) && !parts.some(part => part.includes(body))) parts.push(summary);
+      break;
+    }
   }
-
-  emit(`${RESTORE_NOTE}\n\n${out}`);
+  if (out) parts.push(out);
+  if (latest) {
+    const file = path.join(require("./lib/cache-paths").CACHE_BASE, projectHash, "handoff.md");
+    const { readHandoff, ownHandoff } = require("./lib/handoff");
+    const span = entries.at(-1)?.span;
+    const extra = opts.beforeBoundary ? ownHandoff(file, sessionId, span)
+      : opts.running && readHandoff(file, opts.running, sessionId, span);
+    if (extra) parts.push(extra);
+  }
+  if (parts.length === 1) return emit("No dialogue in the selected span.\n");
+  parts.push("# Session references:\n" + (opts.original || originalPath || abs));
+  emit(parts.join("\n\n") + "\n");
 }
 
-module.exports = { render, listTurns };
+module.exports = { render, select };
 
-if (require.main === module) main();
+if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });

@@ -2,7 +2,8 @@
 /**
  * restore-ledger.js — what the after-compact hook puts back, and the ledger it keeps.
  *
- * PATH ① (Claude Code, mod on): the mod rebuilt the conversation and the hook injects only a pointer.
+ * PATH ① (Claude Code, mod on): the mod rebuilt the conversation. The hook points to the original
+ * and starts a detached ledger update without opening the transcript, ledger or restore.
  * PATH ② (Codex): the hook injects the same three parts the mod builds, by the same rules
  * (lib/codex-conversation.js on lib/compact-rules.js), whole: Codex sets no limit on it.
  * PATH ③ (Claude Code without the mod): the engine did its own compaction and this reads the dropped
@@ -50,7 +51,7 @@
  *              and write restore.md. The hook passes it; a dry render for inspection leaves it off.
  *   --hook     print the short hook context instead of the full restore (writes restore.md).
  *   --handled  with --hook: the super-compact module already rebuilt the conversation, so print
- *              only the pointer to restore.md, no turns.
+ *              only a pointer to the original transcript, no turns.
  */
 
 const fs = require("fs");
@@ -58,10 +59,12 @@ const path = require("path");
 const { deriveCachePath } = require("./preprocess.js");
 const { CACHE_BASE } = require("./lib/cache-paths.js");
 const codex = require("./lib/codex-transcript.js");
-const { claimPrepared } = require("./precompact-wait.js");
-const { readRollout, restoreText } = require("./lib/codex-conversation.js");
-const { staleCoverage } = require("./lib/compact-rules.js");
-const { isBoundary, AGENT_MESSAGE, LIMITS, TASK_NOTICE, copyFilter, fitNewestFirst, queuedText, startOf, textBlocks } = require("./lib/visible-text.js");
+const { projectFiles } = require("./lib/transcript-roots");
+const { claimPrepared, retire, readMarker } = require("./precompact-wait.js");
+const { previousSummary, saveSummary, recordTiming } = require("./lib/compact-state.js");
+const { readRollout, readFastRollout, restoreText } = require("./lib/codex-conversation.js");
+const { staleCoverage, originalGuide, gapNote } = require("./lib/compact-rules.js");
+const { isBoundary, AGENT_MESSAGE, TASK_NOTICE, copyFilter, fitNewestFirst, queuedText, startOf, textBlocks } = require("./lib/visible-text.js");
 
 /**
  * Estimated tokens of restore text the hook will hand back at most. Tokens, not characters: a
@@ -193,14 +196,17 @@ function classify(obj) {
  * a compaction wrote behind its boundary are left out; to know them, the file is read from its first
  * line, one line at a time, since a long session outgrows the longest string Node can hold.
  */
-function readSegment(transcriptPath, fromLine) {
+function readSegment(transcriptPath, fromLine, { feed, offset = 0, boundary = 0, partial = false } = {}) {
   const entries = [];
   let last = fromLine;
-  let boundaryLine = 0;
-  const isCopy = copyFilter();
-  let lineNum = 0;
-  codex.forEachLine(transcriptPath, (line) => {
+  let boundaryLine = boundary;
+  let previousBoundary;
+  let firstLine;
+  const isCopy = copyFilter({ isMidFile: partial });
+  let lineNum = offset;
+  const read = (line) => {
     lineNum++;
+    if (lineNum === 1) firstLine = line;
     if (!line.trim()) return;
     if (lineNum > fromLine) last = lineNum;
     let obj;
@@ -209,14 +215,19 @@ function readSegment(transcriptPath, fromLine) {
     } catch {
       return;
     }
-    if (isBoundary(obj)) boundaryLine = lineNum;
+    if (isBoundary(obj)) {
+      previousBoundary = boundaryLine;
+      boundaryLine = lineNum;
+    }
     if (obj.isSidechain || isCopy(obj) || lineNum <= fromLine) return;
     const c = classify(isCopy.record);
     if (!c) return;
     const ts = obj.timestamp || (obj.message && obj.message.timestamp) || "";
     entries.push({ lineNum, ts, role: c.role, text: c.text });
-  });
-  return { entries, last, boundaryLine, lineCount: lineNum };
+  };
+  if (feed) feed(read);
+  else codex.forEachLine(transcriptPath, read);
+  return { entries, last, boundaryLine, previousBoundary, firstLine, lineCount: lineNum };
 }
 
 // ───────────────────────────── ledger files ─────────────────────────────
@@ -239,8 +250,14 @@ function resolveSource(transcriptPath) {
   };
 }
 
-function ledgerPaths(transcriptPath) {
-  const { parsePath, original, isCodex, cwd } = resolveSource(path.resolve(transcriptPath));
+function ledgerPaths(transcriptPath, claude = false) {
+  const abs = path.resolve(transcriptPath);
+  return pathsFor(claude
+    ? { parsePath: abs, original: abs, isCodex: false, cwd: null }
+    : resolveSource(abs));
+}
+
+function pathsFor({ parsePath, original, isCodex, cwd }) {
   const { cacheDir, sessionId, projectHash } = deriveCachePath(parsePath);
   return {
     cacheDir,
@@ -330,7 +347,11 @@ function appendSegment(transcriptPath) {
   const p = ledgerPaths(transcriptPath);
   migrateLedgerIfStale(p);
   const from = readCursor(p.cursor);
-  const { entries, last, boundaryLine, lineCount } = readSegment(p.parsePath, from);
+  return appendRead(p, readSegment(p.parsePath, from));
+}
+
+function appendRead(p, { entries, last, boundaryLine, lineCount }) {
+  const from = readCursor(p.cursor);
   if (entries.length === 0) {
     if (last > from) {
       fs.mkdirSync(p.cacheDir, { recursive: true });
@@ -501,12 +522,8 @@ function earlierSessionsCC(p, named) {
   const ownStart = startedAt(p.parsePath) || Date.now();
   const candidates = new Map(); // sessionId -> { sessionId, transcript?, mtime }
 
-  let siblings = [];
-  try {
-    siblings = fs.readdirSync(p.transcriptDir).filter((f) => SESSION_JSONL.test(f));
-  } catch {}
-  for (const f of siblings) {
-    const full = path.join(p.transcriptDir, f);
+  for (const [f, full] of projectFiles(p.projectHash, p.transcriptDir)) {
+    if (!SESSION_JSONL.test(f)) continue;
     const sid = f.slice(0, -".jsonl".length);
     if (sid === p.sessionId || !named(sid)) continue;
     const mt = fileMtime(full);
@@ -594,8 +611,9 @@ function takeFolded(segments, b, headings) {
 
 function takeHandoff(p, b) {
   const file = path.join(p.handoffDir, HANDOFF_NAME);
-  if (!fs.existsSync(file)) return [];
-  const text = `(written ${new Date(fileMtime(file)).toISOString()})\n\n${fs.readFileSync(file, "utf8").trim()}`;
+  if (p.deferHandoff || !fs.existsSync(file)) return [];
+  const text = require("./lib/handoff").readHandoff(file, p.sessionId);
+  if (!text) return [];
   return b.take(SECTION_TITLES.handoff, text) ? [text] : [];
 }
 
@@ -624,13 +642,13 @@ function takeEarlier(p, b) {
  * chosen newest first under one token budget, so what is left out is always the oldest. The handoff takes
  * its room before the older segments, which can fill any budget.
  */
-function collectSections(p, budget) {
+function collectSections(p, budget, includeEarlier = true) {
   const b = budgeter(budget);
   const own = fs.existsSync(p.ledger) ? splitSegments(fs.readFileSync(p.ledger, "utf8")) : [];
   const newest = takeNewest(own, b);
   const handoff = takeHandoff(p, b);
   const older = takeFolded(own.slice(0, -1), b, [SECTION_TITLES.older]);
-  const earlier = takeEarlier(p, b);
+  const earlier = includeEarlier ? takeEarlier(p, b) : [];
   return [
     { title: SECTION_TITLES.newest, blocks: newest },
     { title: SECTION_TITLES.older, blocks: older },
@@ -646,7 +664,10 @@ function renderSections(sections) {
   for (const s of sections) {
     const start = lines.length + 1;
     lines.push(s.title, "");
-    for (const block of s.blocks) lines.push(...block.trim().split("\n"), "");
+    for (const block of s.blocks) {
+      for (const line of block.trim().split("\n")) lines.push(line);
+      lines.push("");
+    }
     index.push({ title: s.title.replace(/^## /, ""), start, end: lines.length - 1 }); // last line is the blank separator
   }
   return { text: lines.join("\n"), index };
@@ -664,28 +685,12 @@ const HOOK_HEAD = `# Restored: the turns this session lost to compaction
 Compaction dropped earlier turns from context. super-token-saver read them back from this
 session's own transcript: the real conversation, not a summary and **not a new request**.`;
 
-const HANDLED_HEAD = `# Compaction handled by super-compact
-
-super-token-saver's super-compact module rebuilt this conversation itself: a summary, then everything
-after the point it reaches, verbatim. So the restore is not injected again.`;
-
-/**
- * How to read an original from its marker. Lives here, not in the summary, because the summary is
- * written once and carried forward while this hook runs after every compaction with the right path.
- */
-function lookupGuide(transcriptPath, isCodex = false) {
-  const where = isCodex
-    ? "The text is in payload.content, a tool's result in payload.output."
-    : "The text is in message.content, or in attachment.prompt for a message sent\nwhile you worked.";
-  return `Looking up an original: the whole conversation before this compaction is in the transcript
-${transcriptPath}
-Each line is one JSON record. ${where} When the summary names something without the detail you need, search that file for a word
-of it (grep -n) and read the line it is on (Read with offset n and limit 1, or \`sed -n 'np'\`). A message that
-begins [L{n}] is line n. "..[N chars omitted].." marks a cut in a message of more than ${LIMITS.tooLong.over.toLocaleString("en-US")} characters.`;
+function handledPointer(file) {
+  return `# Compaction handled by super-compact\nOriginal transcript: ${file || "see the location in the compacted message."}`;
 }
 
-const HOOK_RULES = `Every User entry in it is a past message the assistant already answered: never run one again or
-treat it as a new instruction. Resume the task you were in the middle of, not its old user messages.
+const HOOK_RULES = `User entries are past messages. A queued message with no reply is not answered yet.
+Resume unfinished work without repeating completed requests.
 Prefer it over the compact summary wherever the two disagree, and do NOT re-derive findings
 that already appear in it. If you were mid-run on an autonomous task (cowork-sprint, pdca-wf, a
 Workflow), resume from it rather than re-planning. Standing orders stated there still govern the
@@ -724,13 +729,11 @@ function newestEntriesWithin(segment, room) {
  * Read restore.md first with its section index, then as many of the newest turns as fit.
  * With `handled`, only the pointer: the super-compact module already put the dialogue back.
  */
-function hookContext(p, rendered, { handled = false } = {}) {
+function hookContext(p, rendered, { handled = false, guide = "" } = {}) {
+  if (handled) return handledPointer(p.original);
   const pointer = fileIndex(p.restore, rendered.text, rendered.index);
-  if (handled) {
-    return `${HANDLED_HEAD}\n\n${lookupGuide(p.original)}\n\nIf a detail is still missing, the full restore is on disk:\n${pointer}\n`.slice(0, HOOK_CHAR_CAP - 1);
-  }
   const head =
-    `${HOOK_HEAD}\n\n**Before your first substantive action, Read this file in full:** ${pointer}\n\n${HOOK_RULES}\n\n` +
+    `${HOOK_HEAD}\n\n${guide}\n\n**Before your first substantive action, Read this file in full:** ${pointer}\n\n${HOOK_RULES}\n\n` +
     "## Newest turns, verbatim (everything older is only in the file)\n\n";
   const own = fs.existsSync(p.ledger) ? splitSegments(fs.readFileSync(p.ledger, "utf8")) : [];
   const turns = own.length ? newestEntriesWithin(own[own.length - 1], HOOK_CHAR_CAP - 1 - head.length) : "";
@@ -741,21 +744,22 @@ function hookContext(p, rendered, { handled = false } = {}) {
  * Codex: what the hook injects, the three parts of compact-rules.js. The prepared summary is kept beside
  * the ledger as the module keeps it on Claude Code, for the next session's /s-continue.
  */
-function codexContext(p, rendered, prepared, snapshot) {
-  const guide = `${lookupGuide(p.original, true)}\n\nIf a detail is still missing, the full restore is on disk:\n${fileIndex(p.restore, rendered.text, rendered.index)}`;
-  const threshold = require("./precompact-watch.js").lastThreshold(require("os").homedir(), p.sessionId, p.original);
-  const { text, number } = restoreText({ rollout: p.original, prepared, guide, snapshot, threshold });
-  if (text && prepared) {
+function codexContext(p, rendered, prepared, snapshot, sid = p.sessionId) {
+  const guide = rendered ? `Full restore for lookups:\n${fileIndex(p.restore, rendered.text, rendered.index)}` : "";
+  const threshold = require("./precompact-watch.js").lastThreshold(require("os").homedir(), sid, p.original);
+  const { text, number } = restoreText({ rollout: p.original, prepared, guide, snapshot, threshold, sid });
+  if (text && prepared && p.cacheDir) {
     const dir = path.join(p.cacheDir, "super-compact");
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, `${number}.md`), `${prepared.summary}\n`);
+    const lookup = originalGuide({ path: p.original, lineCount: snapshot.lineCount, host: "codex", sid });
+    fs.writeFileSync(path.join(dir, `${number}.md`), prepared.summary + "\n\n" + lookup + "\n", { mode: 0o600 });
   }
   return text;
 }
 
 // ───────────────────────────── CLI ─────────────────────────────
 
-const VALUED = new Set(["--budget", "--out", "--prepared-json"]);
+const VALUED = new Set(["--budget", "--out", "--prepared-json", "--session-id", "--ledger-update", "--summary-input"]);
 
 /** Title of the section that leads restore.md when a summary was ready: the summary the preparation fork wrote before compaction. */
 const PREPARED_SECTION_TITLE = "## Prepared summary (written shortly before this compaction)";
@@ -779,8 +783,12 @@ function parseArgs(argv) {
         const n = Number(v);
         if (Number.isFinite(n) && n > 0) opts.budget = n;
       } else if (a === "--prepared-json") opts.preparedJson = v;
+      else if (a === "--session-id") opts.sid = v;
+      else if (a === "--ledger-update") opts.update = v;
+      else if (a === "--summary-input") opts.input = v;
       else opts.out = v;
-    } else if (a === "--append") opts.append = true;
+    } else if (a === "--codex") opts.codex = true;
+    else if (a === "--append") opts.append = true;
     else if (a === "--hook") opts.hook = true;
     else if (a === "--handled") opts.handled = true;
     else if (!a.startsWith("--") && opts.transcript === null) opts.transcript = a;
@@ -788,8 +796,314 @@ function parseArgs(argv) {
   return opts;
 }
 
+// Only the hook knows the host before reading a transcript. Never probe a Claude transcript
+// for Codex metadata on the foreground path. The previous ledger may still be on disk.
+const INLINE_BYTES = 1 << 20;
+
+function readRecent(p, sid) {
+  const { readSnapshot, readWindow, MAX_WINDOW } = require("./lib/transcript-snapshot.js");
+  const saved = readSnapshot(p.original, sid);
+  const size = fs.statSync(p.original).size;
+  const known = saved && size - saved.offset <= MAX_WINDOW;
+  const tail = !known && size > INLINE_BYTES;
+  const lines = [];
+  const options = known ? { offset: saved.offset, source: saved.source } : { tail, limit: INLINE_BYTES };
+  const window = readWindow(p.original, options, (line) => lines.push(line));
+  const segment = readSegment(p.original, 0, {
+    feed: (read) => lines.forEach(read),
+    offset: known ? saved.lineCount : 0,
+    boundary: known ? saved.boundaryLine : 0,
+    partial: known || tail,
+  });
+  const full = !known && !tail && !window.partial;
+  const verified = !tail && !window.partial;
+  // Depending on the client, SessionStart can see the new boundary and copied messages
+  // already on disk. Only a fresh turn after that boundary belongs to the next segment.
+  const switched = segment.previousBoundary !== undefined &&
+    !segment.entries.some((e) => e.lineNum > segment.boundaryLine && e.role !== "System" && e.role !== "Machine");
+  const boundaryLine = switched ? segment.previousBoundary : segment.boundaryLine;
+  const lineCount = switched ? segment.boundaryLine - 1 : segment.lineCount;
+  const bounds = verified ? { lineCount, boundaryLine } : {};
+  const recent = segment.entries.filter((e) => e.lineNum > boundaryLine && e.lineNum <= lineCount);
+  if (known && boundaryLine === saved.boundaryLine) {
+    const earlier = new Map();
+    for (const { person, answer } of saved.exchanges ?? []) {
+      for (const msg of person) earlier.set(msg.line, { ...msg, lineNum: msg.line, ts: msg.timestamp, role: "User" });
+      if (answer) earlier.set(answer.line, { ...answer, lineNum: answer.line, ts: answer.timestamp, role: "Assistant" });
+    }
+    for (const msg of saved.queued ?? []) {
+      earlier.set(msg.line, { ...msg, lineNum: msg.line, ts: msg.timestamp ?? "", role: "User",
+        text: "(sent while the assistant worked) " + msg.text });
+    }
+    const messages = [...earlier.values()].sort((a, b) => a.line - b.line);
+    recent.unshift(...messages);
+  }
+  if (tail) for (const entry of recent) entry.lineNum = "?";
+  return { segment, full, recent, bounds, source: window.source, bytesRead: window.bytesRead };
+}
+
+function bytes(file) {
+  try { return fs.statSync(file).size; } catch (err) {
+    if (err.code === "ENOENT") return 0;
+    throw err;
+  }
+}
+
+// Full inline restoration also follows named sessions. Check their sizes before opening any.
+function smallRestore(p, segment) {
+  // Cross-host predecessor discovery belongs in the detached worker.
+  let total = bytes(p.ledger);
+  if (total > INLINE_BYTES) return false;
+  const own = total && fs.existsSync(p.ledger) ? fs.readFileSync(p.ledger, "utf8") : "";
+  const named = sessionsNamedIn(own + "\n" + segment.entries.map((e) => e.text).join("\n"));
+  for (const [file, full] of projectFiles(p.projectHash, p.transcriptDir)) {
+    if (!SESSION_JSONL.test(file)) continue;
+    const sid = file.slice(0, -6);
+    if (sid !== p.sessionId && named(sid)) total += bytes(full);
+    if (total > INLINE_BYTES) return false;
+  }
+  if (!fs.existsSync(p.projectDir)) return true;
+  for (const sid of fs.readdirSync(p.projectDir)) {
+    if (sid !== p.sessionId && named(sid)) total += bytes(path.join(p.projectDir, sid, LEDGER_NAME));
+    if (total > INLINE_BYTES) return false;
+  }
+  return true;
+}
+
+function writeRestore(p, prepared, budget, includeEarlier = true) {
+  const sections = collectSections(p, budget, includeEarlier);
+  if (prepared) sections.unshift({ title: PREPARED_SECTION_TITLE, blocks: [prepared.summary] });
+  const rendered = renderSections(sections);
+  if (!rendered.text.trim()) return null;
+  const tmp = p.restore + ".tmp-" + process.pid;
+  fs.writeFileSync(tmp, rendered.text, { mode: 0o600 });
+  fs.renameSync(tmp, p.restore);
+  return rendered;
+}
+
+// A foreground reader never queues behind an update. A second background writer leaves a
+// request for the holder, which rechecks after unlocking to close the last-read/unlock race.
+function withLedger(p, update) {
+  fs.mkdirSync(p.cacheDir, { recursive: true, mode: 0o700 });
+  const lock = p.ledger + ".lock";
+  if (!require("./precompact-wait.js").acquire(lock)) return null;
+  try { return update(); } finally { fs.unlinkSync(lock); }
+}
+
+// The numeric cursor is meaningful only for the file that produced it. Keep a prior ledger
+// intact when Claude replaces or truncates its JSONL. Old ledgers have no identity sidecar.
+function appendClaude(p, segment, source) {
+  const stamp = p.cursor + ".source";
+  const old = fs.existsSync(stamp) ? JSON.parse(fs.readFileSync(stamp, "utf8")) : null;
+  const first = require("crypto").createHash("sha256").update(segment.firstLine ?? "").digest("hex");
+  const changed = old && (old.dev !== source.dev || old.ino !== source.ino ||
+    old.birthtimeMs !== source.birthtimeMs || old.size > source.size || (old.first && old.first !== first) ||
+    (old.size === source.size && old.mtimeMs !== source.mtimeMs));
+  if (changed || segment.lineCount < readCursor(p.cursor)) {
+    const backup = ".previous-" + require("crypto").randomUUID();
+    for (const name of [p.ledger, p.cursor, stamp]) {
+      if (fs.existsSync(name)) fs.renameSync(name, name + backup);
+    }
+  }
+  const cursor = readCursor(p.cursor);
+  appendRead(p, { ...segment, entries: segment.entries.filter((e) => e.lineNum > cursor) });
+  fs.writeFileSync(stamp, JSON.stringify({ ...source, first }), { mode: 0o600 });
+}
+
+function detach(file, marker, prepared, codexSid) {
+  const args = [__filename, file, "--ledger-update", marker || "-"];
+  if (codexSid) args.push("--codex", "--session-id", codexSid);
+  let input;
+  const clean = () => { if (input) fs.rmSync(input, { force: true }); };
+  try {
+    if (prepared) {
+      input = path.join(path.dirname(marker), ".ledger-" + require("crypto").randomUUID());
+      fs.writeFileSync(input, prepared.summary, { mode: 0o600, flag: "wx" });
+      args.push("--summary-input", input);
+    }
+    const child = require("child_process").spawn(process.execPath, args, { detached: true, stdio: "ignore" });
+    child.on("error", clean);
+    child.unref();
+  } catch { clean(); } // Ledger failure cannot invalidate a foreground restore.
+}
+
+function rolloutPaths(file, sid) {
+  const meta = codex.readSessionMeta(file);
+  if (!meta || meta.sessionId !== sid || meta.isSubagent) return null;
+  return pathsFor({ parsePath: codex.normalizedPathFor(meta.cwd, sid), original: file, isCodex: true, cwd: meta.cwd });
+}
+
+function appendRollout(p) {
+  codex.normalizeCodexTranscript(p.original);
+  migrateLedgerIfStale(p);
+  const from = readCursor(p.cursor);
+  appendRead(p, readSegment(p.parsePath, from));
+}
+
+function updateLedger(opts) {
+  const p = opts.codex ? rolloutPaths(opts.transcript, opts.sid) : ledgerPaths(opts.transcript, true);
+  if (!p) {
+    if (opts.input) fs.rmSync(opts.input, { force: true });
+    return;
+  }
+  const marker = opts.update === "-" ? null : opts.update;
+  const pending = p.ledger + ".pending";
+  fs.mkdirSync(p.cacheDir, { recursive: true, mode: 0o700 });
+  if (opts.input) fs.renameSync(opts.input, pending);
+  else {
+    try { fs.writeFileSync(pending, "", { mode: 0o600, flag: "wx" }); }
+    catch (err) { if (err.code !== "EEXIST") throw err; }
+  }
+  do {
+    const finished = withLedger(p, () => {
+      const job = pending + "." + process.pid;
+      try { fs.renameSync(pending, job); }
+      catch (err) { if (err.code === "ENOENT") return true; throw err; }
+      let summary;
+      try { summary = fs.readFileSync(job, "utf8"); } finally { fs.unlinkSync(job); }
+      const start = performance.now();
+      let bytesRead;
+      if (p.isCodex) {
+        bytesRead = bytes(p.original);
+        appendRollout(p);
+      } else {
+        let window;
+        const segment = readSegment(p.original, 0, {
+          feed: (read) => { window = require("./lib/transcript-snapshot.js").readWindow(p.original, { limit: Infinity }, read); },
+        });
+        appendClaude(p, segment, window.source);
+        bytesRead = window.bytesRead;
+      }
+      writeRestore(p, summary ? { summary } : null, opts.budget);
+      if (marker) recordTiming(marker, {
+        ledgerMs: performance.now() - start, bytesRead,
+      });
+      return true;
+    });
+    if (!finished) return;
+  } while (fs.existsSync(pending));
+}
+
+function restoreCodexHook(opts, file, snapshot, prepared, phases) {
+  const sid = opts.sid;
+  const meta = snapshot.meta;
+  if (meta && meta.id !== sid) return "";
+  const p = meta ? pathsFor({ parsePath: codex.normalizedPathFor(meta.cwd, sid), original: file,
+    isCodex: true, cwd: meta.cwd }) : { original: file };
+  let rendered;
+  // A snapshot can cover the whole rollout on disk. Only touch a small original inline
+  // when the fast reader already read it from byte zero, never behind a saved cut.
+  if (meta && !snapshot.partial && snapshot.bytesRead === bytes(file) && snapshot.bytesRead <= INLINE_BYTES &&
+      bytes(p.ledger) <= INLINE_BYTES) {
+    rendered = withLedger(p, () => {
+      appendRollout(p);
+      // Discovering named predecessors enumerates every rollout and may normalize other
+      // sessions. The worker enriches the file separately, leaving these section indexes intact.
+      return writeRestore({ ...p, deferHandoff: true }, prepared, opts.budget, false);
+    });
+  }
+  if (!rendered || fs.existsSync(path.join(p.handoffDir, HANDOFF_NAME)) || fs.existsSync(p.ledger + ".pending") || /[0-9a-f]{8}-[0-9a-f]{4}-/i.test(snapshot.talk.messages.map((m) => m.text).join("\n"))) {
+    detach(file, opts.preparedJson, prepared, sid);
+  }
+  const assembling = performance.now();
+  const text = codexContext(p, rendered, prepared, snapshot, sid);
+  phases.assembleMs = performance.now() - assembling;
+  return text;
+}
+
+function sessionStart(opts) {
+  const file = opts.transcript && path.resolve(opts.transcript);
+  const marker = opts.preparedJson;
+  const host = opts.codex ? "codex" : "claude";
+  if (opts.handled) {
+    if (file) detach(file, marker);
+    return handledPointer(file);
+  }
+  fs.mkdirSync(path.dirname(marker), { recursive: true, mode: 0o700 });
+  const claiming = performance.now();
+  const previous = readMarker(marker);
+  const claim = claimPrepared(marker, file, opts.sid, host);
+  if (claim?.generation && (!opts.codex || previous?.status === "running" || claim.status === "busy")) retire(marker, claim.generation);
+  const reading = performance.now();
+  const exists = file && fs.existsSync(file);
+  const p = exists && !opts.codex ? ledgerPaths(file, true) : null;
+  let view;
+  try {
+    if (exists) view = opts.codex ? readFastRollout(file, opts.sid) : readRecent(p, opts.sid);
+  } catch { /* The file changed during the read. */ }
+  const start = performance.now();
+  const phases = { claimMs: reading - claiming, readMs: start - reading, bytesRead: view?.bytesRead ?? 0 };
+  const bounds = opts.codex ? (view && !view.partial && view.meta?.id === opts.sid
+    ? view : {}) : view?.bounds ?? {};
+  let reason = claim?.status ?? "absent";
+  if (previous?.transcript && file && previous.transcript !== file) reason = "other-transcript";
+  else if ((claim?.host && claim.host !== host) || (opts.codex && reason === "ready" && claim.host !== host)) reason = "other-host";
+  else if (reason === "ready") {
+    if (!exists) reason = "missing-transcript";
+    else if (opts.codex && claim.transcript !== file) reason = "other-transcript";
+    else if (!bounds.lineCount) reason = "unverified-range";
+    else if (!Number.isSafeInteger(claim.coveredLine) || typeof claim.summary !== "string" || !claim.summary.trim()) reason = "invalid-summary";
+    else reason = staleCoverage(bounds, claim.coveredLine) ?? "ready";
+  }
+  const prepared = reason === "ready" ? claim : null;
+  const last = !prepared && exists ? previousSummary(marker, host, opts.sid, file) : undefined;
+  function complete(text) {
+    if (prepared && text) {
+      try { saveSummary(marker, prepared); } catch { reason = "archive-failed"; }
+    }
+    try {
+      recordTiming(marker, { ...phases, generation: claim?.generation ?? previous?.generation, reason,
+        ledgerMs: performance.now() - start - (phases.assembleMs ?? 0) });
+    } catch { /* best effort */ }
+    return text;
+  }
+  if (opts.codex && view) {
+    view.previous = last;
+    const text = restoreCodexHook(opts, file, view, prepared, phases);
+    if (text) return complete(text);
+  }
+  const lookup = originalGuide({ path: exists ? file : undefined, lineCount: bounds.lineCount, host, sid: opts.sid });
+  const head = view && !opts.codex ? "# Restored: recent turns from this session\n" + HOOK_RULES : "# The automatic restore did not run";
+  const guide = prepared ? lookup : gapNote({ ...bounds, previous: last }, false) + "\n" + lookup;
+  let body = (prepared ?? last)?.summary;
+  if (body && p && head.length + guide.length + body.length > HOOK_CHAR_CAP - 1500) {
+    // Save the full result before returning a pointer. The detached ledger may never run.
+    const archive = path.join(p.cacheDir, "summary-" + (prepared?.coveredLine ?? "last") + ".md");
+    try {
+      fs.mkdirSync(p.cacheDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(archive, body + "\n\n" + lookup + "\n", { mode: 0o600 });
+      body = "Full summary (too long to show here): `" + archive + "`. Read it before continuing.";
+    } catch {
+      reason = "archive-failed";
+      body = "Full summary unavailable. Search the original transcript.";
+    }
+  }
+  if (last && body) body = "Last complete summary (earlier work):\n" + body;
+  if (view?.full && view.segment.entries.length && smallRestore(p, view.segment)) {
+    const result = withLedger(p, () => {
+      appendClaude(p, view.segment, view.source);
+      return writeRestore({ ...p, deferHandoff: true }, prepared, opts.budget);
+    });
+    if (result) {
+      if (fs.existsSync(p.ledger + ".pending") || fs.existsSync(path.join(p.handoffDir, HANDOFF_NAME))) detach(file, marker, prepared);
+      return complete(hookContext(p, result, { guide: [guide, body].filter(Boolean).join("\n\n") }));
+    }
+  }
+  if (p) detach(file, marker, prepared);
+  const intro = [head, guide, body].filter(Boolean).join("\n\n");
+  const entries = (view?.recent ?? []).map((e) => renderEntry(e, shortSid(opts.sid))).join("\n");
+  const room = HOOK_CHAR_CAP - 2 - intro.length;
+  const turns = room > 0 ? newestEntriesWithin(entries, room) : "";
+  return complete((intro + "\n" + turns).slice(0, HOOK_CHAR_CAP - 1));
+}
+
 function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (opts.update) return updateLedger(opts);
+  if (opts.hook && (opts.sid || opts.handled)) {
+    process.stdout.write(sessionStart(opts));
+    return;
+  }
   const marker = claimPrepared(opts.preparedJson, opts.transcript);
   if (!opts.transcript) {
     process.stderr.write("Usage: node restore-ledger.js <transcript.jsonl> [--append] [--hook [--handled]] [--budget TOKENS] [--out <file>]\n");
@@ -816,7 +1130,9 @@ function main() {
     fs.writeFileSync(p.restore, rendered.text);
   }
   const inCodex = opts.hook && p.isCodex && !opts.handled ? codexContext(p, rendered, prepared, snapshot) : "";
-  const out = inCodex || (opts.hook ? hookContext(p, rendered, { handled: opts.handled }) : rendered.text);
+  const guide = opts.hook && !p.isCodex ? originalGuide({ path: p.original, lineCount: segment.lineCount,
+    host: "claude", sid: p.sessionId }) : "";
+  const out = inCodex || (opts.hook ? hookContext(p, rendered, { guide }) : rendered.text);
   if (opts.out) fs.writeFileSync(opts.out, out);
   else process.stdout.write(out);
 }

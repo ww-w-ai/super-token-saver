@@ -133,7 +133,7 @@ fs.mkdirSync(older, { recursive: true });
 fs.writeFileSync(path.join(older, "restore-ledger.md"), `# restore-ledger — session ${SID2}\n\n` +
   `### ▶ segment 1 — L1..L1 — a → a\n\n[Session:aaaaaaaa 2026-09-04T00:00:00.000Z L1] User:\nEARLIER_SEG1_TURN\n\n` +
   `### ▶ segment 2 — L2..L3 — a → b\n\n[Session:aaaaaaaa 2026-09-05T00:00:00.000Z L2] User:\nEARLIER_SESSION_HUMAN_TURN\n\n[Session:aaaaaaaa 2026-09-05T00:00:01.000Z L3] Assistant:\n${"w".repeat(500)}\n`);
-const past = Date.now() / 1000 - 3600;
+const past = Date.UTC(2026, 8, 5, 18) / 1000;
 fs.utimesSync(path.join(older, "restore-ledger.md"), past, past);
 fs.writeFileSync(path.join(HOME, ".claude", "super-token-saver-data", PROJECT, "handoff.md"), "HANDOFF_BODY from /s-compact");
 
@@ -147,6 +147,8 @@ const before = Date.UTC(2026, 8, 5, 12) / 1000; // stopped changing before this 
 fs.utimesSync(sib, before, before);
 const SID4 = "44444444-4444-4444-4444-444444444444";
 fs.writeFileSync(path.join(projDir, `${SID4}.jsonl`), JSON.stringify({ type: "user", timestamp: "2026-09-06T00:00:00.000Z", sessionId: SID4, message: { role: "user", content: "PARALLEL_SESSION_TURN" } }) + "\n");
+// Legacy handoff has no writer ID. Set a deterministic timestamp after both sibling files.
+fs.utimesSync(path.join(HOME, ".claude", "super-token-saver-data", PROJECT, "handoff.md"), past, Date.now() / 1000 + 2);
 r = run([]);
 check("handoff.md included", r.out.includes("HANDOFF_BODY") && r.out.includes("## 3. Handoff written by /s-compact"));
 check("unnamed earlier session with a ledger is left out", !r.out.includes("EARLIER_SESSION_HUMAN_TURN") && !r.out.includes("earlier session " + SID2));
@@ -170,8 +172,25 @@ check("no other session's label sits inside SID2's group", r.out.slice(label2 + 
 
 const hook = path.join(REPO, "hooks", "s-continue-after-compact.sh");
 const { HOOK_CHAR_CAP } = require(SCRIPT);
+const preloader = path.join(HOME, "intercept.js");
+fs.writeFileSync(preloader, `
+  const child = require("child_process");
+  const fs = require("fs");
+  const read = fs.readSync;
+  fs.readSync = (fd, buffer, offset, length, position) => {
+    if (process.env.FORBID_PREFIX && fs.fstatSync(fd).ino === fs.statSync(process.env.FORBID_FILE).ino &&
+        (position === null || position < Number(process.env.FORBID_PREFIX)))
+      throw new Error("read before snapshot");
+    return read(fd, buffer, offset, length, position);
+  };
+  child.spawn = (bin, args, options) => {
+    if (!options.detached || options.stdio !== "ignore" || !args.includes("--ledger-update"))
+      throw new Error("unexpected spawn");
+    return { on() {}, unref() {} };
+  };
+`);
 function runHook(sid, transcriptPath) {
-  const hk = spawnSync("bash", [hook], { input: JSON.stringify({ source: "compact", session_id: sid, transcript_path: transcriptPath }), encoding: "utf8", env: { ...process.env, HOME } });
+  const hk = spawnSync("bash", [hook], { input: JSON.stringify({ source: "compact", session_id: sid, transcript_path: transcriptPath }), encoding: "utf8", env: { ...process.env, HOME, NODE_OPTIONS: "--require=" + preloader } });
   let ctx = "";
   try { ctx = JSON.parse(hk.stdout).hookSpecificOutput.additionalContext; } catch {}
   return { status: hk.status, stdout: hk.stdout, ctx };
@@ -182,6 +201,8 @@ const restoreFile = path.join(cacheDir, "restore.md");
 check("hook emits SessionStart JSON with additionalContext", hk.status === 0 && ctx.length > 0, hk.stdout.slice(0, 200));
 check("hook delivered the restore, not the fallback instruction", ctx.startsWith("# Restored:") && ctx.includes("picked up [Session:33333333"));
 check("hook text keeps the literal L{n} placeholder", ctx.includes("L{n}"));
+check("unhandled: original path, last line, search and single-line read once", ctx.includes(transcript) &&
+  /through L\d+/.test(ctx) && ctx.includes("offset N, limit 1") && ctx.split("grep -nF").length === 2);
 check("hook output under the 9,000-char cap", ctx.length < HOOK_CHAR_CAP, `got ${ctx.length}`);
 check("hook names restore.md and it holds the full restore", ctx.includes(restoreFile) && fs.existsSync(restoreFile) && fs.readFileSync(restoreFile, "utf8").includes("bulk turn 0\n"));
 const idx = /- lines (\d+)-(\d+): (1\. This session: newest segment)/.exec(ctx);
@@ -210,26 +231,117 @@ check("single entry over the cap: cut, marked, output under the cap", hk.ctx.len
 // A quadratic walk over the segment took minutes here; the hook stops the restore after 30 s.
 const LONG_SID = "99999999-9999-9999-9999-999999999999";
 const longT = path.join(projDir, `${LONG_SID}.jsonl`);
+const longFile = path.join(HOME, ".claude", "super-token-saver-data", PROJECT, LONG_SID, "restore.md");
 const long = [];
 for (let i = 0; i < 12000; i++) long.push(user(`long turn ${i} ` + "h".repeat(400)), assistant([{ type: "text", text: `long reply ${i} ` + "r".repeat(400) }]));
-fs.writeFileSync(longT, long.join("\n") + "\n");
-const longStart = Date.now();
+fs.writeFileSync(longT, long.join("\n").replaceAll(SID, LONG_SID) + "\n");
 hk = runHook(LONG_SID, longT);
-const longMs = Date.now() - longStart;
-check("a segment of 24,000 messages: the newest reply is there, well inside the hook's 30 s", hk.ctx.startsWith("# Restored:") && hk.ctx.includes("long reply 11999") && longMs < 10_000, `took ${longMs} ms`);
+check("a segment of 24,000 messages: recent reply and guide without stale file or invented lines",
+  hk.ctx.startsWith("# Restored:") && hk.ctx.includes("long reply 11999") && hk.ctx.includes("grep -nF") &&
+  !hk.ctx.includes(longFile) && !hk.ctx.includes("through L"));
+
+const prepare = path.join(REPO, "scripts", "transcript-lines.js");
+const snapshot = spawnSync(process.execPath, ["-e",
+  "require(process.argv[1]).prepareSnapshot(process.argv[2],process.argv[3])",
+  prepare, longT, LONG_SID], { env: { ...process.env, HOME }, encoding: "utf8" });
+check("a saved cut exists for the large synthetic file", snapshot.status === 0, snapshot.stderr);
+const end = fs.statSync(longT).size;
+const queued = JSON.stringify({ type: "attachment", timestamp: ts(), attachment: {
+  type: "queued_command", commandMode: "prompt", prompt: "QUEUED_AFTER_CUT"
+} });
+const team = user("<teammate-message teammate_id=\"a\">AFTER_CUT</teammate-message>", { sessionId: LONG_SID });
+fs.appendFileSync(longT, queued + "\n" + team + "\n");
+process.env.FORBID_PREFIX = String(end);
+process.env.FORBID_FILE = longT;
+hk = runHook(LONG_SID, longT);
+delete process.env.FORBID_PREFIX;
+delete process.env.FORBID_FILE;
+check("saved cut: no prefix read, original lines, dates and new machine and queued messages",
+  hk.ctx.includes("through L24002") && hk.ctx.includes("long reply 11999") &&
+  hk.ctx.includes("L24001] User:") && hk.ctx.includes("QUEUED_AFTER_CUT") &&
+  hk.ctx.includes("L24002] Teammate:") && hk.ctx.includes("AFTER_CUT") && hk.ctx.includes("2026-09-06"));
+fs.appendFileSync(longT, '{"type":"user"');
+hk = runHook(LONG_SID, longT);
+check("incomplete final JSONL row cannot prove coverage", !hk.ctx.includes("through L") &&
+  hk.ctx.includes("QUEUED_AFTER_CUT") && hk.ctx.includes("grep -nF"));
+fs.writeFileSync(longT, user("REPLACEMENT") + "\n");
+hk = runHook(LONG_SID, longT);
+check("truncated file loses the old cut", hk.ctx.includes("through L1") && hk.ctx.includes("REPLACEMENT") &&
+  !hk.ctx.includes("long reply 11999"));
 
 // ── 4c''. super-compact handled the compaction: pointer only, marker consumed ──
 
 const markerDir = path.join(HOME, ".claude", "super-token-saver-data", ".super-compact");
 const marker = path.join(markerDir, `${SID}.json`);
 fs.mkdirSync(markerDir, { recursive: true });
+// Intercept the actual CLI in a synthetic home. A read of the transcript, ledger or restore
+// is a failure even if the hook exits successfully or catches the exception.
+const probe = String.raw`
+  const fs = require("fs"), child = require("child_process");
+  const [script, file, cache] = process.argv.slice(1);
+  const open = fs.openSync;
+  fs.openSync = (name, ...args) => {
+    if (name === file || name.startsWith(cache)) {
+      process.stderr.write("unexpected read: " + name);
+      throw new Error("blocked");
+    }
+    return open(name, ...args);
+  };
+  child.spawn = (bin, args, options) => {
+    if (options.detached && options.stdio === "ignore" && args.includes("--ledger-update"))
+      process.stderr.write("detached");
+    return {on() {}, unref() { process.stderr.write(" unref"); }};
+  };
+  process.argv = [process.execPath, script, file, "--append", "--hook", "--handled"];
+  require("module").runMain();
+`;
+const fast = spawnSync(process.execPath, ["-e", probe, SCRIPT, longT, path.dirname(longFile)], {
+  encoding: "utf8", env: { ...process.env, HOME }
+});
+check("handled: never opens transcript or ledger, starts and releases one worker",
+  fast.status === 0 && fast.stderr === "detached unref" && fast.stdout.includes(longT) &&
+  !fast.stdout.includes(longFile) && !fast.stdout.includes("long reply"), fast.stderr);
 fs.writeFileSync(marker, "{}");
 hk = runHook(SID, transcript);
-check("handled marker: pointer only, no turns re-injected", hk.ctx.startsWith("# Compaction handled by super-compact") && hk.ctx.includes(restoreFile) && !hk.ctx.includes("picked up [Session:33333333"));
-check("handled marker: names the transcript and how to read an [L{n}] original", hk.ctx.includes(transcript) && hk.ctx.includes("[L{n}]") && hk.ctx.includes("message.content") && hk.ctx.includes("grep -n"));
+check("handled marker: original pointer only, no second guide or turns", hk.ctx.startsWith("# Compaction handled by super-compact") &&
+  hk.ctx.includes(transcript) && !hk.ctx.includes("grep -n") && !hk.ctx.includes(restoreFile) &&
+  !hk.ctx.includes("picked up [Session:33333333"));
 check("handled marker consumed", !fs.existsSync(marker));
+const ledger = path.join(cacheDir, "restore-ledger.md");
+const lock = ledger + ".lock";
+const cursorFile = path.join(cacheDir, "restore-cursor");
+const beforeUpdate = Number(fs.readFileSync(cursorFile, "utf8"));
+fs.appendFileSync(transcript, user("LATE_REQUEST") + "\n");
+fs.writeFileSync(lock, "holder");
+const worker = () => run(["--ledger-update", "-"]);
+const busy = worker();
+check("busy worker returns without changing the cursor and leaves a request", busy.code === 0 &&
+  Number(fs.readFileSync(cursorFile, "utf8")) === beforeUpdate && fs.existsSync(ledger + ".pending"));
+fs.writeFileSync(lock, JSON.stringify({ pid: 2147483647, token: require("crypto").randomUUID() }));
+const updated = worker();
+check("a crashed ledger owner cannot block subsequent updates", updated.code === 0 && !fs.existsSync(lock));
+const replay = worker();
+check("worker and retry append the pending turn once and publish its restore", updated.code === 0 && replay.code === 0 &&
+  Number(fs.readFileSync(cursorFile, "utf8")) === beforeUpdate + 1 &&
+  fs.readFileSync(ledger, "utf8").split("LATE_REQUEST").length === 2 &&
+  fs.readFileSync(restoreFile, "utf8").includes("LATE_REQUEST") && !fs.existsSync(ledger + ".pending"));
+const replacement = user("REPLACED_SOURCE");
+const fileBefore = fs.readFileSync(transcript, "utf8");
+fs.writeFileSync(transcript + ".replacement", replacement + "\n" + '{"type":"user"');
+fs.renameSync(transcript + ".replacement", transcript);
+const rebuilt = worker();
+check("worker preserves the previous ledger and stops at the last complete line", rebuilt.code === 0 &&
+  fs.readFileSync(cursorFile, "utf8") === "1" && fs.readFileSync(ledger, "utf8").includes("REPLACED_SOURCE") &&
+  !fs.readFileSync(ledger, "utf8").includes("LATE_REQUEST") &&
+  fs.readdirSync(cacheDir).some((name) => name.startsWith("restore-ledger.md.previous-") &&
+    fs.readFileSync(path.join(cacheDir, name), "utf8").includes("LATE_REQUEST")));
+fs.writeFileSync(transcript, fileBefore);
+const restored = worker();
+check("retry after a source replacement rebuilds the full ledger", restored.code === 0 &&
+  fs.readFileSync(ledger, "utf8").includes("LATE_REQUEST") && !fs.readFileSync(ledger, "utf8").includes("REPLACED_SOURCE"));
+fs.appendFileSync(transcript, user("NEW_UNHANDLED_TURN") + "\n");
 fs.writeFileSync(marker, "{}");
-const stale = Date.now() / 1000 - 3600;
+const stale = Date.UTC(2026, 8, 5) / 1000;
 fs.utimesSync(marker, stale, stale);
 hk = runHook(SID, transcript);
 check("stale handled marker ignored and removed", hk.ctx.startsWith("# Restored:") && !fs.existsSync(marker));
@@ -238,37 +350,62 @@ check("stale handled marker ignored and removed", hk.ctx.startsWith("# Restored:
 
 const { version } = require("../.claude-plugin/plugin.json");
 const preparedFile = path.join(markerDir, `${SID}.prepared.json`);
+const identity = { version, schema: 1, sid: SID, transcript, host: "claude", source: fs.statSync(transcript) };
 for (const missing of ["", path.join(HOME, "missing.jsonl")]) {
-  fs.writeFileSync(preparedFile, JSON.stringify({ version, status: "ready", summary: "MISSING", coveredLine: 1 }));
+  fs.writeFileSync(preparedFile, JSON.stringify({ ...identity, transcript: missing || transcript, status: "ready", summary: "MISSING", coveredLine: 1 }));
   const fallback = runHook(SID, missing);
-  check("the claim is consumed before a missing transcript forces fallback", fallback.ctx.includes("automatic restore did not run") &&
-    JSON.parse(fs.readFileSync(preparedFile, "utf8")).status === "consumed");
+  check("the claim is retired before missing transcript fallback with one guide", fallback.ctx.includes("automatic restore did not run") &&
+    fallback.ctx.split("grep -nF").length === 2 && fallback.ctx.includes(SID) &&
+    JSON.parse(fs.readFileSync(preparedFile, "utf8")).status === "retired");
 }
-fs.writeFileSync(preparedFile, JSON.stringify({ version, status: "ready", summary: "STALE_BODY", coveredLine: 1 }));
+fs.writeFileSync(preparedFile, JSON.stringify({ ...identity, status: "ready", summary: "STALE_BODY", coveredLine: 1 }));
 hk = runHook(SID, transcript);
-check("a stale claim is consumed without restoring it", !fs.readFileSync(restoreFile, "utf8").includes("STALE_BODY") &&
-  JSON.parse(fs.readFileSync(preparedFile, "utf8")).status === "consumed");
+check("a stale claim is retired without restoring it", !fs.readFileSync(restoreFile, "utf8").includes("STALE_BODY") &&
+  JSON.parse(fs.readFileSync(preparedFile, "utf8")).status === "retired");
 const coveredLine = fs.readFileSync(transcript, "utf8").trimEnd().split("\n").length;
-fs.writeFileSync(preparedFile, JSON.stringify({ version, status: "ready", summary: "PAST_EOF", coveredLine: coveredLine + 1 }));
+fs.writeFileSync(preparedFile, JSON.stringify({ ...identity, status: "ready", summary: "PAST_EOF", coveredLine: coveredLine + 1 }));
 hk = runHook(SID, transcript);
 check("reject a claim past the actual end of the transcript", !fs.readFileSync(restoreFile, "utf8").includes("PAST_EOF") &&
-  JSON.parse(fs.readFileSync(preparedFile, "utf8")).status === "consumed");
-fs.writeFileSync(preparedFile, JSON.stringify({ version, status: "ready", summary: "## A\nPREPARED_SUMMARY_BODY\n## B\nx", coveredLine }));
+  JSON.parse(fs.readFileSync(preparedFile, "utf8")).status === "retired");
+fs.writeFileSync(preparedFile, JSON.stringify({ ...identity, status: "ready", summary: "## A\nPREPARED_SUMMARY_BODY\n## B\nx", coveredLine }));
 hk = runHook(SID, transcript);
 const preparedRestore = fs.readFileSync(restoreFile, "utf8");
 check("path 2: the prepared summary leads the restore", preparedRestore.includes("PREPARED_SUMMARY_BODY"));
-check("path 2: the prepared summary is consumed after use", JSON.parse(fs.readFileSync(preparedFile, "utf8")).status === "consumed");
+check("path 2: prepared summary retired after use, guide once", JSON.parse(fs.readFileSync(preparedFile, "utf8")).status === "retired" &&
+  hk.ctx.split("grep -nF").length === 2 && !hk.ctx.includes("No summary for"));
 hk = runHook(SID, transcript);
 check("path 2: the next compaction does not lead with it again", !fs.readFileSync(restoreFile, "utf8").includes("PREPARED_SUMMARY_BODY"));
 fs.writeFileSync(preparedFile, JSON.stringify({ version, status: "running", pid: 1 }));
 hk = runHook(SID, transcript);
-check("path 2: a running preparation is left for the watcher", JSON.parse(fs.readFileSync(preparedFile, "utf8")).status === "running");
+check("path 2: a running preparation is retired and the uncovered range named", JSON.parse(fs.readFileSync(preparedFile, "utf8")).status === "retired" &&
+  hk.ctx.includes("No summary for") && hk.ctx.includes("grep -nF"));
 for (const stamp of [undefined, "3.9.7"]) {
   fs.writeFileSync(preparedFile, JSON.stringify({ version: stamp, ...{ status: "ready", summary: "OTHER_VERSION_BODY", coveredLine } }));
   hk = runHook(SID, transcript);
   check(`path 2: a summary of another version (${stamp ?? "no stamp"}) does not lead the restore`, hk.ctx.startsWith("# Restored:") && !fs.readFileSync(restoreFile, "utf8").includes("OTHER_VERSION_BODY"));
 }
 fs.rmSync(preparedFile, { force: true });
+
+// Newer clients have already written the boundary and compact summary before SessionStart.
+const switchedSid = "55555555-5555-5555-5555-555555555555";
+const switchedFile = path.join(projDir, switchedSid + ".jsonl");
+const switchedMarker = path.join(markerDir, switchedSid + ".prepared.json");
+const switchedRestore = path.join(HOME, ".claude", "super-token-saver-data", PROJECT, switchedSid, "restore.md");
+fs.writeFileSync(switchedFile, [user("old"), boundary(), summary, user("just dropped"), boundary(), summary].join("\n") + "\n");
+const generation = "12345678-abcd-4321-abcd-123456789abc";
+fs.writeFileSync(switchedMarker, JSON.stringify({ version, schema: 1, source: fs.statSync(switchedFile), status: "ready", coveredLine: 4, summary: "VALID_PREVIOUS_SEGMENT",
+  generation, sid: switchedSid, host: "claude", transcript: switchedFile, armedAt: 12345, attempts: 1 }));
+hk = runHook(switchedSid, switchedFile);
+check("already-written boundary: valid preparation covers the segment ending before the switch", hk.ctx.includes("through L4") &&
+  hk.ctx.split("grep -nF").length === 2 && fs.readFileSync(switchedRestore, "utf8").includes("VALID_PREVIOUS_SEGMENT"));
+hk = runHook(switchedSid, switchedFile);
+check("already-written boundary: last complete summary survives as earlier work", hk.ctx.includes("since the last complete summary through L4") && hk.ctx.includes("VALID_PREVIOUS_SEGMENT") &&
+  !fs.readFileSync(switchedRestore, "utf8").includes("VALID_PREVIOUS_SEGMENT"));
+const timings = JSON.parse(fs.readFileSync(switchedMarker + ".timings", "utf8"));
+check("timings contain only the generation, reasons and sizes", timings.at(-2).reason === "ready" &&
+  timings.at(-2).generation === generation &&
+  timings.at(-1).reason === "retired" && timings.every((row) => row.bytesRead > 0 && row.ledgerMs >= 0) &&
+  !JSON.stringify(timings).includes("VALID_PREVIOUS_SEGMENT"), JSON.stringify(timings));
 
 // ── 4d. a Codex rollout is normalized first and lands in the codex cache tree ─
 

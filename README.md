@@ -2,7 +2,7 @@
 
 **The only Claude Code plugin that reads CC's source to find where your tokens go, then plugs the leaks automatically. Spend less. Code longer.**
 
-> Measured: a real $326/day workload dropped to **$180/day, a 45% cut.** It keeps sessions bounded and context alive across auto-compact, with automatic SubTask delegation, zero-cost context restoration, a full analytics dashboard, and a guard for cache expiry. One install, zero config.
+> Measured: a real $326/day workload dropped to **$180/day, a 45% cut.** It keeps sessions bounded and context alive across auto-compact, with automatic SubTask delegation, a full analytics dashboard, and a guard for cache expiry. One install, zero config.
 
 Works on **Max Plan ($200/mo)** and **API pay-per-use**. Same plugin, same features. It matters more on pay-per-use, where there is no monthly buffer and every leaked token lands on the invoice.
 
@@ -14,11 +14,11 @@ The plugin automatically reduces token waste and keeps session context bounded. 
 
 | Feature | What happens | Impact |
 | ------- | ------------ | ------ |
-| 🗜️ super-compact | Prepares a continuation summary in the background that keeps your open requests and decisions in your own words | Bounded sessions and preserved context without waiting for auto-compact |
+| 🗜️ super-compact | Prepares a continuation summary in the background that keeps your open requests and decisions in your own words | Keep working while the plugin writes the summary |
 | 🧠 Session Architect | Hands heavy work to SubTasks (37.5% cheaper cache) and bundles tool calls to cut round-trips | Smaller context, fewer round-trips, lower bills |
 | 🪶 Concise Mode | Trims the padding from responses and keeps the substance | Fewer output tokens per reply |
-| 🔄 /s-continue | Replaces /compact. Zero LLM calls, zero cost, zero information loss. Restores **Codex** sessions too | Free context restoration in both tools |
-| 🤝 /s-compact | Writes a handoff that /s-continue loads automatically, including subagent findings and tool results the transcript never keeps | The next session inherits the hidden context |
+| 🔄 /s-continue | Extraction makes no summary call. Restored text uses context. | Claude Code · Codex |
+| 🤝 /s-compact | Combine the last handoff, dialogue and key tool findings into a project handoff. | `/s-compact` → `/s-continue last` |
 | 📊 Status Line | Live cost, context size, and rate limit, under 50ms | See trouble before it costs you |
 | 📈 /usage-view | Interactive HTML dashboard with AI analysis | Full cost forensics in one click |
 | ✂️ /setup-git-lite | Removes the 2,200 hidden tokens CC injects every session | About $48/mo saved on git instructions alone |
@@ -69,15 +69,19 @@ To remove the 2,200 hidden tokens in CC's built-in git instructions ([details](#
 
 ---
 
-## 🗜️ Feature 1: super-compact — Bounded Sessions, Context Intact
+## 🗜️ Feature 1: super-compact
 
-**New in v3.8.0.** Keep working while your next continuation is prepared.
+Keep working while your next continuation is prepared.
 
-A background fork prepares a summary as Claude Code or Codex approaches its own auto-compact limit. It starts when 10% of the threshold or 30,000 tokens remain, whichever comes first, and never before halfway. When compaction starts, the plugin uses that summary once. Messages and tool results after the cutoff stay intact.
+Claude Code and Codex prepare a summary in the background. Preparation usually starts with 10% of the threshold or 30,000 tokens left, whichever is larger. Fast growth raises the lead to 18% or 40,000 tokens. Preparation never starts before halfway.
 
-Earlier exchanges appear inside the summary as dated history with transcript line numbers. You can see what you asked and which requests are still open. The plugin keeps the covered exchanges since the previous compaction, reaching back for at least five when available. It keeps the newest exchanges within 20,000 estimated tokens, less in small windows, and points to omitted lines. If the latest exchange alone is too large, the record keeps both ends of long messages with each original line number.
+With the Claude Code module, automatic compaction can move to a later request while the writer runs and there’s room. Claude Code shows a short notice each time. If the switch has to happen first, the plugin restores recent work and keeps the last complete summary. The next summary request includes that summary and directions to the original transcript. Manual compaction can still write a summary on the spot.
 
-The summary carries into the next session through `/s-continue`. Codex keeps its own summary alongside the prepared summary. If preparation is unavailable, Codex uses its native summary, the last 5% verbatim and the dated history. Claude Code falls back to its own compaction when necessary.
+The dated record shows original line numbers and open requests. Automatic compaction keeps the dialogue since the previous compaction. Only when you sent fewer than five messages does it add older excerpts to reach five. These excerpts keep the first 200 characters of your message and 100 of the reply. The plugin reserves room for the next turn using the session’s threshold. If the rebuild would overflow, it prioritizes your latest messages and gives original line references for omissions.
+
+Each prepared summary is used once. Every continuation shows how to find missing details in the original transcript. Saved summaries carry over through `/s-continue`.
+
+**Codex can still pause for its own compaction.** The plugin never waits for its background summary. Codex controls when the switch happens and can wait for its own summary even with asynchronous compaction. Without a prepared summary, the plugin adds recent history and the last 5% of work to Codex’s native summary. Claude Code without the module also uses its own compaction.
 
 ---
 
@@ -110,65 +114,34 @@ Session Architect injects two cost strategies when a session starts.
 
 ## 🔄 Feature 3: /s-continue — Context Restoration
 
-**Replaces `/compact`. Zero LLM calls. Zero token cost. Zero information loss.**
+`/s-continue last` restores the last completed span of the running session or the last span of a past session. Choose older spans or a start time. If there are fewer than five user turns, earlier excerpts fill the gap. A handoff must match the selected span and its author.
 
-`/compact` sends your whole context (~1M tokens) to the LLM and compresses it into a summary 3.3% the size. If the cache has already expired, that one call triggers a full re-cache. Losing information is unavoidable.
+The restore includes the compact result and your full messages. Each turn keeps the first and last replies and other replies with at least three nonblank lines. A count and line range mark shorter replies. Earlier excerpts show up to 200 characters of your message and 100 of the reply. Use `L{n}` to find the original.
 
-`/s-continue` works differently. It preprocesses the previous session's transcript and loads it directly. No LLM call, no cost. Your messages and Claude's replies come back word for word; tool calls and their results are left out. One restore holds about 100K tokens: in a longer conversation the oldest messages keep only their start, and still older ones are left out. Every restored message carries `L{n}`, its line number in the original transcript.
+`/s-continue last --span 2,4` · `/s-continue last --since 09:30`
 
-|                         | /compact                          | /s-continue                        |
-| ----------------------- | --------------------------------- | -------------------------------- |
-| How it works            | Sends full context to LLM for summary | Preprocesses transcript, reads directly |
-| LLM calls               | Required (typically 100K+ tokens) | 0                                |
-| Token cost              | High                              | 0                                |
-| Information loss        | Yes (3.3% summary)                | None (original preserved)        |
-| Processing speed        | Tens of seconds                   | < 1 sec (even 60MB+ files)       |
-| When cache is expired   | Full re-cache cost on top         | No impact                        |
-| Multi-session restore   | Not possible                      | Supported                        |
-
-Usage: `/clear`, then `/s-continue`. You get a list of previous sessions. Pick one. For the quick path: `/s-continue last`.
-
-**Result:** pick up where you left off for free, with nothing lost. A 60MB+ transcript is processed in under a second.
-
-### 🤝 Its pair: `/s-compact` — hand off the hidden layer
-
-`/s-continue` restores the transcript, meaning what you and Claude said. But the most useful knowledge from a working session often lives outside that dialogue: what a subagent found (its transcript is a separate file the restore never loads), a decisive number in a tool output (a test count, a benchmark), a lesson from the process ("couldn't reproduce headless, and it turned out to be the build, not the code").
-
-Run `/s-compact` at the end of a session and it distills exactly that hidden layer into a handoff, saved to `~/.claude/super-token-saver-data/<project>/handoff.md`. Next session, `/s-continue` loads it automatically on top of the restored transcript. Nothing to paste.
-
-|                     | `/s-continue` alone            | `/s-compact` + `/s-continue` (the set)          |
-| ------------------- | ------------------------------- | ------------------------------------------------ |
-| Recovers            | The transcript (what was said)  | The transcript plus the hidden layer             |
-| Subagent findings   | Lost (separate files)           | Distilled into the handoff                       |
-| Tool-output numbers | Only if quoted into the chat    | Extracted deliberately                           |
-| Process lessons     | —                               | Captured so dead ends aren't re-run              |
-
-**The workflow:** end a session with `/s-compact`, start the next with `/s-continue`.
-
-### 🔀 Start in Claude Code, continue in Codex, come back
-
-Claude Code and Codex can't read each other's history. One writes to `~/.claude/projects/`, the other to `~/.codex/sessions/`. `/s-continue` reads both, and the handoff file `/s-compact` writes is shared per project. So a sprint you started in Claude Code can continue in Codex and return to Claude Code with nothing lost. When one side runs out of budget, the other picks up from the same line. **No other plugin restores both tools' history.**
-
-It's fast, too. A Codex rollout isn't run through a second parser. It's rewritten into the shape Claude Code already writes, **line for line**, so one pipeline serves both and every `L{n}` marker still points at the exact line in the original Codex file. A 12 MB, 1,540-line rollout takes **0.13 s**.
-
-**Auto-compact keeps the conversation accessible.** The prepared continuation summary carries your open requests and decisions in your own words, everything after it stays word for word, and every original stays in the transcript, whose path Claude is told. Codex compaction and thread rollback are handled through after-compact restore too.
-
-|                        | Claude Code session | Codex session |
-| ---------------------- | ------------------- | ------------- |
-| Listed by `/s-continue` | Yes | Yes, scoped to the current project |
-| Restored at zero LLM cost | Yes | Yes |
-| `L{n}` seek into the original | Yes | Yes — line numbers are the rollout's own |
-| Context-loss (`#0`) restore | `/compact`, auto-compact | Codex compaction and thread rollback |
-| `/s-compact` handoff | Shared per project — write it in one tool, load it in the other |
+Use `/s-continue` to choose from the project list. An explicit restore still runs immediately after automatic compaction. Extraction makes no summary call. Restored text uses context.
 
 ```
-/s-continue codex                    only Codex sessions
-/s-continue codex : rust migration   the turns matching a topic, restored in full
+/s-continue
+/s-continue last
+/s-continue codex
+/s-continue codex : rust migration
 ```
 
-Two details separate a correct list from a plausible-looking wrong one. First, Codex's `session_id` is the **thread** id, and a spawned subagent inherits it, so sessions are keyed on `payload.id` and subagent rollouts are filtered out the same way Claude Code's subtask transcripts already are. Second, `<codex_internal_context source="goal">` is machine-injected, so it stays in the restored context but is never counted as a turn you typed.
+### `/s-compact` → `/s-continue last`
 
-The plugin installs into Codex as well. See **[README-CODEX.md](./README-CODEX.md)** ([한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)). `usage-view` reads Codex sessions too and reports their cost as a purchased-credit equivalent. `report-limit` reports Codex limit windows too; `setup-statusline` is still Claude Code only.
+At the end of a session, `/s-compact` merges the previous handoff, dialogue and key tool findings. The instructions exclude the steps for saving, copying and printing the handoff from pending work.
+
+Start the next session with `/s-continue last` to load the matching handoff from `~/.claude/super-token-saver-data/<project>/handoff.md`.
+
+### Claude Code ↔ Codex
+
+The plugin searches for this project in the active account first, then the default folder, extra folders and both vmux layouts. Aliases of the same folder count once. The picker includes a background session when it wrote the stamped project handoff.
+
+`CLAUDE_CONFIG_DIR` · `CODEX_HOME` · `SUPER_TOKEN_SAVER_CONFIG_DIRS`
+
+[README-CODEX.md](./README-CODEX.md) · [한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)
 
 ---
 
@@ -329,7 +302,7 @@ The prompt cache has expired. Continuing will resend the full context.
 Cost may increase significantly.
 
 👉 /context — Check current context usage before deciding
-👉 /clear → /s-continue — Reset, then restore previous context (recommended, cheapest)
+👉 /clear → /s-continue — Reset, then restore previous context
 👉 Re-send — Continue as-is (full re-cache cost incurred)
 ```
 
@@ -365,7 +338,7 @@ Conditions: Opus 4 pricing, 1 prompt per minute, ~5 API calls per prompt (~300 c
 | Phase | Without super-token-saver | With super-token-saver |
 | ----- | ------------------------- | ---------------------- |
 | Morning 3h | Main context 100K → 600K (avg 350K); 900 calls = ＄157.50 | Main context 100K → 300K (avg 200K); 900 calls = ＄90 |
-| 2h break and return | Expired cache: ＄9; `/compact`: ~＄1.50 | Token Guardian in block mode; `/clear` + `/s-continue`: ＄0 |
+| 2h break and return | Expired cache: ＄9; `/compact`: ~＄1.50 | After `/clear`, `/s-continue` loads selected text. Reading it uses context. |
 | Afternoon 3h | Context regrows; 900 calls = ＄157.50 | Main context averages 200K; 900 calls = ＄90 |
 | Total | ~＄326 | ~＄180 |
 
@@ -456,8 +429,8 @@ With git-lite enabled, the plugin actually **saves** ~1,920 tokens per session (
 
 Apache-2.0
 
-## Antigravity · 3.11.0
+## Antigravity · 3.11.1
 
 Includes s-compact, s-continue, usage-view and report-limit for Claude Code and Codex data. No native Antigravity transcript parser, hooks or status-line installer.
 
-[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.11.0/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)
+[Antigravity ZIP](https://github.com/ww-w-ai/super-token-saver/releases/download/v3.11.1/super-token-saver-antigravity.zip) · [Install and verify](https://github.com/ww-w-ai/marketplace#antigravity)

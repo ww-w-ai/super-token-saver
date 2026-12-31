@@ -7,8 +7,8 @@
  * window the rollout reports being 95% of it; profile, project and its trust, command line without the
  * prompt, scope, turn end, what an earlier compaction of the session showed); the size of the context counts tool results the last request
  * did not hold; the preparation starts by the same rule as on Claude Code; behind a compaction stand the
- * prepared summary, the last five exchanges only when the person typed nothing after it, and everything
- * after it with tool results; an answer in two parts comes back whole; a message Codex itself kept comes back by its start only; a summary made from
+ * prepared summary, dated history across compactions, and everything
+ * after it with tool results; an answer in two parts comes back whole; live requests stay whole; a summary made from
  * another rollout is not used; a summary another version of the plugin prepared is neither shown nor kept; the
  * run that writes the summary asks the provider and the model of the session and never compacts itself, whatever
  * set them (fixtures/fake-codex.js decides both as Codex does), with the login and in the environment of the session, not
@@ -282,6 +282,8 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
   config("model_auto_compact_token_limit = 479600\n");
   check("a point that moved within the session: the early summary is made again at the new start", hook(at(172000)) === "rearmed" && hook(at(432000)) === "armed");
 
+  reset();
+  check("fast Codex growth starts at the same 18% lead", hook(at(352000)) === "below" && hook(at(394000)) === "armed");
   const first = at(478000);
   const after = (rest) => [...first, usage(484000, 4000, "c"), compacted([], "c"), ...rest];
   reset();
@@ -328,8 +330,9 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
   const restore = (rows, { covered, transcript = ROLLOUT, file = ROLLOUT, status = "ready", stamp = version } = {}) => {
     write(rows, file);
     fs.rmSync(marker, { force: true });
-    if (covered !== undefined) fs.writeFileSync(marker, JSON.stringify({ version: stamp, status, host: "codex", summary: "## A\nOUR_SUMMARY\n## B\nx", coveredLine: covered, transcript }));
-    const run = spawnSync("bash", [HOOK], { input: JSON.stringify({ source: "compact", session_id: SID, transcript_path: file }), encoding: "utf8", env: { ...process.env, HOME, CODEX_HOME: CHOME } });
+    fs.rmSync(marker + ".last.json", { force: true }); // Each fixture is a separate session.
+    if (covered !== undefined) fs.writeFileSync(marker, JSON.stringify({ schema: 1, sid: SID, source: fs.statSync(file), version: stamp, status, host: "codex", summary: "## A\nOUR_SUMMARY\n## B\nx", coveredLine: covered, transcript }));
+    const run = spawnSync("bash", [HOOK, "--codex"], { input: JSON.stringify({ source: "compact", session_id: SID, transcript_path: file }), encoding: "utf8", env: { ...process.env, HOME, CODEX_HOME: CHOME } });
     try { return JSON.parse(run.stdout).hookSpecificOutput.additionalContext; } catch { return `no output: ${run.stderr}`; }
   };
   const times = (text, needle) => text.split(needle).length - 1;
@@ -343,15 +346,18 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
   const last = user("THE_LAST_REQUEST build it");
   const auto = [meta(), turn(), ...exchanges, last, ...covered, ...work, compacted([...asked, "THE_LAST_REQUEST build it"])];
   const out = restore(auto, { covered: lineOf(auto, covered[2]) });
+  const guided = (text, end) => times(text, "original transcript") === 1 && text.includes(ROLLOUT) &&
+    text.includes("through L" + end) && text.includes("grep -n") && text.includes("sed -n") && text.includes("asking");
+  check("the prepared continuation includes one guide through the pre-compaction line", guided(out, auto.length - 1), out.slice(0, 1500));
   check("the prepared summary stands there once", times(out, "OUR_SUMMARY") === 1, out.slice(0, 400));
   check("everything after it word for word, tool results included", out.includes("STEP_AFTER") && out.includes("NEW_CALL") && out.includes(longResult));
-  check("nothing of what it covers", !out.includes("STEP_BEFORE") && !out.includes("OLD_CALL") && !out.includes("OLD_RESULT"));
+  check("visible report survives without covered tool traffic", out.includes("STEP_BEFORE") && !out.includes("OLD_CALL") && !out.includes("OLD_RESULT"));
   check("the whole covered span stands newest first before the work",
     asked.every((_, i) => times(out, `ANSWER_${i} done`) === 1 && out.indexOf(`ANSWER_${i}`) < out.indexOf(i ? `ANSWER_${i-1}` : "STEP_AFTER")));
   check("history has dates, original lines and whole messages", /\[L3\] User \| 2026-12-\d\d /.test(out) && out.includes("END_5"));
   check("the open request is marked in history", /User \(in progress, no reply yet\).*\nTHE_LAST_REQUEST/.test(out));
   const small = require("./lib/codex-conversation.js").restoreText({ rollout: ROLLOUT, threshold: 4000, prepared: { summary: "S", coveredLine: lineOf(auto, covered[2]) } });
-  check("live work wins over history in a small window", small.report.historyRoom === 0 && !small.text.includes("ANSWER_6") && small.text.includes(longResult));
+  check("a result larger than the whole window leaves its original line", small.text.includes("THE_LAST_REQUEST") && /Tool result omitted, read L\d+/.test(small.text) && !small.text.includes(longResult));
   check("the summary is used up", JSON.parse(fs.readFileSync(marker, "utf8")).status === "consumed");
   check("where the originals are, and no order to read a file first", out.includes(ROLLOUT) && !out.includes("Read this file in full"));
 
@@ -364,7 +370,7 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
 
   const tool = [meta(), turn(), ...exchanges, says("RUNNING"), call("t", "exec", { cmd: "THE_CALL" }), result("t", "THE_RESULT"), says("NEXT"), compacted(asked)];
   const toolOut = restore(tool, { covered: lineOf(tool, tool.find((r) => r.payload.call_id === "t")) });
-  check("a result that came after the summary began brings its call along", toolOut.includes("THE_CALL") && toolOut.includes("THE_RESULT") && !toolOut.includes("RUNNING"));
+  check("a result that came after the summary began brings its call along", toolOut.includes("THE_CALL") && toolOut.includes("THE_RESULT") && toolOut.includes("RUNNING"));
 
   const agents = [meta(), turn(), ...exchanges, ...covered,
     item({ type: "agent_message", author: "/root/worker", recipient: "/root", content: [{ type: "input_text", text: "Message Type: FINAL_ANSWER\nSender: worker\nREPORT_BODY" }, { type: "encrypted_content", encrypted_content: "zz" }] }),
@@ -380,7 +386,9 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
   const filler = Array.from({ length: 100 }, (_, i) => says(`STEP_${i} ${"word ".repeat(40)}`));
   const none = [meta(), turn(), ...exchanges, ...filler, compacted(asked)];
   const noneOut = restore(none);
-  check("no summary ready: Codex's own stands for the rest, the last 5% comes back word for word", noneOut.includes("STEP_99 ") && !noneOut.includes("STEP_80 ") && noneOut.includes("ANSWER_6"));
+  check("native summary fallback marks the uncovered range and carries one lookup guide",
+    guided(noneOut, none.length - 1) && noneOut.includes("L1–L" + (none.length - 1)), noneOut.slice(0, 1300));
+  check("no summary ready: Codex's own stands for the rest, the last 5% comes back word for word", noneOut.includes("STEP_99 ") && !noneOut.includes("STEP_80 ") && noneOut.includes("short replies omitted") && noneOut.includes("ANSWER_6"));
   check("a preparation that failed is no summary", !restore(none, { covered: 5, status: "failed" }).includes("OUR_SUMMARY"));
   for (const stamp of [null, "3.9.7"]) {
     const other = restore(none, { covered: 5, stamp });
@@ -393,7 +401,7 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
     check(`reject coverage outside the current span (${end})`, !stale.includes("OUR_SUMMARY") && stale.includes("No summary of super-token-saver was ready"));
   }
   const twoOut = restore(two, { covered: lineOf(two, covered[2]) });
-  check("the second compaction: only its own span, the exchanges from before the first", !twoOut.includes("FIRST_SPAN") && twoOut.includes("STEP_AFTER") && twoOut.includes("ANSWER_6") && twoOut.includes("ANSWER_2") && !twoOut.includes("ANSWER_1"));
+  check("the second compaction: only its own span, the exchanges from before the first", !twoOut.includes("FIRST_SPAN") && twoOut.includes("STEP_AFTER") && twoOut.includes("ANSWER_6") && twoOut.includes("ANSWER_2") && !twoOut.includes("ANSWER_1") && !twoOut.includes("ANSWER_0"));
   const late = [...two, user("typed after the compaction")];
   check("a message that already stands behind the compaction is not put back", !restore(late, { covered: lineOf(two, covered[2]) }).includes("typed after the compaction"));
   const again = restore([...two.slice(0, -1), ...filler, compacted(asked), compacted(asked)], { covered: lineOf(two, covered[2]) });
@@ -402,7 +410,7 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
   const invoke = (...args) => spawnSync(process.execPath, [ledger, ROLLOUT, "--append", "--hook", "--prepared-json", marker, ...args],
     { encoding: "utf8", env: { ...process.env, HOME, CODEX_HOME: CHOME } });
   write(two);
-  fs.writeFileSync(marker, JSON.stringify({ version, status: "ready", host: "codex", transcript: ROLLOUT, coveredLine: lineOf(two, covered[2]), summary: "ONCE" }));
+  fs.writeFileSync(marker, JSON.stringify({ version, schema: 1, sid: SID, source: fs.statSync(ROLLOUT), status: "ready", host: "codex", transcript: ROLLOUT, coveredLine: lineOf(two, covered[2]), summary: "ONCE" }));
   const lock = marker + ".consume-0";
   fs.writeFileSync(lock, "");
   const concurrent = invoke();
@@ -420,10 +428,26 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
   const [partOne, partTwo] = [says("PART_ONE"), says("PART_TWO")];
   const inParts = [meta(), turn(), user("ASK_PARTS"), partOne, partTwo, usage(1000), says("A_LATER_REPLY"), usage(1000), ...covered, ...work, compacted(["ASK_PARTS"])];
   const partsOut = restore(inParts, { covered: lineOf(inParts, covered[2]) });
-  check("an answer in two parts comes back whole, a later response is no part of it", partsOut.includes("PART_ONE\nPART_TWO") && !partsOut.includes("A_LATER_REPLY"), partsOut.slice(-1500));
+  check("short middle replies in separate responses still belong to one turn", times(partsOut, "PART_ONE") === 1 && !partsOut.includes("PART_TWO") && !partsOut.includes("A_LATER_REPLY") && partsOut.includes("STEP_BEFORE") && partsOut.includes("2 short replies omitted"), partsOut.slice(-1500));
   const halfOut = restore(inParts, { covered: lineOf(inParts, partOne) });
   check("a part that stands in the verbatim rest is not repeated", times(halfOut, "PART_ONE") === 1 && times(halfOut, "PART_TWO") === 1, halfOut.slice(-1500));
 
+  const running = { host: "codex", status: "running", generation: require("crypto").randomUUID(), attempts: 1,
+    version, sid: SID, pid: process.pid, armedAt: Date.now(), transcript: ROLLOUT };
+  fs.writeFileSync(marker, JSON.stringify(running));
+  write(auto);
+  const handoff = spawnSync("bash", [HOOK, "--codex"], { input: JSON.stringify({ source: "compact", session_id: SID, transcript_path: ROLLOUT }),
+    encoding: "utf8", env: { ...process.env, HOME, CODEX_HOME: CHOME }, timeout: 30000 });
+  const { finish, readMarker } = require("./precompact-wait.js");
+  check("a live writer cannot hold Codex or overwrite a switched segment", handoff.status === 0 &&
+    handoff.stdout.includes("No summary of super-token-saver") && readMarker(marker).status === "retired" &&
+    !finish(marker, { ...running, status: "ready", summary: "TOO LATE" }));
+  const manual = restore([...auto, compacted(asked)]);
+  check("a repeated manual compaction carries the guide once", guided(manual, auto.length));
+  const missing = spawnSync("bash", [HOOK, "--codex"], { input: JSON.stringify({ source: "compact", session_id: SID }),
+    encoding: "utf8", env: { ...process.env, HOME, CODEX_HOME: CHOME } });
+  check("an unknown path tells Codex how to find and search the rollout", times(missing.stdout, "original transcript") === 1 &&
+    ["CODEX_HOME", SID, "grep -n", "sed -n"].every(key => missing.stdout.includes(key)), missing.stdout.slice(0, 900));
   const elsewhere = path.join(path.dirname(ROLLOUT), "rollout-2026-12-26T00-00-00-01a188af-0000-7000-8000-000000000002.jsonl");
   const elsewhereOut = restore(auto, { covered: 5, file: elsewhere });
   check("a summary made from another rollout of the session is not used and left alone", !elsewhereOut.includes("OUR_SUMMARY") && JSON.parse(fs.readFileSync(marker, "utf8")).status === "ready", elsewhereOut.slice(0, 300));
@@ -456,7 +480,7 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
   Object.assign(process.env, SYSTEM);
   const { PATH } = process.env;
   /** The preparation, in the environment of a hook: `shell` is what the profile of the login shell adds to it. */
-  const spawnFork = (a, shell) => spawnSync(process.execPath, [path.join(__dirname, "precompact-prepare.js"), a.sid, a.transcript, a.cwd, a.marker, a.host], {
+  const spawnFork = (a, shell) => spawnSync(process.execPath, [path.join(__dirname, "precompact-prepare.js"), a.sid, a.transcript, a.cwd, a.marker, a.host, a.generation], {
     env: { PATH, HOME, CODEX_HOME: CHOME, SUPER_COMPACT_FORK: "1", SUPER_COMPACT_CODEX: fake, ...SYSTEM, ...shell },
   });
   /** A process that stands for the session's Codex: only its environment is read. It ends by itself when a check throws. */
@@ -591,8 +615,8 @@ console.log(JSON.stringify(said.filter(Boolean).map((launch) => (launch.isRead ?
       .map((managed) => ({ name: `managed: ${managed.replace("\n", " ")}`, managed: `${managed}\n`, reason: "an administrator's settings" })),
     { name: "settings managed by the system", preferences: "x", reason: "an administrator's settings" },
     // Codex refuses these itself, before it sends anything.
-    { name: "a provider defined over the app's own protocol", argv: ["/opt/app/codex", "app-server"], client: "Codex Desktop", provider: "app", reason: "Model provider `app` not found" },
-    { name: "a provider whose key is not in the environment", config: `${corp}env_key = "CORP_TEST_KEY"\n`, provider: "corp", reason: "Missing environment variable: `CORP_TEST_KEY`" },
+    { name: "a provider defined over the app's own protocol", argv: ["/opt/app/codex", "app-server"], client: "Codex Desktop", provider: "app", reason: "provider-not-found" },
+    { name: "a provider whose key is not in the environment", config: `${corp}env_key = "CORP_TEST_KEY"\n`, provider: "corp", reason: "missing-provider-variable" },
   ];
   for (const r of refusals) {
     setUp(r);

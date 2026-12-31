@@ -2,7 +2,7 @@
 
 **Det enda Claude Code-tillägget som faktiskt läser CC:s källkod för att hitta var dina tokens tar vägen — och fixar det automatiskt. Spendera mindre, koda längre.**
 
-> Uppmätt resultat: **45% kostnadsminskning** vid en verklig arbetsbelastning på $326/dag → $180/dag. Automatisk SubTask-delegering, kontextåterställning utan kostnad, en fullständig analysinstrumentpanel och ett skydd mot cache-utgång — i en installation, noll konfiguration.
+> Uppmätt resultat: **45% kostnadsminskning** vid en verklig arbetsbelastning på $326/dag → $180/dag. Automatisk SubTask-delegering, en fullständig analysinstrumentpanel och ett skydd mot cache-utgång — i en installation, noll konfiguration.
 
 Fungerar med **Max Plan ($200/mån)** och **API betala per användning**. Samma tillägg, samma funktioner. Kraftfullare för varje användare — särskilt när varje token är riktiga pengar.
 
@@ -14,8 +14,8 @@ Fungerar med **Max Plan ($200/mån)** och **API betala per användning**. Samma 
 | ------- | ------------ | ------ |
 | 🧠 Session Architect | Delegerar tungt arbete automatiskt till SubTasks (37,5% billigare cache) | Kontext förblir liten, kostnader sjunker |
 | 🪶 Concise Mode | Tar bort svada i svar, behåller substansen | Färre utdatatokens per svar |
-| 🔄 /s-continue | Ersätter /compact — noll LLM-anrop, noll kostnad, noll informationsförlust, och återställer numera även **Codex**-sessioner | Gratis kontextåterställning för båda verktygen |
-| 🤝 /s-compact | Skriver en sessionsöverlämning som /s-continue laddar automatiskt — fångar subagent-fynd & verktygsresultat som transkriptet förlorar | Nästa session återupptar även med den dolda kontexten |
+| 🔄 /s-continue | Hämtningen begär ingen sammanfattning. Återställd text tar plats i kontexten. | Claude Code · Codex |
+| 🤝 /s-compact | Samlar föregående överlämning, dialogen och viktiga verktygsresultat. Stegen för att spara hamnar inte bland öppna uppgifter. | `/s-compact` → `/s-continue last` |
 | 📊 Status Line | Realtidskostnad, kontextstorlek, hastighetsgräns — under 50ms | Se problem innan de kostar dig pengar |
 | 📈 /usage-view | Interaktiv HTML-instrumentpanel med AI-analys | Fullständig kostnadsutredning med ett klick |
 | ✂️ /setup-git-lite | Tar bort 2 200 dolda tokens som CC injicerar varje session | ~$48/mån sparad bara på git-instruktioner |
@@ -66,7 +66,9 @@ För att ta bort 2 200 dolda tokens från CC:s inbyggda git-instruktioner ([deta
 
 ## 🗜️ super-compact · Claude Code & Codex
 
-Båda värdarna förbereder en sammanfattning enligt samma regel nära sin egen komprimeringsgräns. Den daterade historiken sedan förra komprimeringen innehåller minst fem utbyten när de finns och ryms inom budgeten, nyast först. Meddelanden och verktygsresultat som inte täcks finns kvar; den förberedda sammanfattningen används en gång. Codex behåller även sin egen sammanfattning; utan förberedelse används den, de sista 5 % ordagrant och historiken.
+Tillägget förbereder sammanfattningen i bakgrunden utan att vänta på den. Programmet kan pausa. Vid platsbrist pekar radnummer på utelämnad text.
+
+Båda värdarna förbereder en sammanfattning enligt samma regel nära sin egen komprimeringsgräns. Samtalet sedan förra komprimeringen finns kvar. Har du skrivit färre än fem meddelanden fyller äldre utdrag på upp till fem. Meddelanden och verktygsresultat som inte täcks finns kvar; den förberedda sammanfattningen används en gång. Codex behåller även sin egen sammanfattning; utan förberedelse används den, de sista 5 % ordagrant och historiken.
 
 ---
 
@@ -109,72 +111,34 @@ Installera en gång, tillämpas överallt.
 
 ## 🔄 Funktion 2: /s-continue — Kontextåterställning
 
-**Ersätter `/compact`. Noll LLM-anrop. Noll tokenkostnad. Noll informationsförlust.**
+`/s-continue last` återställer det senaste avslutade samtalsavsnittet. Välj äldre avsnitt eller en starttid. Om du har färre än fem meddelanden fylls de på med äldre. Överlämningen gäller endast föregående session om den skrev den.
 
-`/compact` skickar hela din kontext (~1M tokens) till LLM för att komprimera den till en 3,3%-sammanfattning. Om cachen har gått ut utlöser det ensamt en full åter-cachning. Informationsförlust är oundviklig.
+Sammanfattningen och hela dina meddelanden återställs. Varje tur behåller det första och sista svaret och alla svar däremellan med minst tre rader med innehåll. · Början av äldre inlägg **200 / 100** · `L{n}`
 
-`/s-continue` tar ett helt annat angreppssätt. Det förbehandlar det föregående sessiontranskriptet och laddar det direkt. Inget LLM-anrop. Ingen kostnad. Dina meddelanden och Claudes svar kommer tillbaka ord för ord; verktygsanrop och deras resultat utelämnas. En återställning rymmer omkring 100K tokens: är samtalet längre behåller de äldsta meddelandena bara sin början, och ännu äldre utelämnas. Varje återställt meddelande har `L{n}`, sitt radnummer i originaltranskriptet.
+`/s-continue last --span 2,4` · `/s-continue last --since 09:30`
 
-|                         | /compact                          | /s-continue                        |
-| ----------------------- | --------------------------------- | -------------------------------- |
-| Hur det fungerar        | Skickar full kontext till LLM för sammanfattning | Förbehandlar transkript, läser direkt |
-| LLM-anrop               | Obligatoriskt (vanligtvis 100K+ tokens) | 0                           |
-| Tokenkostnad            | Hög                               | 0                                |
-| Informationsförlust     | Ja (3,3% sammanfattning)          | Ingen (original bevarat)         |
-| Bearbetningshastighet   | Tiotals sekunder                  | < 1 sek (även 60MB+ filer)       |
-| När cachen gått ut      | Full åter-cachningskostnad ovanpå | Ingen inverkan                   |
-| Multi-session-återställning | Inte möjlig                   | Stöds                            |
-
-Användning: `/clear` sedan `/s-continue`. Du ser en lista med tidigare sessioner. Välj en att återställa. För snabb återhämtning: `/s-continue last`.
-
-**Resultat:** Återuppta tidigare arbete utan kostnad. Ingen informationsförlust. Bearbetar 60MB+ transkript på under 1 sekund.
-
-### 🤝 Dess motpart: `/s-compact` — lämna över det dolda lagret
-
-`/s-continue` återställer **transkriptet** — vad du och Claude sa. Men den mest användbara kunskapen
-från en arbetssession lever ofta UTANFÖR den dialogen: vad en **subagent** kom fram till (dess
-transkript är en separat fil som återställningen aldrig laddar), ett avgörande **tal i
-verktygsresultat** (ett antal tester, ett benchmark), en **lärdom från processen** ("gick inte att
-återskapa headless → det berodde på bygget, inte koden").
-
-Kör `/s-compact` i **slutet** av en session så destillerar det just det dolda lagret till en
-överlämning, sparad i `~/.claude/super-token-saver-data/<project>/handoff.md`. I nästa session
-laddar `/s-continue` den **automatiskt** ovanpå det återställda transkriptet — inget klistrande behövs.
-
-|                     | Enbart `/s-continue`            | `/s-compact` + `/s-continue` (paret)            |
-| ------------------- | -------------------------------- | ------------------------------------------------ |
-| Återställer         | Transkriptet (vad som sades)     | Transkriptet **plus** det dolda lagret            |
-| Subagent-fynd       | Förlorade (separata filer)       | Destillerade i överlämningen                       |
-| Tal från verktygsresultat | Endast om citerat i chatten | Extraherade avsiktligt                            |
-| Lärdomar från processen | —                             | Fångade så återvändsgränder inte körs igen        |
-
-**Arbetsflödet:** avsluta en session med `/s-compact` → starta nästa med `/s-continue`.
-
-
-### 🔀 Två verktyg, en historik — Codex-sessioner återställs här också
-
-Codex skriver sina sessioner till `~/.codex/sessions/`, Claude Code till `~/.claude/projects/`. Ingetdera läser den andras filer. En sprint som tog slut på budget i Codex gick därför inte att nå från Claude Code — och tvärtom.
-
-`/s-continue` listar och återställer nu båda. En Codex-rollout skickas inte till en andra parser — den skrivs om till exakt det format Claude Code använder, **en utdatarad per indatarad**, så samma pipeline betjänar båda verktygen och varje `L{n}`-markering fortfarande pekar på precis samma rad i den ursprungliga Codex-filen. Uppmätt: en 12 MB, 1,540-line rollout förbehandlas på **0.13 s**.
-
-|                             | Claude Code-session | Codex-session |
-| --------------------------- | ---------------------- | --------------- |
-| Listas av `/s-continue`    | Ja | Ja, avgränsat till aktuellt projekt |
-| Återställs utan LLM-kostnad | Ja | Ja |
-| `L{n}`-hopp till originalet | Ja | Ja — radnumren kommer från rollouten själv |
-| Återställning efter kontextförlust (`#0`) | `/compact`, auto-compact | Codex-komprimering och trådåterställning |
-| `/s-compact`-överlämning | Delad per projekt — skriv i det ena verktyget, ladda i det andra |
+Hämtningen begär ingen sammanfattning. Återställd text tar plats i kontexten.
 
 ```
-/s-continue codex                    only Codex sessions
-/s-continue codex : rust migration   the turns matching a topic, restored in full
+/s-continue
+/s-continue last
+/s-continue codex
+/s-continue codex : rust migration
 ```
 
-Två detaljer avgör skillnaden mellan en korrekt lista och en som bara ser rätt ut: Codex `session_id` är **trådens** id, som ärvs av en startad subagent, så sessioner nyckelas på `payload.id` och subagent-rollouter filtreras bort på samma sätt som Claude Code redan filtrerar sina egna deluppgiftstranskript. Och `<codex_internal_context source="goal">` läggs till av systemet, så den behålls i det återställda sammanhanget men räknas aldrig som ett drag du skrev själv.
+### `/s-compact` → `/s-continue last`
 
-Pluginet installeras även i Codex — se **[README-CODEX.md](./README-CODEX.md)**
-([한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)).
-`usage-view` är tills vidare bara för Claude Code. `report-limit` rapporterar nu även Codex gränsfönster; `setup-statusline` är fortfarande bara för Claude Code.
+Samlar föregående överlämning, dialogen och viktiga verktygsresultat. Stegen för att spara hamnar inte bland öppna uppgifter.
+
+`~/.claude/super-token-saver-data/<project>/handoff.md`
+
+### Claude Code ↔ Codex
+
+Sökningen börjar i det aktiva kontot och fortsätter i standardmappen, extra mappar och båda vmux-strukturerna för projektet. Varje mapp läses en gång. Sessionen med ID:t i den senaste överlämningen visas även om den kördes i bakgrunden.
+
+`CLAUDE_CONFIG_DIR` · `CODEX_HOME` · `SUPER_TOKEN_SAVER_CONFIG_DIRS`
+
+[README-CODEX.md](./README-CODEX.md) · [한국어](./README-CODEX.ko.md) · [日本語](./README-CODEX.ja.md) · [简体中文](./README-CODEX.zh-Hans.md)
 
 ---
 
@@ -247,7 +211,6 @@ Hovra över en punkt för att se den faktiska prompttexten, tokenantal och fulls
 ![Timvärde för användningskalenderns värmekarta](docs/images/usage-view-calendar.png)
 
 **Klicka på en cell för att gå in på det fönstrets sessioner.** Varje session i den tidsslotten, med kostnad, meddelandeantal, tokenuppdelning och de faktiska första/sista meddelandena från varje samtal. Expandera "Top Token Conversations" för att se vilka specifika utbyten som brände mest — varje post visar prompttexten, kostnadsvarningstaggar och optimeringstips:
-
 
 **AI-driven analys (valfritt).** När du kör `/usage-view` utan `--no-ai` läser en AI-analytiker alla dina instrumentpanelsdata — med inbyggd API-prisreferens — och producerar en skriftlig rapport: kostnadsdrivare, anomalier, optimeringsrekommendationer. Visas automatiskt på ditt OS-språk (23 språk, RTL inkluderat; diagram/tabeller förblir alltid LTR):
 
@@ -412,7 +375,7 @@ The prompt cache has expired. Continuing will resend the full context.
 Cost may increase significantly.
 
 👉 /context — Check current context usage before deciding
-👉 /clear → /s-continue — Reset, then restore previous context (recommended, cheapest)
+👉 /clear → /s-continue — Reset, then restore previous context
 👉 Re-send — Continue as-is (full re-cache cost incurred)
 ```
 
@@ -468,7 +431,7 @@ Tungt arbete delegeras till SubTasks. Main hanterar bara design/beslut.
 | ----------- | -------------------------------------------- | --------------------------- | ---------------------------------- |
 | Morgon 3h   | Kodning (Main: design, SubTask: implementering) | Main 100K → 300K (snitt 200K) | 900 anrop × 200K × ＄0.50/M = ＄90 |
 | Lunch/möte  | Borta i 2 timmar                             | —                           | —                                  |
-| Återkomst   | ⚡ Token Guardian (block-läge) → /clear + /s-continue | —                        | ＄0 (inga LLM-anrop)                |
+| Återkomst   | ⚡ Token Guardian (block-läge) → /clear + /s-continue | — | Hämtningen begär ingen sammanfattning. Återställd text tar plats i kontexten. |
 | Eftermiddag 3h | Kodning fortsätter                        | Main 100K → 300K (snitt 200K) | 900 anrop × 200K × ＄0.50/M = ＄90 |
 |             | Totalt                                       |                             | ~＄180                              |
 
@@ -499,7 +462,7 @@ Tungt arbete delegeras till SubTasks. Main hanterar bara design/beslut.
     │
 [Sessionsomstart]
     │
-    └─ /s-continue → Återställer tidigare kontext utan kostnad (inga LLM-anrop)
+    └─ /s-continue → Hämtningen begär ingen sammanfattning. Återställd text tar plats i kontexten.
 ```
 
 ---
@@ -574,7 +537,7 @@ Om git-lite är aktiverat **sparar** tillägget ~1 920 tokens per session (ersä
 
 - **Håll CLAUDE.md kortfattad.** Den laddas in i systemprompten vid varje API-anrop. Varje rad kostar pengar.
 - **Delegera tungt arbete till SubTasks.** Kodgenerering, flerfils-redigeringar, testkörningar hör inte hemma i Main. SubTasks har mindre kontext och ett billigare cache-lager.
-- **Borta i 1+ timme?** `/clear` → kom tillbaka → `/s-continue`. Kontext återställd för $0.
+- `/clear` → `/s-continue` · Hämtningen begär ingen sammanfattning. Återställd text tar plats i kontexten.
 - **[5H] över 70% (🟡)?** Bromsa. Byt till lätta granskningsuppgifter eller öka SubTask-delegering för att minska Mains API-anropsantal.
 - **Använd `/btw` för sidofrågor.** Det går inte in i konversationshistoriken, så din kontext förblir kompakt.
 
@@ -582,7 +545,7 @@ Om git-lite är aktiverat **sparar** tillägget ~1 920 tokens per session (ersä
 
 Allt ovanstående gäller, plus dessa API-specifika prioriteringar:
 
-- **Se [CTX] som en hastighetsmätare.** Ingen hastighetsgräns kommer att stoppa dig — men kontext vid 500K+ innebär att varje API-anrop kostar 2-3 gånger så mycket som det borde. `/clear` → `/s-continue` är gratis och återställer din kostnadsmultiplikator till grundlinjen.
+- **Se [CTX] som en hastighetsmätare.** Ingen hastighetsgräns kommer att stoppa dig — men kontext vid 500K+ innebär att varje API-anrop kostar 2-3 gånger så mycket som det borde.
 - **Kör `/usage-view` varje vecka.** Max Plan-användare har ett naturligt "aj"-ögonblick när de når hastighetsgränsen. Det har inte du — kostnader stiger tyst. Instrumentpanelen är ditt tidiga varningssystem.
 - **Sätt en mental daglig budget.** Utan ett tak inträffar $200-dagar utan att du märker det. RUN-indikatorn på statusraden gör kosten per tur synlig. Om ett enskilt tur överstiger $1 (🔴) är din kontext för stor.
 
