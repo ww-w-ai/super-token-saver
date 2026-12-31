@@ -1,6 +1,6 @@
 {
   "name": "super-token-saver",
-  "version": "3.11.0",
+  "version": "3.11.1",
   "description": "Resume project conversations across Claude Code and Codex accounts, prepare summaries in the background, save handoffs and track usage.",
   "author": "ww-w-ai",
   "skills": [
